@@ -511,6 +511,7 @@ finish/merge-delete-cases.sh
 finish/verify.sh
 github-input-precheck/verify.sh
 grok-hooks-sync/verify.sh
+guard-branch-name/verify.sh
 guard-checkout-restore/verify.sh
 guard-default-branch-commit/verify.sh
 guard-exit-code/git-write-chain.sh
@@ -522,6 +523,7 @@ guard-review-in-flight/lane-private-cases.sh
 guard-review-in-flight/verify.sh
 knowledge-delivery/verify.sh
 knowledge-lookup/root-stop-guide.sh
+knowledge-lookup/scale.sh
 knowledge-lookup/verify.sh
 l4-declarations/fixtures/lib.sh
 markdownlint-selftest/verify.sh

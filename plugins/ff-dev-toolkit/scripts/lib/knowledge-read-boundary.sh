@@ -247,63 +247,84 @@ ff_knowledge_windows_acl() { # <inspect|private|private-staging> <canonical path
 
 # Each pair is its own chain with its own verdict, but all chains share one stat and
 # one ACL request; each of those starts costs about 0.1 s on Git Bash (Issue `#2477`).
+# Chains share their ancestors, so each distinct path is stat'ed, sent to the ACL helper
+# and judged once; a chain that reaches a judged ancestor reuses that ancestor's facts.
+# The verdict of each chain and the order of its checks are unchanged (Issue `#3152`:
+# without it, a batch of 116 leaves would send about 1,400 paths, nearly all of them repeats).
 ff_knowledge_storage() { # <canonical path> <file|dir> [<canonical path> <file|dir>]...
-  local cursor kind first unsafe=0 chain_unsafe meta dev inode bytes modified changed mode owner links bits allow parent platform position=0 target=0 end
-  local native_paths=() chain=() kinds=() starts=()
+  local cursor kind first unsafe=0 chain_unsafe meta dev inode bytes modified changed mode owner links bits allow parent platform target=0 index found previous added
+  local paths=() parents=() kinds=() starts=() judged=() raises=() clears=()
   platform="$ff_knowledge_os"
   case "$platform" in Darwin|Linux|MSYS*|MINGW*|CYGWIN*) ;; *) ff_knowledge_refuse read-unverifiable; return 2 ;; esac
   [[ $# -ge 2 && $(($# % 2)) -eq 0 ]] || { ff_knowledge_refuse invalid-path; return 2; }
   while [[ $# -gt 0 ]]; do
-    cursor="$1"; starts+=("${#chain[@]}"); kinds+=("$2"); shift 2
+    cursor="$1"; kinds+=("$2"); shift 2; previous=-1
     while :; do
-      chain+=("$cursor")
+      found=-1; added=0; index=$((${#paths[@]} - 1))
+      while [[ "$index" -ge 0 ]]; do [[ "${paths[index]}" != "$cursor" ]] || { found="$index"; break; }; index=$((index - 1)); done
+      if [[ "$found" -lt 0 ]]; then found="${#paths[@]}"; paths+=("$cursor"); parents+=(-1); added=1; fi
+      if [[ "$previous" -ge 0 ]]; then parents[previous]="$found"; else starts+=("$found"); fi
+      [[ "$added" -eq 1 ]] || break # a known element: the rest of the chain is already linked
+      previous="$found"
       [[ "$cursor" != / ]] || break
       parent="${cursor%/*}"; [[ -n "$parent" ]] || parent=/
       [[ "$parent" != "$cursor" ]] || break # a relative spelling never reaches /; refused below
       cursor="$parent"
     done
   done
-  starts+=("${#chain[@]}")
-  ff_knowledge_meta_chain "${chain[@]}"
+  ff_knowledge_meta_chain "${paths[@]}"
   while [[ "$target" -lt "${#kinds[@]}" ]]; do
-    kind="${kinds[target]}"; first=1; chain_unsafe=0; end="${starts[target + 1]}"
-    while [[ "$position" -lt "$end" ]]; do
-      cursor="${chain[position]}"
-      [[ ! -L "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
-      if [[ "$first" -eq 1 && "$kind" == file ]]; then
-        [[ -f "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
+    kind="${kinds[target]}"; first=1; chain_unsafe=0; index="${starts[target]}"
+    while :; do
+      cursor="${paths[index]}"
+      # A leaf read as a file has checks of its own; every other element is a directory
+      # whose facts do not depend on the chain, so it is judged once.
+      if [[ "$first" -eq 0 || "$kind" != file ]] && [[ -n "${judged[index]:-}" ]]; then
+        [[ "${raises[index]}" -eq 0 ]] || chain_unsafe=1
+        [[ "${clears[index]}" -eq 0 ]] || chain_unsafe=0
       else
-        [[ -d "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
+        [[ ! -L "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
+        if [[ "$first" -eq 1 && "$kind" == file ]]; then
+          [[ -f "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
+        else
+          [[ -d "$cursor" ]] || { ff_knowledge_refuse nonregular-input; return 2; }
+        fi
+        if [[ "$ff_knowledge_meta_count" -gt 0 ]]; then
+          meta="${ff_knowledge_metas[index]}"; ff_knowledge_meta_valid "$meta" || return 2
+        else
+          meta="$(ff_knowledge_meta "$cursor")" || return 2
+        fi
+        IFS=: read -r dev inode bytes modified changed mode owner links <<< "$meta"
+        if [[ "$first" -eq 1 && "$kind" == file && "$links" != 1 ]]; then ff_knowledge_refuse hardlinked-input; return 2; fi
+        case "$platform" in Darwin|Linux)
+          if [[ "$first" -eq 1 && "$kind" == file && $((8#$mode & 8#444)) -eq 0 ]]; then ff_knowledge_refuse unreadable-input; return 2; fi ;;
+        esac
+        raises[index]=0; clears[index]=0
+        case "$platform" in
+          MSYS*|MINGW*|CYGWIN*) ;;
+          *)
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || { ff_knowledge_refuse foreign-owner; return 2; }
+            bits=$((8#$mode)); allow=0
+            if [[ "$platform" == Darwin ]]; then allow="$(ff_knowledge_darwin_acl "$cursor")" || return 2; fi
+            if [[ $((bits & 8#022)) -ne 0 ]]; then
+              [[ -d "$cursor" && $((bits & 8#1000)) -ne 0 ]] || raises[index]=1
+            fi
+            if [[ -d "$cursor" && "$owner" == "$EUID" && $((bits & 8#077)) -eq 0 && "$allow" == 0 ]]; then clears[index]=1; fi
+            ;;
+        esac
+        [[ "${raises[index]}" -eq 0 ]] || chain_unsafe=1
+        [[ "${clears[index]}" -eq 0 ]] || chain_unsafe=0
+        [[ "$first" -eq 1 && "$kind" == file ]] || judged[index]=1
       fi
-      if [[ "$ff_knowledge_meta_count" -gt 0 ]]; then
-        meta="${ff_knowledge_metas[position]}"; ff_knowledge_meta_valid "$meta" || return 2
-      else
-        meta="$(ff_knowledge_meta "$cursor")" || return 2
-      fi
-      IFS=: read -r dev inode bytes modified changed mode owner links <<< "$meta"
-      if [[ "$first" -eq 1 && "$kind" == file && "$links" != 1 ]]; then ff_knowledge_refuse hardlinked-input; return 2; fi
-      case "$platform" in Darwin|Linux)
-        if [[ "$first" -eq 1 && "$kind" == file && $((8#$mode & 8#444)) -eq 0 ]]; then ff_knowledge_refuse unreadable-input; return 2; fi ;;
-      esac
-      case "$platform" in
-        MSYS*|MINGW*|CYGWIN*) native_paths+=("$cursor") ;;
-        *)
-          [[ "$owner" == 0 || "$owner" == "$EUID" ]] || { ff_knowledge_refuse foreign-owner; return 2; }
-          bits=$((8#$mode)); allow=0
-          if [[ "$platform" == Darwin ]]; then allow="$(ff_knowledge_darwin_acl "$cursor")" || return 2; fi
-          if [[ $((bits & 8#022)) -ne 0 ]]; then
-            [[ -d "$cursor" && $((bits & 8#1000)) -ne 0 ]] || chain_unsafe=1
-          fi
-          if [[ -d "$cursor" && "$owner" == "$EUID" && $((bits & 8#077)) -eq 0 && "$allow" == 0 ]]; then chain_unsafe=0; fi
-          ;;
-      esac
-      first=0; position=$((position + 1))
+      first=0
+      [[ "${parents[index]}" -ge 0 ]] || break
+      index="${parents[index]}"
     done
     [[ "$cursor" == / ]] || { ff_knowledge_refuse invalid-path; return 2; }
     [[ "$chain_unsafe" -eq 0 ]] || unsafe=1
     target=$((target + 1))
   done
-  if [[ ${#native_paths[@]} -gt 0 ]]; then ff_knowledge_windows_acl inspect "${native_paths[@]}" || return 2; fi
+  case "$platform" in MSYS*|MINGW*|CYGWIN*) ff_knowledge_windows_acl inspect "${paths[@]}" || return 2 ;; esac
   [[ "$unsafe" -eq 0 ]] || { ff_knowledge_refuse replaceable-storage; return 2; }
 }
 
@@ -441,59 +462,233 @@ ff_knowledge_authorize() { # <literal file> <operator-selected root/file> [root|
   printf '%s\n' "$real"
 }
 
-ff_knowledge_valid_utf8() { # stdin is already bounded accepted bytes; never print them.
+ff_knowledge_valid_utf8() { # [files...] (stdin without files): bounded accepted bytes; never print them.
   LC_ALL=C awk '
     !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356-\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/ { exit 2 }
-  '
+  ' "$@"
 }
 
-ff_knowledge_snapshot() ( # <literal file> <independent authority> <private workspace> [root|file]
+# canonical_file for many leaves without a command substitution per leaf: each literal
+# parent is resolved once per call site, kept in ff_knowledge_dirs_from / ff_knowledge_dirs_to
+# (the caller empties both to resolve afresh). A fork costs about 0.05 s on Git Bash.
+ff_knowledge_resolve_file() { # <literal file> -> ff_knowledge_resolved
+  local file="$1" parent leaf link canonical index count=0
+  ff_knowledge_resolved=""
+  ff_knowledge_clean_path "$file" || { ff_knowledge_refuse invalid-path; return 2; }
+  case "$ff_knowledge_os:$file" in
+    MSYS*:*[:\\]*|MINGW*:*[:\\]*|CYGWIN*:*[:\\]*) file="$(cygpath -u "$file" 2>/dev/null)" || { ff_knowledge_refuse read-unverifiable; return 2; } ;;
+  esac
+  case "$file" in /*) ;; *) file="$PWD/$file" ;; esac
+  while :; do
+    parent="${file%/*}"; [[ -n "$parent" ]] || parent=/
+    leaf="${file##*/}"; canonical=""; index=0
+    while [[ "$index" -lt "${#ff_knowledge_dirs_from[@]}" ]]; do
+      [[ "${ff_knowledge_dirs_from[index]}" != "$parent" ]] || { canonical="${ff_knowledge_dirs_to[index]}"; break; }
+      index=$((index + 1))
+    done
+    if [[ -z "$canonical" ]]; then
+      canonical="$(ff_knowledge_canonical_dir "$parent")" || return 2
+      ff_knowledge_dirs_from+=("$parent"); ff_knowledge_dirs_to+=("$canonical")
+    fi
+    file="${canonical%/}/$leaf"
+    ff_knowledge_clean_path "$file" || { ff_knowledge_refuse invalid-path; return 2; }
+    [[ -L "$file" ]] || break
+    count=$((count + 1)); [[ "$count" -le 64 ]] || { ff_knowledge_refuse unresolvable-input; return 2; }
+    link="$(readlink "$file" 2>/dev/null && printf '.')" || { ff_knowledge_refuse read-unverifiable; return 2; }
+    link="${link%.}"; link="${link%$'\n'}"
+    ff_knowledge_clean_path "$link" || { ff_knowledge_refuse invalid-path; return 2; }
+    case "$link" in /*) file="$link" ;; *) file="$canonical/$link" ;; esac
+  done
+  ff_knowledge_resolved="$file"
+}
+ff_knowledge_dirs_from=(); ff_knowledge_dirs_to=()
+
+# Opens each leaf on a descriptor, confirms the descriptor is a regular file and copies
+# it to stdout through one cat per group of 64 descriptors from fd 20 (kept well under
+# the descriptor limit of the host). cat reopens /dev/fd/N, which on Linux (/proc magic
+# link), macOS (fdesc) and Cygwin refers to the file already opened, not to the path
+# again. A refused descriptor writes "descriptor" to the marker file and stops.
+ff_knowledge_read_descriptors() { # <marker file> <canonical file>...
+  local marker="$1" fd index=0 group=()
+  shift
+  while [[ "$index" -lt $# ]]; do
+    group=(); fd=20
+    while [[ "$index" -lt $# && "${#group[@]}" -lt 64 ]]; do
+      index=$((index + 1))
+      if ! eval "exec $fd<\"\${$index}\"" 2>/dev/null || [[ ! -f "/dev/fd/$fd" ]]; then
+        printf 'descriptor\n' >"$marker"; return 3
+      fi
+      group+=("/dev/fd/$fd"); fd=$((fd + 1))
+    done
+    cat -- "${group[@]}" || return 4
+    fd=20; while [[ "$fd" -lt $((20 + ${#group[@]})) ]]; do eval "exec $fd<&-"; fd=$((fd + 1)); done
+  done
+}
+
+# Cuts the bounded stream into one copy per leaf by the sizes measured before the open
+# (size<TAB>copy per line). The caller has already matched the stream size to their sum,
+# so a stream without a final newline leaves only awk's own newline over. BINMODE=3 keeps
+# the gawk of Git Bash from dropping the CR of a CRLF; other awks read it as a variable.
+ff_knowledge_split_stream() { # <stream> <list>
+  LC_ALL=C awk -v BINMODE=3 -v list="$2" '
+    function advance() { while (cur <= n && rem == 0) { printf "" > out[cur]; close(out[cur]); cur++; if (cur <= n) rem = size[cur] } }
+    BEGIN {
+      while ((getline line < list) > 0) { t = index(line, "\t"); n++; size[n] = substr(line, 1, t - 1) + 0; out[n] = substr(line, t + 1) }
+      close(list); cur = 1; rem = (n > 0) ? size[1] : 0; advance()
+    }
+    {
+      chunk = $0 "\n"
+      while (chunk != "") {
+        if (cur > n) { extra = extra chunk; break }
+        len = length(chunk)
+        if (len <= rem) { printf "%s", chunk > out[cur]; rem -= len; chunk = "" }
+        else { printf "%s", substr(chunk, 1, rem) > out[cur]; chunk = substr(chunk, rem + 1); rem = 0 }
+        if (rem == 0) { close(out[cur]); cur++; if (cur <= n) rem = size[cur]; advance() }
+      }
+    }
+    END { exit (cur > n && (extra == "" || extra == "\n")) ? 0 : 2 }
+  ' "$1"
+}
+
+# Literal files read under one authorization (Issue `#3152`: one bounded read per file
+# cost about 1.3 s each on Git Bash, 150 s for a Playbook of 116 files). The chains of all
+# leaves and the workspace go through one storage call, the copies share one private
+# stage, and the bytes of every file come through one stream bounded by the sum of the
+# sizes, read from descriptors opened under the protected parents. Each leaf keeps its
+# own checks: a regular single-link file within the limit before the open, a regular
+# descriptor, metadata equal before and after the read, the same path identity after it,
+# no NUL and valid UTF-8; one refused leaf refuses the batch. One file keeps the single
+# layout and read (<stage>/input and <stage>/source); several are copied to
+# <stage>/input.<i> with <stage>/source.<i>. Prints one copy per input, in input order.
+ff_knowledge_snapshot_many() ( # <independent authority> <private workspace> <root|file> <literal file>...
   set -uo pipefail
   export LC_ALL=C
-  local source="$1" authority="$2" workspace="$3" kind="${4:-root}" real before after current stage="" accepted=0
-  local dev inode bytes modified changed mode owner links copied rc=0 limit=4194304
+  local authority="$1" workspace="$2" kind="$3" stage="" accepted=0 limit=4194304 total=0 count i=0 rc=0
+  local real before current granted bytes meta
+  local sources=() reals=() befores=() afters=() sizes=() pairs=() copies=()
+  shift 3
+  count=$#; sources=("$@")
+  [[ "$count" -gt 0 ]] || { ff_knowledge_refuse invalid-path; return 2; }
   trap 'if [[ "$accepted" -eq 0 && -n "$stage" && -d "$stage" && ! -L "$stage" && -O "$stage" ]]; then rm -rf -- "$stage"; fi' EXIT
   ff_knowledge_clean_path "$workspace" || { ff_knowledge_refuse invalid-path; return 2; }
   workspace="$(ff_knowledge_canonical_dir "$workspace")" || return 2
-  real="$(ff_knowledge_authorize "$source" "$authority" "$kind" "$workspace")" || return 2
+  if [[ "$count" -eq 1 ]]; then
+    real="$(ff_knowledge_authorize "$1" "$authority" "$kind" "$workspace")" || return 2
+    reals=("$real")
+  else
+    ff_knowledge_clean_path "$authority" || { ff_knowledge_refuse invalid-path; return 2; }
+    if [[ "$kind" == file ]]; then granted="$(ff_knowledge_canonical_file "$authority")" || return 2
+    else granted="$(ff_knowledge_canonical_dir "$authority")" || return 2
+    fi
+    ff_knowledge_dirs_from=(); ff_knowledge_dirs_to=()
+    for real in "$@"; do
+      ff_knowledge_resolve_file "$real" || return 2
+      real="$ff_knowledge_resolved"
+      if [[ "$kind" == file ]]; then [[ "$real" == "$granted" ]] || { ff_knowledge_refuse outside-authority; return 2; }
+      else case "$real" in "${granted%/}"/*) ;; *) ff_knowledge_refuse outside-authority; return 2 ;; esac
+      fi
+      reals+=("$real"); pairs+=("$real" file)
+    done
+    ff_knowledge_storage "${pairs[@]}" "$workspace" dir || return 2
+  fi
   [[ -O "$workspace" ]] || { ff_knowledge_refuse foreign-workspace; return 2; }
   stage="$(mktemp -d "$workspace/.ff-knowledge-read.XXXXXX")" || { ff_knowledge_refuse read-unverifiable; return 2; }
   [[ "${stage%/*}" == "$workspace" ]] || { ff_knowledge_refuse read-unverifiable; return 2; }
   ff_knowledge_private_fresh_directory "$stage" parent-checked || return 2
-  before="$(ff_knowledge_meta "$real")" || return 2
-  IFS=: read -r dev inode bytes modified changed mode owner links <<< "$before"
-  [[ $((10#$bytes)) -le "$limit" ]] || { ff_knowledge_refuse input-too-large; return 2; }
-  exec 3< "$real" || { ff_knowledge_refuse read-unverifiable; return 2; }
-  [[ -f /dev/fd/3 ]] || { ff_knowledge_refuse read-unverifiable; return 2; }
-  # One bounded copy from the opened descriptor straight into the private stage. The
-  # builtin read with -d/-n makes one system call per byte, which was most of a
-  # lookup's time on Git Bash (Issue `#2477`). NUL bytes are dropped on the way, so a
-  # file that holds one comes out short and is refused as incomplete below.
-  ( set -C; head -c "$((limit + 1))" <&3 2> "$stage/read-error" | tr -d '\000' > "$stage/input" ) || rc=$?
-  exec 3<&-
-  [[ "$rc" -eq 0 && ! -s "$stage/read-error" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
-  # One stat for the copy and the source after the read (each start is about 0.1 s on Git Bash).
-  ff_knowledge_meta_chain "$stage/input" "$real"
-  [[ "$ff_knowledge_meta_count" -eq 2 ]] || { ff_knowledge_refuse metadata-unavailable; return 2; }
-  copied="${ff_knowledge_metas[0]}"; after="${ff_knowledge_metas[1]}"
-  ff_knowledge_meta_valid "$copied" && ff_knowledge_meta_valid "$after" || return 2
-  IFS=: read -r _ _ copied _ <<< "$copied"
-  [[ $((10#$copied)) -eq $((10#$bytes)) && $((10#$copied)) -le "$limit" ]] \
-    || { ff_knowledge_refuse incomplete-input; return 2; }
+  if [[ "$count" -eq 1 ]]; then
+    before="$(ff_knowledge_meta "$real")" || return 2
+    befores=("$before")
+  else
+    ff_knowledge_meta_chain "${reals[@]}" # one stat for every leaf before the open
+    [[ "$ff_knowledge_meta_count" -eq "$count" ]] || { ff_knowledge_refuse metadata-unavailable; return 2; }
+    befores=("${ff_knowledge_metas[@]}")
+  fi
+  for before in "${befores[@]}"; do
+    ff_knowledge_meta_valid "$before" || return 2
+    bytes="${before#*:}"; bytes="${bytes#*:}"; bytes="${bytes%%:*}"
+    [[ $((10#$bytes)) -le "$limit" ]] || { ff_knowledge_refuse input-too-large; return 2; }
+    sizes+=("$((10#$bytes))"); total=$((total + 10#$bytes))
+  done
+  if [[ "$count" -eq 1 ]]; then
+    exec 3< "$real" || { ff_knowledge_refuse read-unverifiable; return 2; }
+    [[ -f /dev/fd/3 ]] || { ff_knowledge_refuse read-unverifiable; return 2; }
+    # One bounded copy from the opened descriptor straight into the private stage. The
+    # builtin read with -d/-n makes one system call per byte, which was most of a
+    # lookup's time on Git Bash (Issue `#2477`). NUL bytes are dropped on the way, so a
+    # file that holds one comes out short and is refused as incomplete below.
+    ( set -C; head -c "$((limit + 1))" <&3 2> "$stage/read-error" | tr -d '\000' > "$stage/input" ) || rc=$?
+    exec 3<&-
+    [[ "$rc" -eq 0 && ! -s "$stage/read-error" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
+    copies=("$stage/input")
+    # One stat for the copy and the source after the read (each start is about 0.1 s on Git Bash).
+    ff_knowledge_meta_chain "$stage/input" "$real"
+    [[ "$ff_knowledge_meta_count" -eq 2 ]] || { ff_knowledge_refuse metadata-unavailable; return 2; }
+    afters=("${ff_knowledge_metas[1]}"); meta="${ff_knowledge_metas[0]}"
+  else
+    ( set -C; ff_knowledge_read_descriptors "$stage/descriptor" "${reals[@]}" 2> "$stage/read-error" \
+        | head -c "$((total + 1))" | tr -d '\000' > "$stage/stream" ) || rc=$?
+    [[ ! -s "$stage/descriptor" ]] || { ff_knowledge_refuse read-unverifiable; return 2; }
+    [[ "$rc" -eq 0 && ! -s "$stage/read-error" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
+    # One stat for the stream and every source after the read. The stream holds exactly
+    # the bytes measured before the open: more means a leaf grew, less a leaf shrank or
+    # held a NUL. Only then is it cut into the copies, which are measured once more.
+    ff_knowledge_meta_chain "$stage/stream" "${reals[@]}"
+    [[ "$ff_knowledge_meta_count" -eq $((count + 1)) ]] || { ff_knowledge_refuse metadata-unavailable; return 2; }
+    afters=("${ff_knowledge_metas[@]:1}"); meta="${ff_knowledge_metas[0]}"
+    ff_knowledge_meta_valid "$meta" || return 2
+    bytes="${meta#*:}"; bytes="${bytes#*:}"; bytes="${bytes%%:*}"
+    [[ $((10#$bytes)) -eq "$total" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
+    while [[ "$i" -lt "$count" ]]; do
+      copies+=("$stage/input.$((i + 1))")
+      printf '%s\t%s\n' "${sizes[i]}" "$stage/input.$((i + 1))" >>"$stage/sizes" || { ff_knowledge_refuse read-unverifiable; return 2; }
+      i=$((i + 1))
+    done
+    ff_knowledge_split_stream "$stage/stream" "$stage/sizes" || { ff_knowledge_refuse incomplete-input; return 2; }
+    ff_knowledge_meta_chain "${copies[@]}"
+    [[ "$ff_knowledge_meta_count" -eq "$count" ]] || { ff_knowledge_refuse metadata-unavailable; return 2; }
+    i=0
+    while [[ "$i" -lt "$count" ]]; do
+      meta="${ff_knowledge_metas[i]}"; ff_knowledge_meta_valid "$meta" || return 2
+      bytes="${meta#*:}"; bytes="${bytes#*:}"; bytes="${bytes%%:*}"
+      [[ $((10#$bytes)) -eq "${sizes[i]}" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
+      i=$((i + 1))
+    done
+    meta="" # the copies are measured; the single path's copy is measured below
+  fi
+  if [[ -n "$meta" ]]; then
+    ff_knowledge_meta_valid "$meta" || return 2
+    bytes="${meta#*:}"; bytes="${bytes#*:}"; bytes="${bytes%%:*}"
+    [[ $((10#$bytes)) -eq "${sizes[0]}" && $((10#$bytes)) -le "$limit" ]] || { ff_knowledge_refuse incomplete-input; return 2; }
+  fi
   # After the read only the path identity is checked again. The authorization before
   # the open proved no other UID can change the chain, and ADR-078 decision 3 leaves
   # same-UID, administrator and remote-filesystem replacement out of scope, so a second
   # walk checks nobody in scope (about 0.4 s on Git Bash, Issue `#2477`). A change to
   # the leaf's own ACL moves its ctime and fails the metadata compare (Windows 11).
-  current="$(ff_knowledge_canonical_file "$source")" || return 2
-  [[ "$before" == "$after" && "$current" == "$real" ]] || { ff_knowledge_refuse input-changed; return 2; }
-  ff_knowledge_valid_utf8 < "$stage/input" || { ff_knowledge_refuse invalid-text; return 2; }
+  ff_knowledge_dirs_from=(); ff_knowledge_dirs_to=(); i=0
+  while [[ "$i" -lt "$count" ]]; do
+    ff_knowledge_meta_valid "${afters[i]}" || return 2
+    if [[ "$count" -eq 1 ]]; then current="$(ff_knowledge_canonical_file "${sources[i]}")" || return 2
+    else ff_knowledge_resolve_file "${sources[i]}" || return 2; current="$ff_knowledge_resolved"
+    fi
+    [[ "${befores[i]}" == "${afters[i]}" && "$current" == "${reals[i]}" ]] || { ff_knowledge_refuse input-changed; return 2; }
+    i=$((i + 1))
+  done
+  ff_knowledge_valid_utf8 "${copies[@]}" </dev/null || { ff_knowledge_refuse invalid-text; return 2; }
   # The authorized path and the metadata the bytes were read under, for a caller
   # that keys a cache on them without another stat (never source bytes).
-  ( set -C; printf '%s\t%s\n' "$real" "$before" > "$stage/source" ) || { ff_knowledge_refuse read-unverifiable; return 2; }
+  ( set -C; i=0
+    while [[ "$i" -lt "$count" ]]; do
+      printf '%s\t%s\n' "${reals[i]}" "${befores[i]}" > "${copies[i]%/input*}/source${copies[i]##*/input}" || exit 2
+      i=$((i + 1))
+    done ) || { ff_knowledge_refuse read-unverifiable; return 2; }
   accepted=1
-  printf '%s\n' "$stage/input"
+  printf '%s\n' "${copies[@]}"
 )
+
+ff_knowledge_snapshot() { # <literal file> <independent authority> <private workspace> [root|file]
+  ff_knowledge_snapshot_many "$2" "$3" "${4:-root}" "$1"
+}
 
 # Start the Windows helper in the sourcing shell, so command substitutions share it.
 case "$ff_knowledge_os" in MSYS*|MINGW*|CYGWIN*) ff_knowledge_acl_service_start ;; esac

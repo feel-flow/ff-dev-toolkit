@@ -519,26 +519,105 @@ fi
 # metadata it was read under) keys the cache without another stat, which costs about
 # 0.1 s on Git Bash (Issue `#2477`). A file whose metadata changed since an earlier
 # read, under any key, is refused.
-accepted_snapshot() { # <logical input> <independent authority> [root|file]
-  local input="$1" authority="$2" mode="${3:-root}" canonical stamp snapshot
+cached_snapshot() { # <logical input> <independent authority> <root|file> → cached_result / 0 = 使える・1 = 無い・2 = 拒否
+  local input="$1" authority="$2" mode="$3" canonical stamp
   local c_input c_authority c_mode c_canonical c_stamp c_snapshot
+  cached_result=""
   while IFS="${TAB}" read -r c_input c_authority c_mode c_canonical c_stamp c_snapshot; do
     [ "$c_input" = "$input" ] && [ "$c_authority" = "$authority" ] && [ "$c_mode" = "$mode" ] || continue
     canonical="$(ff_knowledge_canonical_file "$input")" || return 2
-    [ "$canonical" = "$c_canonical" ] || break
+    [ "$canonical" = "$c_canonical" ] || return 1
     stamp="$(ff_knowledge_meta "$canonical")" || return 2
     [ "$stamp" = "$c_stamp" ] || { ff_knowledge_refuse input-changed; return 2; }
-    printf '%s\n' "$c_snapshot"
+    cached_result="$c_snapshot"
     return 0
   done <"${TMP}/read-cache"
-  snapshot="$(ff_knowledge_snapshot "$input" "$authority" "$TMP" "$mode")" || return 2
-  IFS="${TAB}" read -r canonical stamp <"${snapshot%/*}/source" || { ff_knowledge_refuse read-unverifiable; return 2; }
+  return 1
+}
+remember_snapshot() { # <logical input> <independent authority> <root|file> <snapshot>
+  local input="$1" authority="$2" mode="$3" snapshot="$4" canonical stamp
+  local c_input c_authority c_mode c_canonical c_stamp c_snapshot
+  # 1 件の snapshot は <stage>/input と <stage>/source、まとめた snapshot は <stage>/input.<i> と <stage>/source.<i>
+  IFS="${TAB}" read -r canonical stamp <"${snapshot%/input*}/source${snapshot##*/input}" || { ff_knowledge_refuse read-unverifiable; return 2; }
   [ -n "$canonical" ] && [ -n "$stamp" ] || { ff_knowledge_refuse read-unverifiable; return 2; }
   while IFS="${TAB}" read -r c_input c_authority c_mode c_canonical c_stamp c_snapshot; do
     [ "$c_canonical" != "$canonical" ] || [ "$c_stamp" = "$stamp" ] || { ff_knowledge_refuse input-changed; return 2; }
   done <"${TMP}/read-cache"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$input" "$authority" "$mode" "$canonical" "$stamp" "$snapshot" >>"${TMP}/read-cache"
+}
+accepted_snapshot() { # <logical input> <independent authority> [root|file]
+  local input="$1" authority="$2" mode="${3:-root}" snapshot rc=0
+  cached_snapshot "$input" "$authority" "$mode" || rc=$?
+  case "$rc" in 0) printf '%s\n' "$cached_result"; return 0 ;; 1) ;; *) return 2 ;; esac
+  snapshot="$(ff_knowledge_snapshot "$input" "$authority" "$TMP" "$mode")" || return 2
+  remember_snapshot "$input" "$authority" "$mode" "$snapshot" || return 2
   printf '%s\n' "$snapshot"
+}
+# 同じ認可の入力をまとめて読む（Issue `#3152`）。読み済みの入力は上と同じ規則で使い、残りを 1 回の
+# ff_knowledge_snapshot_many で読む。ファイルごとに snapshot すると、導入先に似せた 116 ファイルの Playbook で
+# 読み込みだけに Windows の Git Bash で約 150 秒かかった。照合と記録も read-cache を awk で 1 回ずつ引く
+# （入力ごとに全行を bash の read でたどる形は件数の 2 乗に比例し、導入先の 114 件で 15 秒かかった）。行の区切りを
+# 壊す入力（タブ・改行を含む）は 1 件ずつの照合へ戻す（その綴りは境界が拒否する）。<out> へ入力の順に
+# snapshot を 1 行ずつ書く（複数行の結果をコマンド置換で受けると、呼び出しごとに fork を 1 回払うため）。
+accepted_snapshots() { # <out> <independent authority> <root|file> <logical input>...
+  local out="$1" authority="$2" mode="$3" input snapshot row rc i=0 j=0 bulk=1 canonical stamp
+  local c_input c_authority c_mode c_canonical c_stamp c_snapshot
+  local results=() missing=() missing_at=() rows=()
+  shift 3
+  [ "$#" -gt 0 ] || return 2
+  for input in "$@"; do case "$input" in *"${TAB}"* | *$'\n'*) bulk=0 ;; esac; done
+  if [ "$bulk" -eq 0 ]; then
+    for input in "$@"; do
+      rc=0; cached_snapshot "$input" "$authority" "$mode" || rc=$?
+      case "$rc" in
+        0) results[i]="$cached_result" ;;
+        1) missing+=("$input"); missing_at+=("$i") ;;
+        *) return 2 ;;
+      esac
+      i=$((i + 1))
+    done
+  else
+    printf '%s\n' "$@" >"${TMP}/batch-inputs"
+    # 入力ごとに、同じ認可・方式の最初の行（cached_snapshot と同じ）を返す。無ければ空行。
+    KL_AUTHORITY="$authority" KL_MODE="$mode" awk -F '\t' '
+      FILENAME == ARGV[1] { if ($2 == ENVIRON["KL_AUTHORITY"] && $3 == ENVIRON["KL_MODE"] && !($1 in row)) row[$1] = $0; next }
+      { print (($0 in row) ? row[$0] : "") }' "${TMP}/read-cache" "${TMP}/batch-inputs" >"${TMP}/batch-cached"
+    while IFS= read -r row; do
+      input="$1"; shift
+      if [ -n "$row" ]; then
+        IFS="${TAB}" read -r c_input c_authority c_mode c_canonical c_stamp c_snapshot <<<"$row"
+        canonical="$(ff_knowledge_canonical_file "$input")" || return 2
+        if [ "$canonical" = "$c_canonical" ]; then
+          stamp="$(ff_knowledge_meta "$canonical")" || return 2
+          [ "$stamp" = "$c_stamp" ] || { ff_knowledge_refuse input-changed; return 2; }
+          results[i]="$c_snapshot"; i=$((i + 1)); continue
+        fi
+      fi
+      missing+=("$input"); missing_at+=("$i"); i=$((i + 1))
+    done <"${TMP}/batch-cached"
+    [ "$#" -eq 0 ] || { ff_knowledge_refuse read-unverifiable; return 2; }
+  fi
+  if [ "${#missing[@]}" -gt 0 ]; then
+    ff_knowledge_snapshot_many "$authority" "$TMP" "$mode" "${missing[@]}" >"${TMP}/batch-snapshots" || return 2
+    while IFS= read -r snapshot; do
+      [ "$j" -lt "${#missing[@]}" ] || { ff_knowledge_refuse read-unverifiable; return 2; }
+      # 1 件の snapshot は <stage>/input と <stage>/source、まとめた snapshot は <stage>/input.<i> と <stage>/source.<i>
+      IFS="${TAB}" read -r canonical stamp <"${snapshot%/input*}/source${snapshot##*/input}" || { ff_knowledge_refuse read-unverifiable; return 2; }
+      [ -n "$canonical" ] && [ -n "$stamp" ] || { ff_knowledge_refuse read-unverifiable; return 2; }
+      rows+=("${missing[j]}${TAB}${authority}${TAB}${mode}${TAB}${canonical}${TAB}${stamp}${TAB}${snapshot}")
+      results[${missing_at[j]}]="$snapshot"; j=$((j + 1))
+    done <"${TMP}/batch-snapshots"
+    [ "$j" -eq "${#missing[@]}" ] || { ff_knowledge_refuse read-unverifiable; return 2; }
+    # 記録は remember_snapshot と同じ規則: 同じ実体を別の metadata で読んだ行があれば（既存の行と今回の行・
+    # 今回の行どうし）拒否する
+    printf '%s\n' "${rows[@]}" >"${TMP}/batch-rows"
+    awk -F '\t' '
+      FILENAME == ARGV[1] { seen[$4] = $5; next }
+      { if (($4 in seen) && seen[$4] != $5) { bad = 1; exit } seen[$4] = $5 }
+      END { exit bad ? 2 : 0 }' "${TMP}/read-cache" "${TMP}/batch-rows" || { ff_knowledge_refuse input-changed; return 2; }
+    printf '%s\n' "${rows[@]}" >>"${TMP}/read-cache"
+  fi
+  printf '%s\n' "${results[@]}" >"$out"
 }
 ACE_AUTHORITY="$ROOT"
 OBS_AUTHORITY="$ROOT"; OBS_AUTHORITY_MODE=root
@@ -547,6 +626,15 @@ snapshot_store_input() {
     "$OBS_FILE") accepted_snapshot "$1" "$OBS_AUTHORITY" "$OBS_AUTHORITY_MODE" ;;
     *) accepted_snapshot "$1" "$ACE_AUTHORITY" ;;
   esac
+}
+snapshot_store_inputs() { # <out> <input>... （台帳は台帳の認可、それ以外は ACE の認可。振り分けは snapshot_store_input と同じ）
+  local out="$1" input obs=0
+  shift
+  for input in "$@"; do [ "$input" != "$OBS_FILE" ] || obs=$((obs + 1)); done
+  if [ "$obs" -eq 0 ]; then accepted_snapshots "$out" "$ACE_AUTHORITY" root "$@"; return; fi
+  if [ "$obs" -eq "$#" ]; then accepted_snapshots "$out" "$OBS_AUTHORITY" "$OBS_AUTHORITY_MODE" "$@"; return; fi
+  : >"$out" # 台帳と Playbook を混ぜた呼び出しは無いが、来たら 1 件ずつ読む
+  for input in "$@"; do snapshot_store_input "$input" >>"$out" || return 2; done
 }
 
 # ── store の実配置を確定する処理（lib へ分離。最終行の完了印を source の前に照合する） ────
@@ -718,14 +806,16 @@ fi
 # エントリがあればその本文として残す（例示は本文の一部）。
 extract_entries() { # <PREFIX: ACE|OBS> <file>...
   local prefix="$1"; shift
-  local input snapshot labels="${TMP}/entry-labels"; local snapshots=()
+  local snapshot labels="${TMP}/entry-labels" list="${TMP}/entry-snapshots" i=0; local snapshots=() inputs=("$@")
+  [ "$#" -gt 0 ] || return 2
+  snapshot_store_inputs "$list" "$@" || return 2
   : >"$labels"
-  for input in "$@"; do
-    snapshot="$(snapshot_store_input "$input")" || return 2
+  while IFS= read -r snapshot; do
     snapshots+=("$snapshot")
-    printf '%s\t%s\n' "$snapshot" "$input" >>"$labels"
-  done
-  [ "${#snapshots[@]}" -gt 0 ] || return 2
+    printf '%s\t%s\n' "$snapshot" "${inputs[i]}" >>"$labels"
+    i=$((i + 1))
+  done <"$list"
+  [ "${#snapshots[@]}" -eq "$#" ] || return 2
   FF_READ_LABELS="$labels" awk -v prefix="${prefix}" '
     BEGIN { while ((getline row < ENVIRON["FF_READ_LABELS"]) > 0) { split(row, parts, "\t"); labels[parts[1]] = parts[2] } close(ENVIRON["FF_READ_LABELS"]) }
     function flush() {
@@ -893,7 +983,8 @@ fi
 # ── メタの取り出し ──────────────────────────────────────────────────────────
 # エントリ一覧（extract_entries の出力）の全エントリについて、ブロック（\036 区切り）から
 # `| <key> | <value>` の値を指定キーの順に取り出し、1 エントリ 1 行で返す。awk 1 回で全件を
-# 処理し、後段の出力ループ（emit_ace / emit_obs）ではエントリごとに外部プロセスを起動しない。
+# 処理し、後段の出力（emit_obs のループ・lib/knowledge-lookup-search.sh の行の組み立て）ではエントリごとに
+# 外部プロセスを起動しない。
 # Windows の Git Bash（MSYS）ではプロセス起動 1 回が 0.1 秒を超え、エントリごとに値ごとの
 # `$(printf | tr | awk)` を起動していた形は、約 350 件の台帳の --promoted-open で 6 分を超えた
 # （WSL では同じ処理が 8 秒）。台帳は単調に伸びるので、件数に比例する起動は残さない。
@@ -1091,45 +1182,17 @@ annotate_refs() { # <Issue 列の値> → annotated_refs / refs_has_open / refs_
 }
 
 # ── 出力 ──────────────────────────────────────────────────────────────────────
-# 状態ラベル
-obs_status_label() {
-  case "$1" in
-    active) printf '%s' "未対策（active。蓄積中の落とし穴 — 回避策はエントリ本文の → 以降）" ;;
-    promoted) printf '%s' "対策 Issue あり（promoted。Issue 列の state を見る: open = 対応中 / closed = 完了照合前または対策後の再発（最新メモで区別））" ;;
-    mitigated) printf '%s' "対策済み（mitigated。元 Issue と所在は Issue 列。最新メモの未解消再発も確認する）" ;;
-    archived) printf '%s' "休眠（archived。再発なしで archive 済み、または統合元 — Issue 列が統合先を指す）" ;;
-    *) printf '%s' "状態不明（$1）" ;;
-  esac
-}
-ace_status_label() {
-  case "$1" in
-    active) printf '%s' "有効（active）" ;;
-    deprecated) printf '%s' "非推奨（deprecated。適用しない）" ;;
-    archived) printf '%s' "アーカイブ（playbook/archive/。stale。参考のみ）" ;;
-    *) printf '%s' "状態不明（$1）" ;;
-  esac
-}
-
-# emit_ace / emit_obs はメタを entries_meta で先に取り出し（awk 1 回）、ループ内では外部プロセスを
-# 起動しない。取り出した一覧は入力と同じ一時領域に `<入力>.meta` として置く。
-emit_ace() { # <entries file> <forced status or ""> → stdout 行を状態別に並べる。副作用: ACE_IDS へ ID を追記
-  local file="$1" forced="$2" st="" cat="" helpful="" loc="" anchor="" rel="" id title src end
-  [ -s "${file}" ] || return 0
-  entries_meta "${file}" Status Category Helpful >"${file}.meta"
-  while IFS=$'\037' read -r id title src anchor st cat helpful end <&3; do
-    if [ -n "${forced}" ]; then st="${forced}"; else [ -n "${st}" ] || st="unknown"; fi
-    case "${src}" in "${ROOT}"/*) rel="${src#"${ROOT}"/}" ;; *) rel="${src}" ;; esac
-    loc="${rel}#${anchor}"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${st}" "${id}" "Category=${cat:-?} Helpful=${helpful:-?}" "${title}" "${loc}" "ace" >>"${TMP}/rows"
-    printf '%s\n' "${id}" >>"${TMP}/ace-ids"
-  done 3<"${file}.meta"
-}
-emit_obs() { # <entries file> → 行を追加。副作用: OBS_IDS
-  local file="$1" st kind count last issue refs id title src anchor rel end
+# emit_obs はメタを entries_meta で先に取り出し（awk 1 回）、ループ内では外部プロセスを起動しない。
+# 取り出した一覧は入力と同じ一時領域に `<入力>.meta` として置く。キーワード検索の行の組み立て・出力は
+# lib/knowledge-lookup-search.sh（ここで組むのは --promoted-open の行と、検索のヒットの和集合の台帳の行）。
+emit_obs() { # <entries file> [<rows file> <keys file>] → 行を追加（既定 ${TMP}/rows。副作用: OBS_IDS）
+  # keys を渡すと、各行の先頭へ keys の同じ行（エントリの行番号）を付け、OBS_IDS は書かない（検索の和集合用）
+  local file="$1" rows="${2:-${TMP}/rows}" keys="${3:-}" key="" lead="" st kind count last issue refs id title src anchor rel end
   local annotated_refs refs_has_open refs_has_unresolved
   [ -s "${file}" ] || return 0
   entries_meta "${file}" Status Kind Count Last Issue >"${file}.meta"
   while IFS=$'\037' read -r id title src anchor st kind count last issue end <&3; do
+    if [ -n "${keys}" ]; then IFS= read -r key <&4 || return 2; lead="${key}${TAB}"; fi
     [ -n "${st}" ] || st="unknown"
     if [ "${INCLUDE_ARCHIVED}" -eq 0 ] && [ "${st}" = "archived" ] && [ "${MODE}" = "search" ]; then continue; fi
     refs=""; refs_has_open=0; refs_has_unresolved=0
@@ -1139,35 +1202,27 @@ emit_obs() { # <entries file> → 行を追加。副作用: OBS_IDS
     esac
     case "${src}" in "${ROOT}"/*) rel="${src#"${ROOT}"/}" ;; *) rel="${src}" ;; esac
     # 内部列 7/8 に判定用 state を持つ。公開 text / tsv は従来の表示列だけを返す。
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${st}" "${id}" "Kind=${kind:-?} Count=${count:-?} Last=${last:-?} Issue=${refs:-なし}" "${title}" "${rel}#${anchor}" "obs" "${refs_has_open}" "${refs_has_unresolved}" >>"${TMP}/rows"
-    printf '%s\n' "${id}" >>"${TMP}/obs-ids"
-  done 3<"${file}.meta"
+    printf '%s%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${lead}" "${st}" "${id}" "Kind=${kind:-?} Count=${count:-?} Last=${last:-?} Issue=${refs:-なし}" "${title}" "${rel}#${anchor}" "obs" "${refs_has_open}" "${refs_has_unresolved}" >>"${rows}"
+    [ -n "${keys}" ] || printf '%s\n' "${id}" >>"${TMP}/obs-ids"
+  done 3<"${file}.meta" 4<"${keys:-/dev/null}"
 }
 
 : >"${TMP}/rows"; : >"${TMP}/ace-ids"; : >"${TMP}/obs-ids"
 
-print_group() { # <store: ace|obs> <status> <label>
-  local store="$1" st="$2" label="$3" n=0
-  n="$(awk -F '\t' -v s="${store}" -v st="${st}" '$6 == s && $1 == st { c++ } END { print c + 0 }' "${TMP}/rows")"
-  [ "${n}" -gt 0 ] || return 0
-  if [ "${FORMAT}" = "tsv" ]; then
-    awk -F '\t' -v s="${store}" -v st="${st}" 'BEGIN { OFS = "\t" } $6 == s && $1 == st { print $6, $2, $1, $3, $4, $5 }' "${TMP}/rows"
-    return 0
-  fi
-  printf -- '-- %s: %s 件 --\n' "${label}" "${n}"
-  awk -F '\t' -v s="${store}" -v st="${st}" '$6 == s && $1 == st { printf "%s  %s\n      %s  (%s)\n", $2, $4, $3, $5 }' "${TMP}/rows"
-}
-
-record_word() { # <state> <ids file> <不在の語>
-  local state="$1" ids="$2" absent_word="$3"
+record_word() { # <state> <ids file> <不在の語> → RECORD_WORD（コマンド置換を使わない）
+  local state="$1" ids="$2" absent_word="$3" id
   case "${state}" in
     ok|empty)
-      if [ -s "${ids}" ]; then paste -sd, "${ids}"; else printf '%s\n' "0 件"; fi ;;
-    absent) printf '%s\n' "${absent_word}" ;;
-    ambiguous) printf '%s\n' "読み取り失敗（配置が曖昧。--playbook / --ledger で指定）" ;;
-    unreadable) printf '%s\n' "読み取り失敗（ファイルを読めない）" ;;
-    noentry) printf '%s\n' "読み取り失敗（エントリ見出しを認識できない — 書式変更の可能性）" ;;
-    *) printf '%s\n' "読み取り失敗（${state}）" ;;
+      RECORD_WORD=""
+      if [ -s "${ids}" ]; then
+        while IFS= read -r id || [ -n "${id}" ]; do RECORD_WORD="${RECORD_WORD:+${RECORD_WORD},}${id}"; done <"${ids}"
+      else RECORD_WORD="0 件"
+      fi ;;
+    absent) RECORD_WORD="${absent_word}" ;;
+    ambiguous) RECORD_WORD="読み取り失敗（配置が曖昧。--playbook / --ledger で指定）" ;;
+    unreadable) RECORD_WORD="読み取り失敗（ファイルを読めない）" ;;
+    noentry) RECORD_WORD="読み取り失敗（エントリ見出しを認識できない — 書式変更の可能性）" ;;
+    *) RECORD_WORD="読み取り失敗（${state}）" ;;
   esac
 }
 
@@ -1255,231 +1310,15 @@ fi
 # shellcheck source=lib/knowledge-lookup-unreflected.sh
 . "$unreflected_lib"
 
-# active な Playbook タイトルから作業クラス語候補を最大 8 件抽出して stdout（text 時）へ出す。
-# LC_ALL=C 下で扱うため長さ閾値（全体 8..42B / 左右各 4B 以上 / 補完 4..36B）はバイト基準。
-# 第 1 層で `<左>の<右>` 句を頻度順→初出順で採り、8 件に満たない分を第 2 層（非ストップワード短句）で補う。
-emit_class_candidates() {
-  local existing_kws="" _kw="" class_candidates=""
-  [ "$USE_TYPED_ARGS" -eq 1 ] && [ "${FORMAT}" = "text" ] && [ "${ACE_STATE}" = "ok" ] && [ -s "${ACE_ENTRIES}" ] || return 0
-  for _kw in ${KEYWORDS[@]+"${KEYWORDS[@]}"}; do
-    existing_kws="${existing_kws:+${existing_kws}$'\037'}${_kw}"
-  done
-  if ! class_candidates="$(KL_CAND_EXISTING_KWS="$existing_kws" LC_ALL=C awk -F '\037' '
-    BEGIN {
-      len_no = length("の")
-      if (ENVIRON["KL_CAND_EXISTING_KWS"] != "") {
-        kn = split(ENVIRON["KL_CAND_EXISTING_KWS"], karr, "\037")
-        for (ki = 1; ki <= kn; ki++) {
-          k = tolower(karr[ki])
-          if (k != "") passed[k] = 1
-        }
-      }
-    }
-    {
-      if ($4 ~ /\|[[:space:]]*Status[[:space:]]*\|[[:space:]]*(deprecated|archived)[[:space:]]*\|/) next
-      t = $2
-      gsub(/[[:cntrl:]]/, " ", t)
-      if (t == "") next
-      gsub(/`|、|。|（|）|「|」|『|』|—|–|→|⇒|：|／|・|　|[()\[\],;:|\/]/, "\n", t)
-      n = split(t, segs, "\n")
-      for (i = 1; i <= n; i++) {
-        s = segs[i]
-        gsub(/(ときは|場合は|には|では|とは|から|まで|より|ため|ほど|など|だけ|ごと|つつ|ずに|せず|しない|して|した|する|され|させ|ある|ない|なる|へ|を|が|は|に|で|と)/, "\n", s)
-        m = split(s, parts, "\n")
-        for (j = 1; j <= m; j++) {
-          p = parts[j]
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
-          while (substr(p, 1, len_no) == "の") p = substr(p, 1 + len_no)
-          while (length(p) >= len_no && substr(p, length(p) - len_no + 1) == "の") p = substr(p, 1, length(p) - len_no)
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
-          if (p == "" || tolower(p) in passed) continue
-          pos = index(p, "の")
-          if (pos > 1 && length(p) >= 8 && length(p) <= 42) {
-            left = substr(p, 1, pos - 1)
-            right = substr(p, pos + len_no)
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", left)
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", right)
-            if (length(left) >= 4 && length(right) >= 4 && index(right, "の") == 0 \
-                && left !~ /^(こ|そ|あ|ど|この|その|あの|どの|別|同|他|全|各|次|前|後|元|今|自|ここ|そこ|これ|それ|あれ|どれ|どちら|すべて|両方|片方|複数|既存|新規|実際|対象|該当|同じ|別の|他の|前の|次の)$/ \
-                && right !~ /^(まま|ほう|方|もの|こと|うち|あいだ|中|上|下|前|後|先|側|分|ぶん|場|行|値|数|点|件|回|度|とき|場合|ため|よう|だけ|ほど|まで|から|より|ほうへ|まま通る|ほうを|一部|全部|全体|中身|末尾|先頭|直前|直後|外側|内側|片側|両方)$/) {
-              t1_freq[p]++
-              if (!(p in t1_first)) t1_first[p] = ++t1_ord
-              continue
-            }
-          }
-          if (length(p) >= 4 && length(p) <= 36 \
-              && p !~ /^[[:space:]]*$/ \
-              && p !~ /^(こ|そ|あ|ど|この|その|あの|どの|別|同|他|全|各|次|前|後|元|今|自|ここ|そこ|これ|それ|あれ|どれ|どちら|すべて|両方|片方|複数|既存|新規|実際|対象|該当|同じ|別の|他の|前の|次の|まま|ほう|方|もの|こと|ため|場合|とき)$/) {
-            t2_freq[p]++
-            if (!(p in t2_first)) t2_first[p] = ++t2_ord
-          }
-        }
-      }
-    }
-    END {
-      out = ""
-      count = 0
-      for (k = 1; k <= 8; k++) {
-        best = ""; best_f = 0; best_o = 0
-        for (p in t1_freq) {
-          if (used[p]) continue
-          if (t1_freq[p] > best_f || (t1_freq[p] == best_f && t1_first[p] < best_o)) {
-            best = p; best_f = t1_freq[p]; best_o = t1_first[p]
-          }
-        }
-        if (best == "") break
-        used[best] = 1
-        out = (out == "" ? best : out " / " best)
-        count++
-      }
-      while (count < 8) {
-        best = ""; best_f = 0; best_o = 0
-        for (p in t2_freq) {
-          if (used[p]) continue
-          if (t2_freq[p] > best_f || (t2_freq[p] == best_f && t2_first[p] < best_o)) {
-            best = p; best_f = t2_freq[p]; best_o = t2_first[p]
-          }
-        }
-        if (best == "") break
-        used[best] = 1
-        out = (out == "" ? best : out " / " best)
-        count++
-      }
-      if (out != "") printf "%s", out
-    }
-  ' "${ACE_ENTRIES}" 2>/dev/null)"; then
-    printf '%s\n' '警告: 作業クラス語の候補を抽出できませんでした' >&2
-    class_candidates=""
-  fi
-  if [ -n "$class_candidates" ]; then
-    printf '\n== 作業クラス語の候補（Playbook タイトル由来） ==\n  %s\n' "$class_candidates"
-  fi
-}
-
-LAST_PASS_ACE_N=0
-LAST_PASS_OBS_N=0
-UNREFLECTED_COLLECTED=0
-UNREFLECTED_PREFIX=""
-: >"${TMP}/ace-ids-union"; : >"${TMP}/obs-ids-union"
-: >"${TMP}/pending-ids-union"; : >"${TMP}/unreflected-ids-union"
-
-# 1 系統ぶん（または全体）の検索を実行し、指定形式で出力と RECORD 行を出す。
-run_search_pass() {
-  local axis_tag="$1" axis_heading="$2" pass_kw_file="$3" show_candidates="$4"
-  local id title src anchor cat origin end rel ace_n obs_n kw_desc
-
-  KW_FILE="$pass_kw_file"
-  : >"${TMP}/rows"; : >"${TMP}/ace-ids"; : >"${TMP}/obs-ids"; : >"${TMP}/pending-ids"; : >"${TMP}/unreflected-ids"
-  pending_n=0
-
-  if [ "$PENDING_PRESENT" -eq 1 ]; then
-    filter_entries <"${TMP}/pending-entries" >"${TMP}/pending-hit"
-    entries_meta "${TMP}/pending-hit" Category Origin >"${TMP}/pending-meta"
-    while IFS=$'\037' read -r id title src anchor cat origin end <&3; do
-      case "$src" in "${ROOT}"/*) rel="${src#"${ROOT}"/}" ;; *) rel="$src" ;; esac
-      # rows の内部形式は status が末尾。print_group が公開 TSV の第 3 列へ移す。
-      printf 'pending\t%s\tCategory=%s Origin=%s\t%s\t%s#%s\tpending\n' \
-        "$id" "$cat" "$origin" "$title" "$rel" "$anchor" >>"${TMP}/rows"
-      printf '%s\n' "$id" >>"${TMP}/pending-ids"
-    done 3<"${TMP}/pending-meta"
-    pending_n="$(awk 'END { print NR }' "${TMP}/pending-ids")"
-    cat "${TMP}/pending-ids" >>"${TMP}/pending-ids-union"
-  fi
-
-  if [ "$UNREFLECTED_COLLECTED" -eq 0 ]; then
-    unreflected_collect
-    UNREFLECTED_COLLECTED=1
-    if [ "$UNREFLECTED_STATE" != off ]; then
-      UNREFLECTED_PREFIX="$(git -C "${ROOT}" rev-parse --show-prefix 2>/dev/null)" || UNREFLECTED_PREFIX=""
-    fi
-  elif [ "$UNREFLECTED_STATE" != off ] && [ "$UNREFLECTED_STATE" != error ] && [ -s "${TMP}/unreflected-ace.refs" ]; then
-    unreflected_emit ace "${TMP}/unreflected-root.ace" "${TMP}/unreflected-ace.refs" "${TMP}/unreflected-root" "$UNREFLECTED_PREFIX" Category Helpful
-    unreflected_emit obs "${TMP}/unreflected-root.obs" "${TMP}/unreflected-obs.refs" "${TMP}/unreflected-root" "$UNREFLECTED_PREFIX" Kind Count Last
-  fi
-  [ ! -s "${TMP}/unreflected-ids" ] || cat "${TMP}/unreflected-ids" >>"${TMP}/unreflected-ids-union"
-
-  # live が空（empty）でも archive は引く — 全エントリを archive へ移した Playbook で
-  # `--include-archived` が 0 件になるのを避ける（codex-cli のレビュー指摘）。
-  if [ "${ACE_STATE}" = "ok" ] || [ "${ACE_STATE}" = "empty" ]; then
-    filter_entries <"${ACE_ENTRIES}" >"${TMP}/ace-hit"
-    emit_ace "${TMP}/ace-hit" ""
-    if [ -s "${ACE_ARCHIVE_ENTRIES}" ]; then
-      filter_entries <"${ACE_ARCHIVE_ENTRIES}" >"${TMP}/ace-arch-hit"
-      emit_ace "${TMP}/ace-arch-hit" "archived"
-    fi
-  fi
-  if [ "${OBS_STATE}" = "ok" ]; then
-    filter_entries <"${OBS_ENTRIES}" >"${TMP}/obs-hit"
-    emit_obs "${TMP}/obs-hit"
-  fi
-
-  cat "${TMP}/ace-ids" >>"${TMP}/ace-ids-union"
-  cat "${TMP}/obs-ids" >>"${TMP}/obs-ids-union"
-  ace_n="$(awk 'END { print NR }' "${TMP}/ace-ids")"
-  obs_n="$(awk 'END { print NR }' "${TMP}/obs-ids")"
-  LAST_PASS_ACE_N="$ace_n"
-  LAST_PASS_OBS_N="$obs_n"
-  kw_desc="$(paste -sd, "${KW_FILE}")"
-
-  if [ "${FORMAT}" = "text" ]; then
-    if [ -n "$axis_heading" ]; then
-      printf '%s\n' "$axis_heading"
-    fi
-    printf '== ACE Playbook（%s） ==\n' "$( [ -n "${ACE_INDEX}" ] && printf '%s' "${ACE_INDEX#"${ROOT}"/}" || printf '%s' "${ACE_STATE}" )"
-    case "${ACE_STATE}" in
-      ok) if [ "${ace_n}" -eq 0 ]; then printf '（0 件: %s）\n' "${kw_desc}"; fi ;;
-      empty) if [ "${ace_n}" -eq 0 ]; then printf '%s\n' "（0 件: Playbook はあるが live エントリが無い）"; fi ;;
-      absent) printf '%s\n' "（Playbook なし — ACE 未導入。/ace-setup で配置できる）" ;;
-      *) printf '（読み取り失敗: %s）\n' "$(record_word "${ACE_STATE}" /dev/null "")" ;;
-    esac
-    print_group ace active "$(ace_status_label active)"
-    print_group ace deprecated "$(ace_status_label deprecated)"
-    print_group ace archived "$(ace_status_label archived)"
-    print_group ace unknown "$(ace_status_label unknown)"
-    printf '\n== 観測台帳（%s） ==\n' "$( [ -n "${OBS_FILE}" ] && printf '%s' "${OBS_FILE#"${ROOT}"/}" || printf '%s' "${OBS_STATE}" )"
-    case "${OBS_STATE}" in
-      ok) if [ "${obs_n}" -eq 0 ]; then printf '（0 件: %s）\n' "${kw_desc}"; fi ;;
-      empty) printf '%s\n' "（0 件: 台帳はあるがエントリが無い）" ;;
-      absent) printf '%s\n' "（台帳なし — /retrospective が初回実行時にテンプレートから作成する）" ;;
-      *) printf '（読み取り失敗: %s）\n' "$(record_word "${OBS_STATE}" /dev/null "")" ;;
-    esac
-    print_group obs active "$(obs_status_label active)"
-    print_group obs promoted "$(obs_status_label promoted)"
-    print_group obs mitigated "$(obs_status_label mitigated)"
-    print_group obs archived "$(obs_status_label archived)"
-    print_group obs unknown "$(obs_status_label unknown)"
-    if [ "$PENDING_PRESENT" -eq 1 ]; then
-      printf '\n== ACE 保留候補（%s） ==\n' "${PENDING_FILE#"${ROOT}"/}"
-      if [ "$pending_n" -eq 0 ]; then printf '（0 件: %s）\n' "${kw_desc}"; fi
-      print_group pending pending '保留（pending。採用前の候補、有効なACEではない）'
-    fi
-    unreflected_print_text
-    if [ "$show_candidates" -eq 1 ]; then
-      emit_class_candidates
-    fi
-    printf '\n'
-  else
-    print_group ace active x; print_group ace deprecated x; print_group ace archived x; print_group ace unknown x
-    print_group obs active x; print_group obs promoted x; print_group obs mitigated x; print_group obs archived x; print_group obs unknown x
-    if [ "$PENDING_PRESENT" -eq 1 ]; then print_group pending pending x; fi
-    if [ "$UNREFLECTED_STATE" != off ]; then print_group ace unreflected x; print_group obs unreflected x; fi
-  fi
-
-  if [ -n "$axis_tag" ]; then
-    printf 'RECORD %s ace=%s obs=%s' "$axis_tag" "$(record_word "${ACE_STATE}" "${TMP}/ace-ids" "Playbook なし")" "$(record_word "${OBS_STATE}" "${TMP}/obs-ids" "台帳なし")"
-  else
-    printf 'RECORD ace=%s obs=%s' "$(record_word "${ACE_STATE}" "${TMP}/ace-ids" "Playbook なし")" "$(record_word "${OBS_STATE}" "${TMP}/obs-ids" "台帳なし")"
-  fi
-  if [ "$PENDING_PRESENT" -eq 1 ]; then printf ' pending=%s' "$(record_word ok "${TMP}/pending-ids" '')"; fi
-  if [ "$UNREFLECTED_STATE" != off ]; then printf ' unreflected=%s' "$(unreflected_record_word)"; fi
-  if [ -z "$axis_tag" ] && [ "$USE_TYPED_ARGS" -eq 1 ]; then
-    if [ "${#IMPL_KEYWORDS[@]}" -eq 0 ]; then printf ' impl=未指定'; fi
-    if [ "${#CLASS_KEYWORDS[@]}" -eq 0 ]; then printf ' class=未指定'; fi
-  fi
-  # 語は行の最後の欄に置く（空白を含む語でも、keyword= から行末までが語）。
-  if [ "$axis_tag" = each ]; then printf ' keyword=%s' "$EACH_KEYWORD"; fi
-  printf '\n'
-}
+# ── キーワード検索のパス（lib へ分離。最終行の完了印を source の前に照合する） ────────────────
+search_lib="${BASH_SOURCE[0]%/*}/lib/knowledge-lookup-search.sh"
+if [ -L "$search_lib" ] || [ ! -f "$search_lib" ] || [ ! -r "$search_lib" ] \
+  || [ "$(tail -n 1 "$search_lib")" != "# knowledge-lookup-search-end" ]; then
+  printf '検索の関数を読めません: %s\n' "$search_lib" >&2
+  exit 2
+fi
+# shellcheck source=lib/knowledge-lookup-search.sh
+. "$search_lib"
 
 if [ "$USE_TYPED_ARGS" -eq 1 ]; then
   if [ "${#CLASS_KEYWORDS[@]}" -eq 0 ]; then
@@ -1495,13 +1334,15 @@ if [ "$USE_TYPED_ARGS" -eq 1 ] && [ "${#IMPL_KEYWORDS[@]}" -gt 0 ] && [ "${#CLAS
   for _kw in "${IMPL_KEYWORDS[@]}"; do printf '%s\n' "${_kw}" >>"${TMP}/kw-impl"; done
   : >"${TMP}/kw-class"
   for _kw in "${CLASS_KEYWORDS[@]}"; do printf '%s\n' "${_kw}" >>"${TMP}/kw-class"; done
+  # パスの語を先に全部決め、照合を store ごとに 1 回で済ませる（search_prepare）
+  search_add_pass "${TMP}/kw-impl"; search_add_pass "${TMP}/kw-class"; search_prepare
 
-  run_search_pass "impl" "=== 系統: 実装語（--impl） ===" "${TMP}/kw-impl" 0
+  run_search_pass 1 "impl" "=== 系統: 実装語（--impl） ===" "${TMP}/kw-impl" 0
   impl_ace_n="$LAST_PASS_ACE_N"
   impl_obs_n="$LAST_PASS_OBS_N"
 
   if [ "${FORMAT}" = "text" ]; then printf '\n'; fi
-  run_search_pass "class" "=== 系統: 作業クラス語（--class） ===" "${TMP}/kw-class" 1
+  run_search_pass 2 "class" "=== 系統: 作業クラス語（--class） ===" "${TMP}/kw-class" 1
   class_ace_n="$LAST_PASS_ACE_N"
   class_obs_n="$LAST_PASS_OBS_N"
 
@@ -1519,13 +1360,20 @@ if [ "$USE_TYPED_ARGS" -eq 1 ] && [ "${#IMPL_KEYWORDS[@]}" -gt 0 ] && [ "${#CLAS
   printf ' impl_keywords=%s class_keywords=%s impl_ace=%s impl_obs=%s class_ace=%s class_obs=%s\n' \
     "${#IMPL_KEYWORDS[@]}" "${#CLASS_KEYWORDS[@]}" "$impl_ace_n" "$impl_obs_n" "$class_ace_n" "$class_obs_n"
 elif [ "$EACH" -eq 1 ]; then
-  # 語ごとの検索: store の読み取りは上で済んでいるので、語の数だけ回るのは照合と出力だけ。
+  # 語ごとの検索: store の読み取りは上で済んでいる。照合も全語を 1 回の走査で済ませ（search_prepare）、
+  # 語の数だけ回るのは、その語の行の選択と出力だけ。
   each_i=0
   for EACH_KEYWORD in "${KEYWORDS[@]}"; do
     each_i=$((each_i + 1))
-    printf '%s\n' "$EACH_KEYWORD" >"${TMP}/kw-each"
+    printf '%s\n' "$EACH_KEYWORD" >"${TMP}/kw-each-${each_i}"
+    search_add_pass "${TMP}/kw-each-${each_i}"
+  done
+  search_prepare
+  each_i=0
+  for EACH_KEYWORD in "${KEYWORDS[@]}"; do
+    each_i=$((each_i + 1))
     if [ "${FORMAT}" = "text" ] && [ "$each_i" -gt 1 ]; then printf '\n'; fi
-    run_search_pass "each" "=== 語: ${EACH_KEYWORD} ===" "${TMP}/kw-each" 0
+    run_search_pass "$each_i" "each" "=== 語: ${EACH_KEYWORD} ===" "${TMP}/kw-each-${each_i}" 0
   done
   ace_n="$(awk '!seen[$0]++ { c++ } END { print c + 0 }' "${TMP}/ace-ids-union")"
   obs_n="$(awk '!seen[$0]++ { c++ } END { print c + 0 }' "${TMP}/obs-ids-union")"
@@ -1539,7 +1387,8 @@ elif [ "$EACH" -eq 1 ]; then
   fi
   printf ' each_keywords=%s\n' "${#KEYWORDS[@]}"
 else
-  run_search_pass "" "" "${KW_FILE}" "$USE_TYPED_ARGS"
+  search_add_pass "${KW_FILE}"; search_prepare
+  run_search_pass 1 "" "" "${KW_FILE}" "$USE_TYPED_ARGS"
   ace_n="$LAST_PASS_ACE_N"
   obs_n="$LAST_PASS_OBS_N"
   printf 'SUMMARY ace=%s obs=%s keywords=%s match=%s include_archived=%s offline=%s ace_state=%s obs_state=%s' \

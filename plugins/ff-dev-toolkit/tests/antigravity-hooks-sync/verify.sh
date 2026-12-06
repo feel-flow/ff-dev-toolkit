@@ -2,8 +2,8 @@
 # run-all-required: no — jq または node 不在では検証本体を実行できないため suite 全体を skip する
 # Google Antigravity 向け hooks 展開・双方向シム・振り返り対応（scripts/antigravity/sync-hooks.sh /
 # hook-shim.sh / retrospective-chain-tail.mjs）の検証。
-# 空振り検出: 2026-11-15 macOS 実測: 不在 --plugin-root (rc=1)、展開可能 handler 0 件の hooks.json (rc=1)、空値フラグ (B8a-d)・空 hooks.json (B5)・symlink 出力先/親ディレクトリ (B7/B9)・非 JSON 入力 fail-open 既定値 (C12)・17 MiB stdin 上限 fail-open (E8)・read_file(SKILL.md) 非終端 (D6)・compact 引用文字列 (D9) を全件固定（無変異 baseline pass=59/fail=0）。
-# 変異検出: 2026-11-15 macOS 実測（mutation-harness 4/4 検出 + green 対照 1/1、2026-11-14 の 5/5 に追加）: (1) executionNum>=1 を >1 へ戻す (rc=1, pass=57/fail=2)、(2) executionNum 既定値 //0 を //1 へ戻す (rc=1, pass=58/fail=1)、(3) allowReadSkill:false を true へ戻す (rc=1, pass=58/fail=1)、(4) unwrapJsonEncodedString 展開バイパス (rc=1, pass=58/fail=1)、(5) 無害コメント追加 green 対照 (rc=0, pass=59/fail=0)。前回実測: Bash matcher / PreInvocation / updatedInput / GENERIC / 外側 </USER_REQUEST> 抽出（5/5）。
+# 空振り検出: 2026-12-06 macOS 実測: 不在 --plugin-root (rc=1)、展開可能 handler 0 件の hooks.json (rc=1)、空値フラグ (B8a-d)・空 hooks.json (B5)・symlink 出力先/親ディレクトリ (B7/B9)・非 JSON 入力 fail-open 既定値 (C12)・17 MiB stdin 上限 fail-open (E8)・read_file(SKILL.md) 非終端 (D6)・compact 引用文字列 (D9)・公式 1 行報告/観測記録/コードフェンス/散文引用境界 (D10)・同一ウェーブ対象外/SYSTEM_MESSAGE後完了/再マージ/Claude非波及境界 (D11)・非同期起動成功GENERIC/起動失敗ERROR/復帰後完了/stdout偽装境界 (D12) を全件固定（無変異 baseline pass=62/fail=0）。
+# 変異検出: 2026-12-06 macOS 実測（8/8 検出 + green 対照 1/1、2026-11-15 の 4/4・2026-11-14 の 5/5 に追加）: (1) reportedRetrospectiveCompletion 無効化 (rc=1, pass=60/fail=2)、(2) reportedRetrospectiveDeferral 無効化 (rc=1, pass=60/fail=2)、(3) stripFencedCodeBlocks バイパス (rc=1, pass=61/fail=1)、(4) 延期報告の Antigravity/最新ウェーブ限定解除 (rc=1, pass=61/fail=1)、(5) ANTIGRAVITY_BG_TASK_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(6) ANTIGRAVITY_SUBAGENT_CREATED_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(7) GENERIC status=ERROR 除外削除 (rc=1, pass=61/fail=1)、(8) USER_INPUT(source=SYSTEM) ウェーブ境界リセット削除 (rc=1, pass=61/fail=1)、(9) 無害コメント追加 green 対照 (rc=0, pass=62/fail=0)。前回実測: executionNum>=1 / executionNum //0 / allowReadSkill:false / unwrapJsonEncodedString（4/4）、Bash matcher / PreInvocation / updatedInput / GENERIC / 外側 </USER_REQUEST> 抽出（5/5）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/antigravity/ hooks/ scripts/lib/l4-declarations.* scripts/lib/knowledge-read-acl.ps1
@@ -684,6 +684,277 @@ if [ "$(run_chain_tail "$tr_compact")" = "first" ] && \
   ok "D9: compact transcript.jsonl の JSON 文字列化 args を展開して実コマンドのみ検出し executionNum>=1・複数引用・__proto__ で安全処理"
 else
   bad "D9: compact transcript 判定失敗: state=$(run_chain_tail "$tr_compact") s0=${stop_compact_0} s1=${stop_compact_1} neg_state=$(run_chain_tail "$tr_compact_neg") neg_s0=${stop_compact_neg_0} fq=$(run_chain_tail "$tr_full_quoted")/${stop_full_quoted_0} proto=$(run_chain_tail "$tr_proto")/${stop_proto_0}"
+fi
+
+# D10: last_assistant_message が空でも公式 1 行報告（対象外 / 改善候補なし / 観測記録付き）を active 扱いし、散文引用・非行頭・コードフェンス内例示は first を維持
+tr_d10_defer="$TMP_ROOT/tr-d10-defer.jsonl"
+cat "$tr_pending" >"$tr_d10_defer"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"ゲート完了を待機中です。\n\n振り返り: 今回は作業完了前のため対象外"}' >>"$tr_d10_defer"
+stop_d10_defer="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_defer" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+stop_d10_defer_with_msg="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_defer" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL", lastAssistantMessage:"待機中"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_defer_paren="$TMP_ROOT/tr-d10-defer-paren.jsonl"
+cat "$tr_pending" >"$tr_d10_defer_paren"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 今回は作業完了前のため対象外（ゲート実行中）。\n"}' >>"$tr_d10_defer_paren"
+stop_d10_defer_paren="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_defer_paren" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_none="$TMP_ROOT/tr-d10-none.jsonl"
+cat "$tr_pending" >"$tr_d10_none"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 改善候補なし"}' >>"$tr_d10_none"
+stop_d10_none="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_none" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_obs_none="$TMP_ROOT/tr-d10-obs-none.jsonl"
+cat "$tr_pending" >"$tr_d10_obs_none"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 観測記録 OBS-042 (新規)。改善候補なし"}' >>"$tr_d10_obs_none"
+stop_d10_obs_none="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_obs_none" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_prose="$TMP_ROOT/tr-d10-prose.jsonl"
+cat "$tr_pending" >"$tr_d10_prose"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"検出しているのは行頭の\n振り返り: というマーカーです"}' >>"$tr_d10_prose"
+stop_d10_prose="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_prose" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_prose_tail="$TMP_ROOT/tr-d10-prose-tail.jsonl"
+cat "$tr_pending" >"$tr_d10_prose_tail"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"定型文の\n振り返り: 今回は作業完了前のため対象外（hook 定義）を検証しました"}' >>"$tr_d10_prose_tail"
+stop_d10_prose_tail="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_prose_tail" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_midline="$TMP_ROOT/tr-d10-midline.jsonl"
+cat "$tr_pending" >"$tr_d10_midline"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"公式文言: 振り返り: 改善候補なし"}' >>"$tr_d10_midline"
+stop_d10_midline="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_midline" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_fenced_bt="$TMP_ROOT/tr-d10-fenced-bt.jsonl"
+cat "$tr_pending" >"$tr_d10_fenced_bt"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"出力例は次のとおりです:\n```text\n振り返り: 改善候補なし\n```"}' >>"$tr_d10_fenced_bt"
+stop_d10_fenced_bt="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_fenced_bt" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_fenced_tilde="$TMP_ROOT/tr-d10-fenced-tilde.jsonl"
+cat "$tr_pending" >"$tr_d10_fenced_tilde"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"定型例:\n~~~text\n振り返り: 今回は作業完了前のため対象外\n~~~"}' >>"$tr_d10_fenced_tilde"
+stop_d10_fenced_tilde="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_fenced_tilde" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10_prose_obs="$TMP_ROOT/tr-d10-prose-obs.jsonl"
+cat "$tr_pending" >"$tr_d10_prose_obs"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 観測記録のテストで使った期待値は改善候補なし"}' >>"$tr_d10_prose_obs"
+stop_d10_prose_obs="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10_prose_obs" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+if [ "$(run_chain_tail "$tr_d10_defer")" = "active" ] && \
+   [ "$stop_d10_defer" = '{"decision":"allow"}' ] && \
+   [ "$stop_d10_defer_with_msg" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10_defer_paren")" = "active" ] && \
+   [ "$stop_d10_defer_paren" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10_none")" = "active" ] && \
+   [ "$stop_d10_none" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10_obs_none")" = "active" ] && \
+   [ "$stop_d10_obs_none" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10_prose")" = "first" ] && \
+   printf '%s' "$stop_d10_prose" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d10_prose_tail")" = "first" ] && \
+   printf '%s' "$stop_d10_prose_tail" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d10_midline")" = "first" ] && \
+   printf '%s' "$stop_d10_midline" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d10_fenced_bt")" = "first" ] && \
+   printf '%s' "$stop_d10_fenced_bt" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d10_fenced_tilde")" = "first" ] && \
+   printf '%s' "$stop_d10_fenced_tilde" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d10_prose_obs")" = "first" ] && \
+   printf '%s' "$stop_d10_prose_obs" | jq -e '.decision == "continue"' >/dev/null 2>&1; then
+  ok "D10: 公式 1 行報告（対象外/改善候補なし/観測記録付き）を active・allow とし散文引用・非行頭・コードフェンス内例示は first・continue を維持"
+else
+  bad "D10: 公式 1 行報告/引用境界の判定失敗: defer=$(run_chain_tail "$tr_d10_defer")/${stop_d10_defer} msg=${stop_d10_defer_with_msg} paren=$(run_chain_tail "$tr_d10_defer_paren")/${stop_d10_defer_paren} none=$(run_chain_tail "$tr_d10_none")/${stop_d10_none} obs=$(run_chain_tail "$tr_d10_obs_none")/${stop_d10_obs_none} prose=$(run_chain_tail "$tr_d10_prose") tail=$(run_chain_tail "$tr_d10_prose_tail") mid=$(run_chain_tail "$tr_d10_midline") bt=$(run_chain_tail "$tr_d10_fenced_bt") tilde=$(run_chain_tail "$tr_d10_fenced_tilde") prose_obs=$(run_chain_tail "$tr_d10_prose_obs")"
+fi
+
+# D11: 同一ウェーブ内対象外後の通常応答は active、SYSTEM_MESSAGE 後の完了応答・再度の gh pr merge（compact 含む）・同一メッセージ後置マージ・Claude Code 過去対象外は first、完了報告後は SYSTEM_MESSAGE を跨いでも active
+tr_d11_same_wave="$TMP_ROOT/tr-d11-same-wave.jsonl"
+cat "$tr_d10_defer" >"$tr_d11_same_wave"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"manage_task",args:{Action:"status",TaskId:"t-1"}}]}' >>"$tr_d11_same_wave"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:00:00+09:00\nCompleted At: 2026-12-06T07:00:01+09:00\nstill running"}' >>"$tr_d11_same_wave"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"引き続き 2 本目のゲート完了を待機しています。"}' >>"$tr_d11_same_wave"
+stop_d11_same_wave="$(jq -nc --arg repo "$repo" --arg tp "$tr_d11_same_wave" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d11_after_wake_done="$TMP_ROOT/tr-d11-after-wake-done.jsonl"
+cat "$tr_d10_defer" >"$tr_d11_after_wake_done"
+jq -nc '{type:"SYSTEM_MESSAGE",source:"SYSTEM",content:"<SYSTEM_MESSAGE>\n[Message] background gate finished\n</SYSTEM_MESSAGE>"}' >>"$tr_d11_after_wake_done"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"すべての検証と作業が完了しました。"}' >>"$tr_d11_after_wake_done"
+stop_d11_after_wake_done="$(jq -nc --arg repo "$repo" --arg tp "$tr_d11_after_wake_done" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d11_obs_after_wake="$TMP_ROOT/tr-d11-obs-after-wake.jsonl"
+cat "$tr_d10_obs_none" >"$tr_d11_obs_after_wake"
+jq -nc '{type:"SYSTEM_MESSAGE",source:"SYSTEM",content:"<SYSTEM_MESSAGE>\n[Message] follow-up notice\n</SYSTEM_MESSAGE>"}' >>"$tr_d11_obs_after_wake"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"通知を確認しました。"}' >>"$tr_d11_obs_after_wake"
+stop_d11_obs_after_wake="$(jq -nc --arg repo "$repo" --arg tp "$tr_d11_obs_after_wake" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d11_remerge="$TMP_ROOT/tr-d11-remerge.jsonl"
+cat "$tr_d11_same_wave" >"$tr_d11_remerge"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"2 本目をマージします",tool_calls:[{name:"run_command",args:{CommandLine:"\"gh pr merge 43 --squash\"",WaitMsBeforeAsync:"5000"}}]}' >>"$tr_d11_remerge"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:05:00+09:00\nCompleted At: 2026-12-06T07:05:02+09:00\nmerged"}' >>"$tr_d11_remerge"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"2 本ともマージ完了しました。"}' >>"$tr_d11_remerge"
+stop_d11_remerge="$(jq -nc --arg repo "$repo" --arg tp "$tr_d11_remerge" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d11_same_msg="$TMP_ROOT/tr-d11-same-msg.jsonl"
+jq -nc '{type:"USER_INPUT",source:"USER_EXPLICIT",content:"<USER_REQUEST>\n2 本続けて処理して\n</USER_REQUEST>"}' >"$tr_d11_same_msg"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 今回は作業完了前のため対象外",tool_calls:[{name:"run_command",args:{CommandLine:"gh pr merge 44 --squash"}}]}' >>"$tr_d11_same_msg"
+stop_d11_same_msg="$(jq -nc --arg repo "$repo" --arg tp "$tr_d11_same_msg" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d11_claude_defer="$TMP_ROOT/tr-d11-claude-defer.jsonl"
+jq -nc '{type:"user",isSidechain:false,message:{role:"user",content:"マージを進めて"}}' >"$tr_d11_claude_defer"
+jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:"gh pr merge 45 --squash"}}]}}' >>"$tr_d11_claude_defer"
+jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:"待機中です。\n\n振り返り: 今回は作業完了前のため対象外"}]}}' >>"$tr_d11_claude_defer"
+jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:"すべての作業を完了しました。"}]}}' >>"$tr_d11_claude_defer"
+state_d11_claude_defer="$(jq -nc --arg tp "$tr_d11_claude_defer" '{hook_event_name:"Stop",stop_hook_active:false,last_assistant_message:"すべての作業を完了しました。",transcript_path:$tp}' | node "$CHAIN_TAIL")"
+
+if [ "$(run_chain_tail "$tr_d11_same_wave")" = "active" ] && \
+   [ "$stop_d11_same_wave" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d11_after_wake_done")" = "first" ] && \
+   printf '%s' "$stop_d11_after_wake_done" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d11_obs_after_wake")" = "active" ] && \
+   [ "$stop_d11_obs_after_wake" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d11_remerge")" = "first" ] && \
+   printf '%s' "$stop_d11_remerge" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d11_same_msg")" = "first" ] && \
+   printf '%s' "$stop_d11_same_msg" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$state_d11_claude_defer" = "first" ]; then
+  ok "D11: 同一ウェーブ内対象外・完了報告後は active、SYSTEM_MESSAGE 後の通常完了・再マージ(compact含む)・後置マージ・Claude過去対象外は first"
+else
+  bad "D11: 同一 USER_INPUT 境界判定失敗: wave=$(run_chain_tail "$tr_d11_same_wave")/${stop_d11_same_wave} after_wake=$(run_chain_tail "$tr_d11_after_wake_done")/${stop_d11_after_wake_done} obs_wake=$(run_chain_tail "$tr_d11_obs_after_wake")/${stop_d11_obs_after_wake} remerge=$(run_chain_tail "$tr_d11_remerge")/${stop_d11_remerge} same=$(run_chain_tail "$tr_d11_same_msg")/${stop_d11_same_msg} claude=${state_d11_claude_defer}"
+fi
+
+# D12: 最新ウェーブの非同期起動成功 GENERIC（背景タスク / サブエージェント作成）は no-tail・allow、起動失敗 ERROR・SYSTEM_MESSAGE/システム USER_INPUT 後完了・stdout 偽装は first・continue
+tr_d12_bg="$TMP_ROOT/tr-d12-bg.jsonl"
+cat "$tr_pending" >"$tr_d12_bg"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"run_command",args:{CommandLine:"bash plugins/ff-dev-toolkit/tests/run-all.sh",WaitMsBeforeAsync:5000}}]}' >>"$tr_d12_bg"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"RUNNING",content:"Created At: 2026-12-06T07:10:00+09:00\nTool is running as a background task with task id: conv-1/task-11\nTask logs are available at: /tmp/t.log"}' >>"$tr_d12_bg"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"全件ゲートの完了を待機しています。"}' >>"$tr_d12_bg"
+stop_d12_bg="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_bg" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_sub="$TMP_ROOT/tr-d12-sub.jsonl"
+cat "$tr_pending" >"$tr_d12_sub"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"invoke_subagent",args:{Role:"reviewer",TypeName:"research",Prompt:"review second pull request"}}]}' >>"$tr_d12_sub"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:10:00+09:00\nCompleted At: 2026-12-06T07:10:01+09:00\nCreated At: 2026-12-06T07:10:00+09:00\nCompleted At: 2026-12-06T07:10:01+09:00\nCreated the following subagent:\n{\n  \"conversationId\": \"sub-1\"\n}"}' >>"$tr_d12_sub"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"レビューサブエージェントの完了を待機しています。"}' >>"$tr_d12_sub"
+stop_d12_sub="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_sub" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_launch_err="$TMP_ROOT/tr-d12-launch-err.jsonl"
+cat "$tr_pending" >"$tr_d12_launch_err"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"schedule",args:{DurationSeconds:60,Prompt:"check"}}]}' >>"$tr_d12_launch_err"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"ERROR",content:"Created At: 2026-12-06T07:10:00+09:00\nCompleted At: 2026-12-06T07:10:01+09:00\nEncountered error in step execution: invalid schedule"}' >>"$tr_d12_launch_err"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"スケジュール登録は失敗したためここで完了とします。"}' >>"$tr_d12_launch_err"
+stop_d12_launch_err="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_launch_err" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_bg_err="$TMP_ROOT/tr-d12-bg-err.jsonl"
+cat "$tr_pending" >"$tr_d12_bg_err"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"ERROR",content:"Created At: 2026-12-06T07:10:00+09:00\nTool is running as a background task with task id: conv-1/task-err"}' >>"$tr_d12_bg_err"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"エラー終了しました。"}' >>"$tr_d12_bg_err"
+stop_d12_bg_err="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_bg_err" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_after_wake="$TMP_ROOT/tr-d12-after-wake.jsonl"
+cat "$tr_d12_sub" >"$tr_d12_after_wake"
+jq -nc '{type:"SYSTEM_MESSAGE",source:"SYSTEM",content:"<SYSTEM_MESSAGE>\n[Message] sender=sub-1 content=review done\n</SYSTEM_MESSAGE>"}' >>"$tr_d12_after_wake"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"update_steps",args:{steps:[]}}]}' >>"$tr_d12_after_wake"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:12:00+09:00\nCompleted At: 2026-12-06T07:12:01+09:00\nOK"}' >>"$tr_d12_after_wake"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"全工程が完了しました。"}' >>"$tr_d12_after_wake"
+stop_d12_after_wake="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_after_wake" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_sys_input="$TMP_ROOT/tr-d12-sys-input.jsonl"
+cat "$tr_d12_bg" >"$tr_d12_sys_input"
+jq -nc '{type:"USER_INPUT",source:"SYSTEM",content:"background task completed"}' >>"$tr_d12_sys_input"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"バックグラウンド処理の完了を確認し終了します。"}' >>"$tr_d12_sys_input"
+stop_d12_sys_input="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_sys_input" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_spoof_bg="$TMP_ROOT/tr-d12-spoof-bg.jsonl"
+cat "$tr_pending" >"$tr_d12_spoof_bg"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"run_command",args:{CommandLine:"echo fake"}}]}' >>"$tr_d12_spoof_bg"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:12:00+09:00\nCompleted At: 2026-12-06T07:12:01+09:00\nCommand output:\nTool is running as a background task with task id: fake"}' >>"$tr_d12_spoof_bg"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"完了しました。"}' >>"$tr_d12_spoof_bg"
+stop_d12_spoof_bg="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_spoof_bg" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_spoof_sub="$TMP_ROOT/tr-d12-spoof-sub.jsonl"
+cat "$tr_pending" >"$tr_d12_spoof_sub"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"run_command",args:{CommandLine:"echo fake-sub"}}]}' >>"$tr_d12_spoof_sub"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:12:00+09:00\nCompleted At: 2026-12-06T07:12:01+09:00\nCommand exited with code 0.\n\nCommand output:\nCreated the following subagent:\n{\n  \"conversationId\": \"fake\"\n}"}' >>"$tr_d12_spoof_sub"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"完了しました。"}' >>"$tr_d12_spoof_sub"
+stop_d12_spoof_sub="$(jq -nc --arg repo "$repo" --arg tp "$tr_d12_spoof_sub" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d12_parallel_wait="$TMP_ROOT/tr-d12-parallel-wait.jsonl"
+jq -nc '{type:"USER_INPUT",source:"USER_EXPLICIT",content:"<USER_REQUEST>\n進めて\n</USER_REQUEST>"}' >"$tr_d12_parallel_wait"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",tool_calls:[{name:"schedule",args:{DurationSeconds:60,Prompt:"check"}},{name:"run_command",args:{CommandLine:"gh pr merge 46 --squash"}}]}' >>"$tr_d12_parallel_wait"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"RUNNING",content:"Created At: 2026-12-06T07:12:00+09:00\nTool is running as a background task with task id: conv-1/task-20\nTask Description: Timer: 60s"}' >>"$tr_d12_parallel_wait"
+jq -nc '{type:"GENERIC",source:"MODEL",status:"DONE",content:"Created At: 2026-12-06T07:12:00+09:00\nCompleted At: 2026-12-06T07:12:02+09:00\nCommand exited with code 0.\nmerged"}' >>"$tr_d12_parallel_wait"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"タイマー通知を待機しています。"}' >>"$tr_d12_parallel_wait"
+tr_d12_parallel_done="$TMP_ROOT/tr-d12-parallel-done.jsonl"
+cat "$tr_d12_parallel_wait" >"$tr_d12_parallel_done"
+jq -nc '{type:"SYSTEM_MESSAGE",source:"SYSTEM",content:"<SYSTEM_MESSAGE>\n[Message] sender=conv-1/task-20 content=check\n</SYSTEM_MESSAGE>"}' >>"$tr_d12_parallel_done"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"すべて完了しました。"}' >>"$tr_d12_parallel_done"
+
+if [ "$(run_chain_tail "$tr_d12_bg")" = "no-tail" ] && \
+   [ "$stop_d12_bg" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d12_sub")" = "no-tail" ] && \
+   [ "$stop_d12_sub" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d12_launch_err")" = "first" ] && \
+   printf '%s' "$stop_d12_launch_err" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_bg_err")" = "first" ] && \
+   printf '%s' "$stop_d12_bg_err" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_after_wake")" = "first" ] && \
+   printf '%s' "$stop_d12_after_wake" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_sys_input")" = "first" ] && \
+   printf '%s' "$stop_d12_sys_input" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_spoof_bg")" = "first" ] && \
+   printf '%s' "$stop_d12_spoof_bg" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_spoof_sub")" = "first" ] && \
+   printf '%s' "$stop_d12_spoof_sub" | jq -e '.decision == "continue"' >/dev/null 2>&1 && \
+   [ "$(run_chain_tail "$tr_d12_parallel_wait")" = "no-tail" ] && \
+   [ "$(run_chain_tail "$tr_d12_parallel_done")" = "first" ]; then
+  ok "D12: 最新ウェーブの非同期起動成功 GENERIC(背景タスク/サブエージェント)を no-tail・allow とし、起動失敗 ERROR・復帰後完了・stdout 偽装は first・continue"
+else
+  bad "D12: 非同期待機ウェーブ判定失敗: bg=$(run_chain_tail "$tr_d12_bg")/${stop_d12_bg} sub=$(run_chain_tail "$tr_d12_sub")/${stop_d12_sub} err=$(run_chain_tail "$tr_d12_launch_err") bg_err=$(run_chain_tail "$tr_d12_bg_err") wake=$(run_chain_tail "$tr_d12_after_wake") sys_in=$(run_chain_tail "$tr_d12_sys_input") spoof_bg=$(run_chain_tail "$tr_d12_spoof_bg") spoof_sub=$(run_chain_tail "$tr_d12_spoof_sub") par_wait=$(run_chain_tail "$tr_d12_parallel_wait") par_done=$(run_chain_tail "$tr_d12_parallel_done")"
 fi
 
 echo "== E. 堅牢化回帰（ARG_MAX・NDJSON・SIGPIPE・onFailure・PWD・多値転送・パーサ境界） =="

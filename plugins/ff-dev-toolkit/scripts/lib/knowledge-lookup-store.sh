@@ -2,7 +2,7 @@
 # pipefail-inherited: knowledge-lookup.sh が set -euo pipefail の下で source する
 # knowledge-lookup-store.sh — Playbook と台帳の実配置を確定する関数。
 #
-# knowledge-lookup.sh から source する（ROOT / PLAYBOOK / TMP / TAB と snapshot_store_input を
+# knowledge-lookup.sh から source する（ROOT / PLAYBOOK / TMP / TAB と accepted_snapshot(s) を
 # 共有し、ACE_PLAYBOOK_PATH を読む）。単体では実行しない。入口は最終行の完了印を source の前に照合する（ACE-2233-2）。
 # 分割は Issue `#2694`（docs/MASTER.md のファイルサイズの閾値）。
 
@@ -93,13 +93,17 @@ resolve_playbook() {
     printf 'env\t%s\n' "${env_path}"
     return 0
   fi
+  local recs=()
   for rec in AGENTS.md CLAUDE.md docs/MASTER.md; do
     [ -e "${ROOT}/${rec}" ] || [ -L "${ROOT}/${rec}" ] || continue
     printf '%s\n' "${rec}" >>"${TMP}/ace-record-files"
+    recs+=("${ROOT}/${rec}")
   done
   if [ -s "${TMP}/ace-record-files" ]; then
+    # 記載ファイルはまとめて読む（Issue `#3152`）。下のループは読んだ snapshot を順に使う。
+    accepted_snapshots "${TMP}/ace-record-snapshots" "$ROOT" root "${recs[@]}" || return 2
     while IFS= read -r rec; do
-      record_snapshot="$(accepted_snapshot "${ROOT}/${rec}" "$ROOT")" || return 2
+      IFS= read -r record_snapshot <&4 || return 2
       # トークンは 2 通りに切り出す: ASCII のパス文字だけ（「（docs-template/…）」の全角括弧を
       # 含めない）と、区切り文字（空白・括弧・引用符等）まで（`docs-template/知見/PLAYBOOK.md` の
       # ような非 ASCII を含むパスを途中で切らない）。どちらかが実在するパスになり、残りは実在確認で落ちる。
@@ -115,7 +119,7 @@ resolve_playbook() {
         }
         { emit("[A-Za-z0-9_./~-]*PLAYBOOK\\.md"); emit("[^][()<>\"`|*,; \t\047]*PLAYBOOK\\.md") }
       ' "$record_snapshot" || { printf '記録済み配置を読めません: %s\n' "${rec}" >&2; return 2; }
-    done <"${TMP}/ace-record-files" >"${TMP}/ace-record-tokens"
+    done <"${TMP}/ace-record-files" 4<"${TMP}/ace-record-snapshots" >"${TMP}/ace-record-tokens"
     while IFS="${TAB}" read -r src tok; do
       base="${ROOT}/${src}"; base="${base%/*}"
       for c in "${ROOT}/${tok}" "${base}/${tok}"; do

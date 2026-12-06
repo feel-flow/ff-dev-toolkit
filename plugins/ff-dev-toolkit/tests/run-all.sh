@@ -1052,6 +1052,8 @@ else
     "$SCRIPT_DIR/guard-wsl-shell/verify.sh"
     # 既定ブランチ上の git commit を実行前に止める。
     "$SCRIPT_DIR/guard-default-branch-commit/verify.sh"
+    # 規約外の作業ブランチ作成・改名・push を実行前に止め、宣言ファイル（.github/ff-branch-name.json）で上書きできる。
+    "$SCRIPT_DIR/guard-branch-name/verify.sh"
     # 同じ番号の open PR またはリモートブランチがあるときのブランチ作成と PR 作成を止める。
     "$SCRIPT_DIR/guard-issue-collision/verify.sh"
     # 未アサインの open Issue に対するブランチ作成（git switch -c / checkout -b / worktree add -b）を止める。

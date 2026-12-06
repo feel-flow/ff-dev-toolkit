@@ -50,6 +50,53 @@ read_rc=0; read_snapshot="$(ff_knowledge_snapshot "$read_input" "$read_probe/pro
 printf x >>"$read_input"
 read_rc=0; read_snapshot="$(ff_knowledge_snapshot "$read_input" "$read_probe/project" "$read_probe/job" 2>"$read_probe/error")" || read_rc=$?
 [[ "$read_rc" -eq 2 && -z "$read_snapshot" ]] && ok 'K31: Bash 4 MiB + 1 refused' || bad 'K31: oversized input accepted'
+# Batch snapshot (Issue `#3152`): one authorization, one stage and one bounded stream for many leaves.
+# Each copy must equal its source; one refused leaf refuses the whole batch and prints no copy.
+read_batch="$read_probe/project/batch"; mkdir "$read_batch"
+printf '知識📚\r\n\n' >"$read_batch/a.md"; printf 'no final newline' >"$read_batch/b.md"; : >"$read_batch/c.md"; printf '\n' >"$read_batch/d.md"
+# The leaf without a final newline (b) sits once in the middle, where its last line runs into the next
+# leaf within one awk record, and once last, where the stream itself ends without a newline.
+for read_order in 'a b c d' 'a c d b'; do
+  read_leaves=(); for read_leaf in $read_order; do read_leaves+=("$read_batch/$read_leaf.md"); done
+  read_rc=0; read_copies="$(ff_knowledge_snapshot_many "$read_probe/project" "$read_probe/job" root "${read_leaves[@]}")" || read_rc=$?
+  read_same=0; read_index=0
+  while IFS= read -r read_copy; do
+    cmp -s "${read_leaves[read_index]}" "$read_copy" && [[ -s "${read_copy%/input*}/source${read_copy##*/input}" ]] && read_same=$((read_same + 1))
+    read_index=$((read_index + 1))
+  done <<<"$read_copies"
+  [[ "$read_rc" -eq 0 && "$read_index" -eq 4 && "$read_same" -eq 4 ]] \
+    && ok "K31: Bash batch keeps every leaf (CRLF / no final newline / empty / newline only) in input order with its sidecar (order: $read_order)" \
+    || bad "K31: batch fidelity (order: $read_order) rc=$read_rc copies=$read_index same=$read_same"
+done
+# Each refused leaf sits second, so a check that looks at the first leaf only stays red, and the
+# reason names the path each case means to cover (a later check must not be what stops it).
+for read_case in nul:incomplete-input invalid:invalid-text truncated:invalid-text oversized:input-too-large \
+  hardlink:hardlinked-input fifo:nonregular-input outside:outside-authority sibling:outside-authority; do
+  read_reason="${read_case#*:}"; read_case="${read_case%%:*}"; read_bad="$read_batch/bad.md"
+  rm -f "$read_batch/bad.md" "$read_batch/hard.md"
+  case "$read_case" in
+    nul) printf 'before\000after' >"$read_bad" ;;
+    invalid) printf '\377' >"$read_bad" ;;
+    truncated) printf '\342\202' >"$read_bad" ;;
+    oversized) cp "$read_input" "$read_bad" ;; # 4 MiB + 1 from the case above
+    hardlink) printf normal >"$read_bad"; ln "$read_bad" "$read_batch/hard.md" ;;
+    fifo) mkfifo "$read_bad" ;;
+    outside) read_bad="$read_probe/outside/batch-leaf.md"; printf normal >"$read_bad" ;;
+    sibling) mkdir -p "$read_probe/project-evil"; read_bad="$read_probe/project-evil/leaf.md"; printf normal >"$read_bad" ;;
+  esac
+  read_rc=0; read_copies="$(ff_knowledge_snapshot_many "$read_probe/project" "$read_probe/job" root "$read_batch/a.md" "$read_bad" "$read_batch/b.md" 2>"$read_probe/error")" || read_rc=$?
+  [[ "$read_rc" -eq 2 && -z "$read_copies" && "$(cat "$read_probe/error")" == *"knowledge-read: $read_reason"* ]] \
+    && ok "K31: Bash batch with one $read_case leaf refused as a whole ($read_reason)" \
+    || bad "K31: batch $read_case rc=$read_rc reason=[$(tr '\n' ' ' <"$read_probe/error")]"
+done
+rm -f "$read_batch/bad.md" "$read_batch/hard.md"
+if kl_skip_no_symlink 'K31 のまとめ読みで、範囲外を指す symlink の葉を拒否する組'; then :; else
+  ln -s ../../outside/batch-leaf.md "$read_batch/link.md"
+  read_rc=0; read_copies="$(ff_knowledge_snapshot_many "$read_probe/project" "$read_probe/job" root "$read_batch/a.md" "$read_batch/link.md" 2>"$read_probe/error")" || read_rc=$?
+  [[ "$read_rc" -eq 2 && -z "$read_copies" && "$(cat "$read_probe/error")" == *'knowledge-read: outside-authority'* ]] \
+    && ok 'K31: Bash batch refuses a second leaf whose link leaves the independent authority' || bad "K31: batch outside link rc=$read_rc"
+  rm -f "$read_batch/link.md"
+fi
 printf normal >"$read_input"
 # MSYS executables look up msys-2.0.dll through PATH, so neither a copy nor a native symlink
 # starts in the minimal PATH (rc=127; Issue `#2566` measured the symlink on Windows 11). The

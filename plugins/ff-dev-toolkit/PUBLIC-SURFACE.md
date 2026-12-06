@@ -85,6 +85,7 @@
 - `PostToolUse :: Bash :: hooks/guard-zsh-glob.sh`
 - `PostToolUse :: Bash :: hooks/warn-missing-ff-effort.sh`
 - `PreToolUse :: Bash :: hooks/guard-background-cwd.sh`
+- `PreToolUse :: Bash :: hooks/guard-branch-name.sh`
 - `PreToolUse :: Bash :: hooks/guard-checkout-restore.sh`
 - `PreToolUse :: Bash :: hooks/guard-credential-output.sh`
 - `PreToolUse :: Bash :: hooks/guard-default-branch-commit.sh`
@@ -125,7 +126,7 @@
 
 `^mcp__` で始まる 5 本は、GitHub MCP の同じ操作（PR のマージ〔工数実績とマージラッパー宣言の 2 ガード〕・Issue の起票・sub-issue の追加・PR の作成 / 更新）に Bash 経路と同じガードを当てる Claude Code 向けの登録で、PR マージの 2 ガードは `merge_pull_request` matcher を共有し、他はガードごとに 1 本ずつ別の matcher を持つ（PR の作成 / 更新の 2 ツールは 1 本を共有。Codex / grok では MCP 呼び出しの `tool_name` と発火が未実測のため保証しない）。
 
-Bash 専用の18実体は `hooks/run-bash-hooks.sh` が同一イベント内で並行実行する。`hooks.json` の command 引数へ各実体を明記し、上記のイベント・matcher・判定契約を維持する。ホストへの起動登録は1本になり、警告を全件結合し、拒否を確認・許可より優先する。
+Bash 専用の19実体は `hooks/run-bash-hooks.sh` が同一イベント内で並行実行する。`hooks.json` の command 引数へ各実体を明記し、上記のイベント・matcher・判定契約を維持する。ホストへの起動登録は1本になり、警告を全件結合し、拒否を確認・許可より優先する。
 
 子の処理枠は10秒（Windows の Git Bash＝MSYS / Cygwin ではプロセス起動が重いため25秒）、親の登録枠は集約の余裕を含め30秒とする。時間切れの子と不正な出力は診断して除外し、完了した他の判定を残す。時間切れの診断行は stderr に出し、終了コード2以外の回は同じ文面を集約 JSON の `systemMessage` と `hookSpecificOutput.additionalContext` へ1回ずつ足す（拒否時の未実行注記と同じく、ホストが届ける JSON に載せて黙って捨てない。終了コード2の回は stderr の診断行だけで届け、JSON へは重ねない）。時間切れだけでは新たな拒否にしない。集約自体の環境エラーは新たな拒否にせず、子の終了コード2だけをブロックとして伝播する。終了コード2と他の拒否が重なる場合は、他の拒否理由も stderr へ残す。
 
@@ -164,6 +165,7 @@ Bash 専用の18実体は `hooks/run-bash-hooks.sh` が同一イベント内で�
 | `docs/08-knowledge/playbook/` | `ace-setup` が生成する | カテゴリ別台帳の置き場 |
 | `docs/08-knowledge/knowledge-delivery.conf` | **利用者が任意で置く**（無ければマージごと = 既定。default branch にコミットした値だけを読む） | 知見の反映モード（`mode=per-merge` / `batch`・`staging_branch`・`warn_after_days`）。`batch` では `knowledge-commit` が知見を `staging_branch`（既定 `knowledge/staging`）へ書き、`flush` が base へ反映する（使い捨てブランチは `knowledge/flush-*`） |
 | `.github/ff-merge-wrapper.json` | **利用者が任意で置く**（default branch にコミットした値だけを読む。PR ブランチの作業ツリーは読まない） | リポジトリ固有のマージラッパー宣言（`version` / `wrapper` / `worktree_required` / `usage` / `doc` / `reason`）。`hooks/guard-merge-wrapper.sh` が参照し、直接 `gh pr merge` や GitHub MCP `merge_pull_request` を実行前に止める |
+| `.github/ff-branch-name.json` | **利用者が任意で置く**（`origin/HEAD` にコミットした値を優先し、不在時は作業ツリーの同パス（`<toplevel>/.github/ff-branch-name.json`）を読む） | リポジトリ固有のブランチ命名規約宣言（`version` / `allow_patterns` / `deny_patterns` / `include_default_exemptions` / `protected_branches` / `hint` / `doc`）。`hooks/guard-branch-name.sh` が参照し、規約外のブランチ作成・改名・`git push` を実行前に止める |
 
 **内部（配置はされるが、パスを固定しない）**:
 
@@ -191,6 +193,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - **1 回だけ通す承認（ACK）**: `FF_` + 鍵を大文字・`_` 区切りにしたもの + `_ACK` の型（例 `FF_ZSH_GLOB_ACK=1`）で、その呼び出しだけを通します。置き場所（コマンドの先頭・区間の先頭・hook のプロセス環境）は ACK ごとに決まっていて、下の各行と各 hook の停止文が示します
 
 - `FF_DEV_TOOLKIT_SKIP`（止める宣言。鍵の一覧と包含は 4-3）
+- `FF_BRANCH_NAME_ACK`（`hooks/guard-branch-name.sh` で、規約外のブランチ作成・改名・`git push` の 1 回だけを通す区間先頭の環境代入。プロセス環境の値は通さない）
 - `FF_DISCARD_UNCOMMITTED_ACK`（`hooks/guard-checkout-restore.sh` で、未コミット変更のあるファイルへの `git checkout` / `git restore` の 1 回だけを通すコマンド先頭の環境代入）
 - `FF_EFFORT_ACTUAL_ACK`
 - `FF_MERGE_CLOSING_ACK`
@@ -552,7 +555,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 L4 宣言をまとめる前の個別の名前（旧名）は、内部の別名として読むのをやめました。旧名はこの節にも書きません。配布実行物は、環境にある FF_DEV_TOOLKIT_SKIP_ で始まる変数の名前から 4-3 の鍵を導いて旧名を見つけます（接頭辞と末尾の _GUARD を外し、小文字・`-` 区切りにしたもの）。旧名と新しい書き方の対応は「破壊的変更の記録」にあります。
 
 - **副作用のある 4 鍵**（`auto-update` / `codex-auto-update` / `effort-metrics` / `decision-tree`）: 旧名の値が空でなければ（`0` でも）、その処理を止めます。旧名で止めていた更新や記録が黙って動き出さないための扱いで、期限はありません
-- **ほかの 26 鍵**（ガードと通知）: 旧名では止めません。停止文に新しい書き方を添える hook（`hooks/guard-default-branch-commit.sh` / `hooks/guard-exit-code.sh` / `hooks/guard-gate-in-flight.sh` / `hooks/guard-issue-assign.sh` / `hooks/guard-issue-collision.sh` / `hooks/guard-literal-write.sh` / `hooks/guard-merge-wrapper.sh` / `hooks/guard-review-in-flight.sh` / `hooks/guard-wsl-shell.sh`）が止めたときは、`次の一手:` の行の末尾に、その旧名を読まなくなったことと `FF_DEV_TOOLKIT_SKIP=<鍵>` を添えます
+- **ほかの 27 鍵**（ガードと通知）: 旧名では止めません。停止文に新しい書き方を添える hook（`hooks/guard-branch-name.sh` / `hooks/guard-default-branch-commit.sh` / `hooks/guard-exit-code.sh` / `hooks/guard-gate-in-flight.sh` / `hooks/guard-issue-assign.sh` / `hooks/guard-issue-collision.sh` / `hooks/guard-literal-write.sh` / `hooks/guard-merge-wrapper.sh` / `hooks/guard-review-in-flight.sh` / `hooks/guard-wsl-shell.sh`）が止めたときは、`次の一手:` の行の末尾に、その旧名を読まなくなったことと `FF_DEV_TOOLKIT_SKIP=<鍵>` を添えます
 - **通知**: hooks が発火するホストでは、旧名が環境にあるとセッション開始時（`hooks/check-update.sh`）に毎回、置き換えを通知します
 - **ACK の旧名**（4-1 の ACK のうち、L4 宣言をまとめるときに改名した 3 つの前の名前）は読みません。各 hook の deny 文が示す新しい名前で通します
 
@@ -568,6 +571,7 @@ L4 宣言をまとめる前の個別の名前（旧名）は、内部の別名�
 | --- | --- | --- | --- | --- |
 | `auto-update` | 自動更新 | `hooks/auto-update-marketplace.sh` / `scripts/antigravity/auto-update.sh` | - | `AUTO_UPDATE` |
 | `background-cwd` | ガード | `hooks/guard-background-cwd.sh` | - | `BACKGROUND_CWD_GUARD` |
+| `branch-name` | ガード | `hooks/guard-branch-name.sh` | - | - |
 | `checkout` | ガード | `hooks/guard-checkout-restore.sh` | `discard-uncommitted` | `CHECKOUT_GUARD` |
 | `codex-auto-update` | 自動更新 | `scripts/lib/multi-agent-codex-update.sh` | - | `CODEX_AUTO_UPDATE` |
 | `commit-identity` | ガード | `scripts/lib/commit-identity-functions.sh` | - | `COMMIT_IDENTITY_GUARD` |

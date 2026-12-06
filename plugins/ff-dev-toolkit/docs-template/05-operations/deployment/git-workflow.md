@@ -83,6 +83,8 @@ release/*     ← リリース準備ブランチ（developから分岐）
 
 `#` は省かない。hook はブランチ名から Issue 番号を読み、経過時間などの実測をその Issue へ紐づける。`#` の無い形は読まない（`404-page` のような slug の番号を Issue と記録しないため）ので、実測がどの Issue にも残らない。ホストが自動で付ける `codex/123-x`・`claude/issue-123-x`・`grok/123-x` は例外として読む。規則の正本は `${CLAUDE_PLUGIN_ROOT}/scripts/lib/branch-issue.sh`。
 
+ff-dev-toolkit の hook が有効なホストでは、`PreToolUse` の `hooks/guard-branch-name.sh` が規約外のブランチ作成・改名（`git switch -c|-C|--create|--force-create|--orphan`・`git checkout -b|-B|--orphan`・`git worktree add -b|-B`・`git branch -m|-M|--move|-c|-C|--copy`）および規約外ブランチからの `git push` を実行前に止め、正しい形式と改名時の注意（最初の push 前なら `git branch -m` で改名可能、PR 作成後は改名すると PR が自動で閉じるため新しいブランチで出し直す）を案内する。リポジトリ固有の許可・禁止パターン（例: `feature|fix|chore|docs|test` のみ許可・`release/*` 不許可）を定める場合は、既定ブランチに `.github/ff-branch-name.json`（`version: 1`、`allow_patterns` / `deny_patterns` / `include_default_exemptions` / `protected_branches` / `hint` / `doc`）を置く。1 回限りの例外通過は区間先頭の `FF_BRANCH_NAME_ACK=1`（プロセス環境は無効）、ガード全体の無効化は `FF_DEV_TOOLKIT_SKIP=branch-name`。
+
 ## ワークフローステップ
 
 ### ステップ1: Issue作成

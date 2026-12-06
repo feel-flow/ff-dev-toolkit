@@ -20,6 +20,22 @@
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-06
+
+### 追加
+
+- 認証設定の表示ガード（`guard-credential-output.sh`）の対象へ、環境ファイル（`.env` / `.env.*` / `.dev.vars` / `.dev.vars.*`。末尾が `.example` / `.sample` / `.template` の見本を除く）の本文表示と、鍵の接頭辞（`sk-proj-` / `sk_live_` / `sk_test_` / `whsec_` など）を検索語に含む一致行表示の `grep` / `rg` / `git grep`（`-l` / `-c` / `-q` なし）を追加し、拒否時に値を出さない検索形を案内するようにした
+- 規約外の作業ブランチ作成・改名（`git switch -c` / `git checkout -b` / `git worktree add -b` / `git branch -m` 等）および規約外ブランチからの `git push` を実行前に止め、正しい形式と改名時の注意（push 前は `git branch -m`、PR 作成後は新ブランチで出し直す）を案内する PreToolUse ガード（`hooks/guard-branch-name.sh`）を追加。リポジトリ固有の許可・禁止パターンは `.github/ff-branch-name.json` で上書きでき、抜け道は区間先頭 `FF_BRANCH_NAME_ACK=1`・無効化は `FF_DEV_TOOLKIT_SKIP=branch-name`
+
+### 修正
+
+- `/knowledge-lookup` が、Playbook のファイルが多いリポジトリやまとめるモードのリポジトリで遅くなる問題を直しました。playbook 約 110 ファイル・まとめるモードの構成で語ごとの検索 6 語を引くと、Windows（ARM64）の Git Bash で約 18 分かかっていました。同じ機械の計測で、これが 1 分以内に終わります。読み取り境界はファイルを 1 本ずつではなくまとめて読み、未反映の判定は比べるのに要るファイルだけを書き出し、語ごとの照合は全語を 1 回の走査で済ませます。出力の形と終了コードは変わりません。
+- Google Antigravity の Stop フック（`retrospective-chain-tail.mjs`）が、同一ユーザー指示内で `gh pr merge` を実行した後の非同期待機ターンごとに繰り返しブロックされる不具合を修正しました。`last_assistant_message` が空のペイロードでもコードブロック外の公式 1 行報告（`振り返り: 改善候補なし`・`振り返り: 観測記録 …。改善候補なし`、および最新ウェーブ内の `振り返り: 今回は作業完了前のため対象外`）を位置順序付きで認識し、最新ウェーブ内で非同期起動に成功したホスト生成 `GENERIC` ヘッダ（バックグラウンド実行またはサブエージェント起動成功）では完了通知（`SYSTEM_MESSAGE` / システム `USER_INPUT`）前の誤発火を抑止します。起動失敗エラー・完了通知後の通常完了応答・再度の `gh pr merge`・コードブロック例示・散文引用は引き続き検出します。
+
+### ドキュメント
+
+- `knowledge-lookup` の速度の退行検査（K50）の説明を、まとめるモードの未反映の判定が共通の祖先から読むファイルの決まり（staging と default で内容が違うファイルと、staging と内容が違うファイルの和集合）に合わせました。検査の振る舞いは変わりません。
+
 ## [2.8.2] - 2026-12-04
 
 ### 修正

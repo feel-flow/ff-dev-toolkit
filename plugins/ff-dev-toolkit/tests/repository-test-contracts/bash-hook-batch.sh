@@ -42,7 +42,7 @@ expected = ['guard-checkout-restore', 'guard-pr-followup', 'guard-background-cwd
             'guard-issue-labels',
             'guard-sub-issue-id', 'guard-exit-code', 'guard-zsh-glob',
             'guard-literal-write', 'guard-credential-output', 'guard-wsl-shell',
-            'guard-default-branch-commit', 'guard-issue-collision', 'guard-issue-assign',
+            'guard-default-branch-commit', 'guard-branch-name', 'guard-issue-collision', 'guard-issue-assign',
             'guard-merge-wrapper',
             'record-effort-wallclock']
 # Path 同士で比べる（Windows では hooks.json から組んだ文字列だけ '/' と '\' が混ざる）

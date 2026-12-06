@@ -59,7 +59,7 @@ tests/guard-exit-code/consumer-resource-cases.sh	1
 tests/guard-shell-save/verify.sh	1
 tests/jev-adapter/verify.sh	1
 tests/knowledge-lookup/read-boundary.sh	1
-tests/knowledge-lookup/verify.sh	4
+tests/knowledge-lookup/verify.sh	3
 tests/merge-cleanup/long-paths.sh	1
 tests/merge-cleanup/verify.sh	1
 tests/merge-cleanup/windows-junctions.sh	1

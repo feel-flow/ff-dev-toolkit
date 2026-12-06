@@ -47,9 +47,15 @@
 #   K21. awk / tr / sed の起動回数がエントリ数に比例しない（4 件と 40 件の台帳で同じ回数。キーワード
 #        検索と --promoted-open の両方）。Windows の Git Bash ではプロセス起動 1 回が 0.1 秒を超え、
 #        エントリごとの起動は約 350 件の台帳の --promoted-open を 6 分超にしていた
-#   K32. 読むファイル 1 件あたりの stat / mktemp / head / tr / awk の起動が Windows 7 回・Linux 8 回以下（カテゴリ 1 件と
-#        5 件の差。macOS は回数がパスの深さで変わるので skip。Issue `#2477`）。同じ鎖の検査・同じ stat の繰り返しと
-#        1 バイトずつの read が、Windows の Git Bash で 1 回の検索を約 70 秒にしていた
+#   K32. 読むファイルを 1 件から 5 件へ増やしても stat / mktemp / head / tr / awk / cat / cygpath の起動回数が変わらない
+#        （まとめ読み。Issue `#2477` / `#3152`。cat は記述子 64 本ごとに 1 回なので、64 件までの不変を見る）。macOS は
+#        葉ごとに ACL 検査の awk を起動するので skip。ファイルごとの snapshot が、導入先相当の 116 ファイルで読み込み
+#        だけを約 150 秒にしていた
+#   K49. --each の語を 1 語から 4 語へ増やしても読み取り境界の起動（stat / mktemp / head / tr / cygpath）が変わらず、
+#        全体の起動の増分が 1 語あたり 4 回以内（scale.sh。Issue `#3152`）
+#   K50. まとめるモードで、木の中のファイル（変わらないカテゴリ・staging で変えたカテゴリ）を増やしても git と読み取り
+#        境界の起動回数が変わらず、未反映は staging で足したエントリだけ（共通の祖先にだけ居るエントリと、default 側
+#        だけで直したエントリを数えない）
 #   K22. 記録済み配置（AGENTS.md のリンク先・docs/MASTER.md の記載ファイル相対リンク）が指す
 #        docs-template/08-knowledge/PLAYBOOK.md を ok として検索し、--resolve-playbook も同じ配置を返す（Issue `#2142`）
 #   K23. ACE_PLAYBOOK_PATH の Playbook を採る。実在しない値は読み取り失敗（探索で上書きしない）、
@@ -94,7 +100,7 @@
 # 空振り検出: knowledge-lookup.sh の find を -maxdepth 1 へ戻す変異で K20 のサブディレクトリ検出が赤、prune から _archive を外す変異で K20 の既定除外が赤（2026-10-08 実測）。
 # 空振り検出: 両 store を置かない root を与えると K6 が rc=2 を要求し、台帳の見出しを `### OBS 001 …`（コロン無し）へ変えると K7 が `読み取り失敗` を要求する（2026-09-19 実測。スクリプト側の noentry 判定を `empty` へ倒す変異で K7 が赤、両不在の rc=2 を rc=0 へ倒す変異で K6 が赤）。
 # 空振り検出: K21 は変更前の実装（エントリごとに meta_of の `$(printf | tr | awk)` を起動）へ戻すと 2 件赤（promoted-open 4 件 74 回 / 40 件 650 回、検索 84 回 / 660 回）、annotate_refs の空白除去だけを要素ごとの sed へ戻す変異でも 2 件赤（15 回 / 69 回）。shim が 1 回も呼ばれない回は「測れていない」として赤にする（2026-10-16 Git Bash 実測）。
-# 空振り検出: K32 は Windows 11 の Git Bash で、変更前の 0.172.0 が 1 件あたり 12 回（カテゴリ 1 件 74 回 / 5 件 122 回）、変更後が 7 回（54 回 / 82 回）で、上限 7 を超える側へ倒れる。Linux（WSL）の変更後は 8 回（61 回 / 93 回）。件数を増やしても回数が増えない回は「測れていない」として赤にする（2026-10-30 実測、Issue `#2477`）。1 バイトずつの read へ戻す変異は外部プロセスを増やさない性能の後退で、K32 でも K31 の忠実度の検査でも見えない（未検査として名指す）。
+# 空振り検出: （Issue `#2477` 時点の旧 K32 の実測。今の K32 は Issue `#3152` で「件数で回数が変わらない」へ締め直した。下の Issue `#3152` の行が今の実測）K32 は Windows 11 の Git Bash で、変更前の 0.172.0 が 1 件あたり 12 回（カテゴリ 1 件 74 回 / 5 件 122 回）、変更後が 7 回（54 回 / 82 回）で、上限 7 を超える側へ倒れた。Linux（WSL）の変更後は 8 回（61 回 / 93 回）（2026-10-30 実測、Issue `#2477`）。1 バイトずつの read へ戻す変異は外部プロセスを増やさない性能の後退で、K32 でも K31 の忠実度の検査でも見えない（未検査として名指す）。
 # 空振り検出: promoted の closed 説明を旧「対策済みまたは再発」へ戻す／mitigated の未解消再発確認を旧説明へ戻すと各 rc=1、正常対照は38件pass（2026-09-28実測）。状態名の接頭辞だけが残っても意味の欠落を緑にしない。
 # 空振り検出: resolve_playbook へ 1 件ずつ当てた 9 変異 — 記録段の削除・記録段で docs-template を一律除外・plugin 同梱テンプレートの除外を外す・曖昧時に先頭を採る・既定パス優先を外す・env 段の削除・env の空白判定を外す・旧 resolve_store へ戻す・記載ファイル相対の解決を外す — がすべて K22〜K26 のいずれかで赤（1〜12 件）、正常対照は 69 件成功（2026-10-18 実測）。
 # 空振り検出: レビュー対応後の 7 変異 — 記録段の symlink 除外・root 前置照合・node_modules 除外を外す、記録 1 件で実在する既定パスを置き換える、--resolve-playbook の絶対パス実体化を外す、symlink ファイルの実体確認を外す — がそれぞれ K25 / K27 / K28 で赤（1〜2 件）、正常対照は 82 件成功（2026-10-18 実測）。awk が読める記載ファイルで失敗する分岐（読み取り失敗の rc=2）は再現手段が無く未検査。
@@ -106,6 +112,7 @@
 # 空振り検出: 実 Windows 分岐（W8〜W9 / W15 / W17）の判定は windows-acl.sh で `uname` を読まず、能力層の ff_host_is_msys（scripts/lib/wsl-notice.sh。ADR-084 決定 3）へ 1 回だけ委ねる（Issue `#2711`）。隔離コピーで判定を msys 固定にすると macOS でも実機分岐へ入り suite が rc=127 で打ち切られ、wsl-notice.sh を消すと能力層を読めない旨を名指して赤（2026-11-08 macOS 実測。コピーの正常対照は配置に依存する K31 の 2 件を除き 162 件成功、実ツリーでは 164 件成功）。
 # 空振り検出: --impl / --class 型付き引数と作業クラス語候補の追加経路に対し、両軸分離分岐無効化・空白語除外削除・class=未指定 付与削除・--class 未指定警告削除・候補抽出の deprecated/archived 除外削除・位置引数併用拒否削除・両軸 unreflected 再出力無効化の 7 変異を mutation-harness.sh で実測し、全 7 件 detected（SURVIVED 0 / NOT-APPLIED 0、対照 180 件成功。2026-11-21 実測）。
 # 空振り検出: root-stop-guide.sh（G1〜G12。Issue `#2648`）は、fixture のリポジトリを作れない回を検査不成立の赤にし、合成 case の実行回数（11 回）が合わない・成功終端へ届かない回も赤にする。場所の名指しが無い拒否（G7）と検査を通る root（G8）を対照に置く。knowledge-lookup.sh の写しへ 1 件ずつ当てた 13 変異はすべて赤（2026-11-21 実測。WSL の Ubuntu / bash 5.2 で suite 全体を回した。写しは git の外なので変異なしでも K31・K46 が赤になり、下はそれを除いた差分）: 案内の呼び出しを消す・停止文を stdout へ出す（どちらも G1〜G6・G9〜G12）、場所の名指しが無い拒否でも足す（G7）、置き場の検査を外す（G5）、同じ名前の別物を避けない（G4）、パスを引用しない・単一引用符のエスケープを落とす（どちらも G1〜G4・G10〜G12）、前の worktree を見ない（G3・G10・G11）、stop-block-unavailable の 3 行を外す（G9）、commit を読まない（G1〜G5・G10〜G12）、--root 無しで cwd を使わない（G10）、add の -f を外す（G1・G4・G12）、下位ディレクトリを名指さない（G11）。G10〜G12 を足す前の 9 変異は Windows 11 の Git Bash でも同じ集合が赤（引用符のエスケープだけは、fixture 名に引用符を持てる WSL で測った）。
+# 空振り検出: K32 の締め直しと K49・K50・K31 のまとめ読み（Issue `#3152`）は、修正前の実装（origin/develop）へ新しい検査だけを載せた worktree で、K32 が赤（1 件 65 回 / 5 件 97 回）、K49 が赤（増分 57 回 = 1 語あたり 19 回）、K50 が赤（git 53 → 83 回・読み取り 178 → 318 回）、K31 のまとめ読み 11 件が赤（関数が無く rc=127）、残りの 204 件は緑（2026-12-06 WSL の Ubuntu / bash 5.2 実測）。修正後は WSL で 218 件成功（K32 は 1 件・5 件とも 50 回、K49 は読み取り 29 回のまま増分 9 回、K50 は git 18 回・読み取り 56 回のまま）。共通の祖先にだけ居るエントリを数える誤り（共通の祖先の木も staging と default の差分だけ書き出す形）は、K50 の未反映の一覧が赤（ACE-501-1 を新規と数える）。default 側だけで直したエントリを数える誤り（共通の祖先の木を staging との差分だけ書き出す形）も、K50 の未反映の一覧が赤（ACE-601-1 を新規と数える。残り 217 件は緑。2026-12-06 WSL 実測）。照合か行の組み立てを語ごとへ戻す形は、増分が 1 語あたり 8 回になり K49 の上限 4 回を超える（コードから数えた見積もり。実際には走らせていない）。shim が 1 回も呼ばれない・5 件目のカテゴリを読んでいない・語ごとの RECORD が揃わない・未反映が staging で足したエントリだけにならない回は、増えないことを緑にしない。未検査として名指すもの: fork（`$(...)` と subshell）は shim から見えない。FIFO の葉は open の前の通常ファイル検査で止まるので、記述子の型の検査（ff_knowledge_read_descriptors）に届かない。まとめ読みの流れの大きさの不一致（読んでいる間に葉が伸び縮みする）と、読んだ前後のメタデータ・パスの同一性の照合は、再現する入力を作れない。未反映の判定の cat-file・切り出しの失敗と、対象のパスや置き場の綴りを git が引用する回の拒否は、どの検査も起こさない。
 # 空振り検出: K47〜K47i（--each。Issue `#2921`）は、単独で引いた回の RECORD が空の回・台帳側にヒットが無い回・gh の stub が 1 回も呼ばれない回を「一致」と数えず赤にし、断るケースは stderr の理由文まで見る（別の理由の rc=1 を通さない）。knowledge-lookup.sh の写しへ 1 件ずつ当てた 9 変異はすべて赤（2026-11-21 実測。WSL の Ubuntu / bash 5.2 で suite 全体。写しは git の外なので変異なしでも K31・K46・K47f が赤になり、下はそれを除いた差分）: RECORD から keyword= を落とす（K47・K47b・K47c・K47e・K47h・K47i）、語ごとではなく全語を 1 つの照合へ束ねる（K47・K47b・K47e・K47h・K47i）、SUMMARY から each_keywords を落とす（K47・K47c・K47h）、--all との併用を通す・改行 / 復帰 / タブの語を通す・--impl / --class との併用の停止を外す（いずれも K47d）、空白だけの語を数える（K47c・K47d）、--each の分岐を無効にして従来の 1 回の検索へ落とす（K47・K47b・K47c・K47e・K47h・K47i）、SUMMARY の件数を和集合ではなく最後の語のものにする（K47・K47b・K47i）。未反映の経路（K47f）は写しでは成立しないので、変異ではなく本体の suite の緑で確かめた。
 #
 # 変異検出（2026-09-19 実測。変異は 1 件ずつ当て、前後で対照を取る）:
@@ -133,6 +140,7 @@
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/knowledge-lookup.sh scripts/lib/knowledge-read-boundary.sh scripts/lib/playbook-changelog-functions.sh scripts/lib/wsl-notice.sh
 # run-all-depends: scripts/lib/knowledge-read-acl.ps1 scripts/lib/playbook-changelog-scan.awk scripts/lib/stop-block.* scripts/lib/knowledge-lookup-store.*
+# run-all-depends: scripts/lib/knowledge-lookup-search.* scripts/lib/knowledge-lookup-unreflected.* tests/knowledge-lookup/scale.sh
 # run-all-depends: tests/lib/msys-case.sh tests/lib/git-fixture.sh .claude-plugin/plugin.json
 # run-all-depends: docs-template/08-knowledge/OBSERVATIONS.md docs-template/08-knowledge/PLAYBOOK.md
 # run-all-depends: skills/ace-curate/SKILL.md skills/ace-refine/SKILL.md skills/ace-curate/references/curate.md skills/knowledge-lookup/SKILL.md
@@ -780,17 +788,17 @@ for mode in promoted-open search; do
 done
 set --
 
-# ── K32: 読むファイル 1 件あたりの外部プロセスの起動回数に上限がある（Issue `#2477`） ──────────
-# snapshot はファイルごとに読むので起動回数は件数に比例するが、1 件あたりの回数は小さく保つ。
-# 認可・作業場所の検査・stage の私有化・読込前後の metadata を、同じ鎖の検査や同じ stat の
-# 繰り返しなしで行うと stat 3・mktemp 1・head 1・tr 1・awk 1 の 7 回。Linux は stage の mode の
-# 確認に stat がもう 1 回要るので 8 回（Windows は private-staging の ACL 判定が受け持つ）。
-# macOS は鎖の要素ごとに ACL 検査の awk を起動し、stat も -c を試してから -f を起動するので、
-# 回数がパスの深さで変わる。上限は Windows と Linux で固定し、macOS では理由付きで測らない。
-# 数えるのは stat / mktemp / head / tr / awk（cygpath は Windows、ls は macOS だけが起動する）。
+# ── K32: 読むファイルの数に対して外部プロセスの起動回数が増えない（Issue `#2477` / `#3152`） ──────────
+# 本体の読み取りは、読むファイルを 1 回の認可（祖先の鎖の stat と ACL 照会は重複を除いて 1 回）・1 つの
+# stage・1 本の上限付きの流れでまとめて snapshot する。ファイルごとに払うのは記述子の型の検査と前後の
+# metadata の照合だけで、どちらも外部プロセスを起動しない。カテゴリ 1 件と 5 件で起動回数が同じであることを
+# 見る（ファイルごとに snapshot していた形は Windows 11 の Git Bash で 1 件あたり 7 回、導入先の 114 ファイルで
+# 読み込みだけに 150 秒かかった）。5 件目のエントリが出力に居ることも確かめ、「読んでいない」で緑にしない。
+# macOS は鎖の要素ごとに ACL 検査の ls / awk を起動する（葉ごとに 2 回）ので、件数で回数が変わる。理由付きで測らない。
+# 数えるのは stat / mktemp / head / tr / awk / cat / cygpath（cygpath は Windows だけが持つ）。
 READ_SPAWN_BIN="${TMP}/bin-read-spawn"; mkdir -p "${READ_SPAWN_BIN}"
-for tool in stat mktemp head tr awk; do
-  real="$(command -v "${tool}")"
+for tool in stat mktemp head tr awk cat cygpath; do
+  real="$(command -v "${tool}" 2>/dev/null)" || continue
   cat >"${READ_SPAWN_BIN}/${tool}" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "${tool}" >>"\${KL_SPAWN_LOG}"
@@ -814,28 +822,22 @@ read_spawn_count() { # <root> → READ_N / RC
   set -e
   READ_N="$(wc -l <"${log}" | tr -d ' ')"
 }
-case "$(uname -s)" in
-  MSYS* | MINGW* | CYGWIN*) read_limit=7 ;;
-  Linux) read_limit=8 ;;
-  *) read_limit="" ;;
-esac
-if [[ -z "${read_limit}" ]]; then
-  echo "  ○ skip: K32（起動回数の上限は Windows と Linux でだけ固定する検査のため未実行。$(uname -s) は ACL 検査の起動回数がパスの深さで変わる）"
+if [[ "$(uname -s)" == Darwin ]]; then
+  echo "  ○ skip: K32（起動回数の上限は Windows と Linux でだけ固定する検査のため未実行。macOS は鎖の要素ごとに ACL 検査の ls / awk を起動し、葉の数だけ回数が増える）"
 else
   ROOT32A="${TMP}/read-spawn-1"; make_playbook "${ROOT32A}"; make_ledger "${ROOT32A}"; make_category_files "${ROOT32A}" 1
   ROOT32B="${TMP}/read-spawn-5"; make_playbook "${ROOT32B}"; make_ledger "${ROOT32B}"; make_category_files "${ROOT32B}" 5
   read_spawn_count "${ROOT32A}"; read_small="${READ_N}"; read_small_rc="${RC}"
-  read_spawn_count "${ROOT32B}"; read_large="${READ_N}"; read_large_rc="${RC}"
-  read_growth=$((read_large - read_small))
+  read_spawn_count "${ROOT32B}"; read_large="${READ_N}"; read_large_rc="${RC}"; read_large_out="${OUT}"
   if [[ "${read_small_rc}" -ne 0 || "${read_large_rc}" -ne 0 ]]; then
     bad "K32: 実行に失敗（rc=${read_small_rc} / ${read_large_rc}）"; printf '%s\n' "${OUT}" | tail -n 5 | sed 's/^/    | /' >&2
-  elif [[ "${read_growth}" -le 0 ]]; then
-    # 件数を増やしても増えないなら、追加したファイルを読んでいないか shim を通っていない。緑にしない。
-    bad "K32: カテゴリ 1 件 / 5 件で起動回数が増えていない（${read_small} 回 / ${read_large} 回。測れていない）"
-  elif [[ "${read_growth}" -le $((read_limit * 4)) ]]; then
-    ok "K32: 読むファイル 4 件の追加で stat / mktemp / head / tr / awk の起動が ${read_growth} 回増えた（上限 1 件 ${read_limit} 回 × 4。1 件 ${read_small} 回 / 5 件 ${read_large} 回）"
+  elif [[ "${read_small}" -eq 0 || "${read_large_out}" != *'ACE-95-1'* ]]; then
+    # shim を通っていない・追加したファイルを読んでいない回は、増えないことを緑にしない。
+    bad "K32: 起動回数を測れていない、または 5 件目のカテゴリを読んでいない（1 件 ${read_small} 回 / 5 件 ${read_large} 回）"
+  elif [[ "${read_large}" -eq "${read_small}" ]]; then
+    ok "K32: 読むファイルを 4 件増やしても stat / mktemp / head / tr / awk / cat / cygpath の起動回数が変わらない（どちらも ${read_small} 回）"
   else
-    bad "K32: 読むファイル 4 件の追加で起動が ${read_growth} 回増えた（上限 1 件 ${read_limit} 回 × 4。1 件 ${read_small} 回 / 5 件 ${read_large} 回）"
+    bad "K32: 読むファイル 4 件の追加で起動回数が変わった（1 件 ${read_small} 回 / 5 件 ${read_large} 回。まとめて読む形から外れた）"
   fi
 fi
 
@@ -1817,6 +1819,13 @@ if [[ "${k48_other_rc}" -eq 0 && "${K48_OTHER_OUT}" == *'未確認'* ]] \
   ok "K48d: 非回帰: 通常の gh 通信失敗（非 GraphQL 403）では REST API へフォールバックしない"
 else
   bad "K48d: 通常エラーで不要に REST API を呼んでいる rc=${k48_other_rc}"
+fi
+
+echo ""
+scale_checks_finished=0
+. "$SCRIPT_DIR/scale.sh"
+if [[ "$scale_checks_finished" -ne 1 ]]; then
+  bad '語の数・まとめるモードの木に対する起動回数（K49〜K50）: cases が空・欠落、または成功終端へ到達していない'
 fi
 
 echo ""

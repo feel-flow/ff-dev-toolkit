@@ -8,7 +8,9 @@
 //   active  — stop is already allowed (host re-entry flag, a retrospective
 //             result in the final message or earlier in this turn span, or a
 //             Codex host)
-//   no-tail — the turn provably did NOT reach the chain tail; stay silent
+//   no-tail — the turn provably did NOT reach the chain tail, or an
+//             Antigravity latest wake-up wave is paused on an active async wait
+//             (background task or newly created subagent); stay silent
 //   first   — block: the turn reached the chain tail, or the scan could not
 //             decide (fail-closed toward the behavior this replaced)
 //
@@ -127,15 +129,42 @@ const invokesTailCommand = (text) => {
   return TAIL_COMMAND.test(text.trim().split(/\s+/)[0] || "");
 };
 
-// "A retrospective was delivered", not "the word appeared". Only the heading
-// form counts here: the one-line `振り返り: …` report is also what an agent
-// writes to say the turn was NOT a closeout, and prose about this very hook
-// starts lines with it too (a session editing the skill or the observation
-// ledger hits that). The caller keeps the looser marker for
-// `last_assistant_message`, where it has always been and where the text is the
-// response itself rather than anything quoted inside the span.
+// "A retrospective was delivered", not "the word appeared". Within a
+// transcript span, only the heading form (`RETROSPECTIVE_DELIVERED`) and the
+// strict one-line completion reports (`EXACT_COMPLETION_LINE`) mark a turn as
+// done across all hosts, while the strict deferral line (`EXACT_DEFERRAL_LINE`)
+// is honored only inside the latest Antigravity wake-up wave (before a
+// SYSTEM_MESSAGE / system USER_INPUT boundary). A generic `振り返り:` prefix
+// (`RETROSPECTIVE_DONE`) stays reserved for `last_assistant_message` so prose
+// quoting the prefix inside the transcript never suppresses a real chain tail.
 const RETROSPECTIVE_DELIVERED = /(^|\n)## セッション振り返り/;
 const RETROSPECTIVE_DONE = /(^|\n)(振り返り:|## セッション振り返り)/m;
+// Official one-line completion reports from skills/retrospective/SKILL.md
+// (`振り返り: 改善候補なし`) and skills/retrospective/references/filing.md
+// (`振り返り: 観測記録 OBS-NNN (...). 改善候補なし`). Evaluated after
+// stripping fenced code blocks and anchored to line start + line end.
+const EXACT_COMPLETION_LINE =
+  /(?:^|\n)振り返り:[ \t]*(?:観測記録[ \t]+OBS-[0-9]+[^\r\n]*?[。.][ \t]*)?改善候補なし(?:[ \t]*(?:（[^\r\n）]*）|\([^\r\n)]*\)))?[。.]?[ \t]*(?=$|\r?\n)/;
+// Official one-line deferral report requested by retrospective-stop.sh when
+// work is still in progress. Honored only inside the latest Antigravity
+// wake-up wave so a prior deferral never silences a retrospective after a
+// wake-up completes work, and Claude Code transcripts keep their span behavior.
+const EXACT_DEFERRAL_LINE =
+  /(?:^|\n)振り返り:[ \t]*今回は作業完了前のため対象外(?:[ \t]*(?:（[^\r\n）]*）|\([^\r\n)]*\)))?[。.]?[ \t]*(?=$|\r?\n)/;
+// Host-generated headers on Antigravity GENERIC steps proving an async wait
+// actually started (rather than failed on launch):
+//   - background task (`schedule`, background `run_command` / `run_workflow`):
+//     line 1 `Created At:` + line 2 `Tool is running as a background task with task id: `
+//   - newly created subagent (`invoke_subagent`):
+//     one or more `Created At:` / `Completed At:` header pairs followed directly
+//     by `Created the following subagent:\n{`
+// Anchoring to these host headers prevents arbitrary command stdout (which
+// follows `Command exited with code N.\n\nCommand output:`) or failed launches
+// (`status: "ERROR"`) from suppressing a retrospective.
+const ANTIGRAVITY_BG_TASK_GENERIC =
+  /^Created At: [^\r\n]+\r?\nTool is running as a background task with task id: /;
+const ANTIGRAVITY_SUBAGENT_CREATED_GENERIC =
+  /^(?:Created At: [^\r\n]+\r?\nCompleted At: [^\r\n]+\r?\n)+Created the following subagent:\r?\n\{/;
 
 const finish = (state) => {
   process.stdout.write(state);
@@ -202,8 +231,74 @@ const assistantBlocks = (entry) => {
 // terminal state the fallback re-asks on every one of them — the noise OBS-187
 // is about, moved later in the session. last_assistant_message only carries the
 // newest response, so the answer has to come from the transcript.
+// Strip CommonMark fenced code blocks (``` or ~~~ of length >= 3, up to 3
+// leading spaces) so documentation examples inside code blocks are never
+// mistaken for an actual retrospective status line. An unclosed fence masks
+// through end-of-text (fail-closed toward not suppressing a tail).
+const stripFencedCodeBlocks = (text) => {
+  const lines = text.split(/\r?\n/);
+  const kept = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const line of lines) {
+    if (fenceChar === "") {
+      const open = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        kept.push("");
+        continue;
+      }
+      kept.push(line);
+    } else {
+      const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      kept.push("");
+    }
+  }
+  return kept.join("\n");
+};
+
 const deliveredRetrospective = (block) =>
   block && block.type === "text" && typeof block.text === "string" && RETROSPECTIVE_DELIVERED.test(block.text);
+
+const reportedRetrospectiveCompletion = (block) =>
+  block &&
+  block.type === "text" &&
+  typeof block.text === "string" &&
+  EXACT_COMPLETION_LINE.test(stripFencedCodeBlocks(block.text));
+
+const reportedRetrospectiveDeferral = (block) =>
+  block &&
+  block.type === "text" &&
+  typeof block.text === "string" &&
+  EXACT_DEFERRAL_LINE.test(stripFencedCodeBlocks(block.text));
+
+const isAntigravityEntry = (rawEntry) =>
+  Boolean(
+    rawEntry &&
+      typeof rawEntry === "object" &&
+      !rawEntry.message &&
+      (rawEntry.type === "USER_INPUT" ||
+        rawEntry.type === "PLANNER_RESPONSE" ||
+        rawEntry.type === "GENERIC" ||
+        rawEntry.type === "SYSTEM_MESSAGE" ||
+        rawEntry.type === "CHECKPOINT" ||
+        rawEntry.type === "ERROR_MESSAGE"),
+  );
+
+const isAntigravityAsyncWaitGeneric = (rawEntry) => {
+  if (!rawEntry || typeof rawEntry !== "object" || rawEntry.message) return false;
+  if (rawEntry.type !== "GENERIC" || rawEntry.status === "ERROR") return false;
+  if (typeof rawEntry.content !== "string") return false;
+  return (
+    ANTIGRAVITY_BG_TASK_GENERIC.test(rawEntry.content) ||
+    ANTIGRAVITY_SUBAGENT_CREATED_GENERIC.test(rawEntry.content)
+  );
+};
 
 // Grok Build records. Normalized into the Claude `{type, message}` shape so
 // boundaryText / assistantBlocks / isChainTailTool stay the only matchers.
@@ -522,6 +617,12 @@ const coalesceUserPrompt = (lines, index, newest) => {
 // then widens it).
 const scanSlice = (text, partialHead) => {
   const lines = text.split("\n");
+  // Track whether the newest-first walk is still inside the latest Antigravity
+  // wake-up wave (before any SYSTEM_MESSAGE / system USER_INPUT boundary). Only
+  // async launches or a backgrounded tool GENERIC in this latest wave indicate
+  // an in-progress async wait; older waves before a wake-up SYSTEM_MESSAGE are
+  // ignored so final completion turns still reach prior chain-tail commands.
+  let inLatestAntigravityWave = true;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i];
     if (!line) continue;
@@ -549,6 +650,14 @@ const scanSlice = (text, partialHead) => {
       if (i === 0 && partialHead) continue;
       return "unknown";
     }
+    const isAntigravity = isAntigravityEntry(entry);
+    if (isAntigravity) {
+      if (entry.type === "SYSTEM_MESSAGE" || (entry.type === "USER_INPUT" && entry.source === "SYSTEM")) {
+        inLatestAntigravityWave = false;
+      } else if (inLatestAntigravityWave && isAntigravityAsyncWaitGeneric(entry)) {
+        return "no-tail";
+      }
+    }
     const normalized = normalizeRecord(entry);
     if (normalized === null) continue;
     entry = normalized;
@@ -574,6 +683,10 @@ const scanSlice = (text, partialHead) => {
     let lastTail = -1;
     for (let b = 0; b < blocks.length; b += 1) {
       if (deliveredRetrospective(blocks[b])) lastRetrospective = b;
+      if (reportedRetrospectiveCompletion(blocks[b])) lastRetrospective = b;
+      if (isAntigravity && inLatestAntigravityWave && reportedRetrospectiveDeferral(blocks[b])) {
+        lastRetrospective = b;
+      }
       if (isChainTailTool(blocks[b])) lastTail = b;
     }
     if (lastRetrospective !== -1 || lastTail !== -1) {
