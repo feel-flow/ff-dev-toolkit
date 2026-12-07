@@ -1142,6 +1142,11 @@ cmd_precheck() {
         echo "✗ 判定不能: ゲート実測鮮度を確定できません — ${FRESH_REASON}"
         echo "  復帰: RERUN_FULL_GATE=${rerun}（${rerun_reason}）。${FRESH_ACTION}"
       } >&2
+    elif [[ "$FRESH_ACTION" == *"--gate-record"* ]]; then
+      {
+        echo "✗ 判定不能: ゲート実測鮮度を確定できません — ${FRESH_REASON}"
+        echo "  復帰: RERUN_FULL_GATE=${rerun}（${rerun_reason}）。別の checkout に有効な記録がある場合は再実行せずに先に上の FRESH_ACTION（--gate-record）で照合する。使える記録が無い場合、記録の仕組みを持つプロジェクトでは clean な木で全件ゲートを回してから finish.sh precheck を再実行する。持たないプロジェクトでは判定不能が常態なので、上の FRESH_REASON / FRESH_ACTION を完了報告へそのまま載せて MERGE_COMMAND で進む（skill 側の判断）"
+      } >&2
     else
       {
         echo "✗ 判定不能: ゲート実測鮮度を確定できません — ${FRESH_REASON}"

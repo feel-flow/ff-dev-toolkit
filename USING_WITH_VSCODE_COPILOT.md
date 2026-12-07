@@ -10,7 +10,7 @@ ff-dev-toolkit は **Claude Code 形式の marketplace プラグイン**です�
 |------|------|
 | 対象プロジェクトの `docs/` | 仕様・規約の正本（MASTER を入口にする） |
 | `.github/copilot-instructions.md` | Copilot が読むリポジトリ共通指示 |
-| 本プラグインの `/setup-ai-config` や `docs-template/` | 上記ファイルと docs の生成・初期化に使う |
+| 本プラグインの `/init-agents-md` や `docs-template/` | 上記ファイルと docs の生成・初期化に使う |
 
 プラグイン本体の Skills / スラッシュコマンド（`/init-docs` など）は **Claude Code / Codex CLI / Claude Cowork** 側で使う想定です。日常の補完・Chat は VS Code + Copilot で続ける、という分担が現実的です。
 
@@ -44,7 +44,7 @@ ff-dev-toolkit は **Claude Code 形式の marketplace プラグイン**です�
 
 1. Claude Code で本プラグインを入れる（[README のインストール](./README.md#インストール)）。
 2. **対象プロジェクト**のルートで Claude Code を開き、docs がなければ `/init-docs`。
-3. `/setup-ai-config` を実行し、生成対象で **GitHub Copilot**（または「すべて」）を選ぶ。
+3. `/init-agents-md` を実行し、生成対象で **GitHub Copilot** も追加選択する。
 4. 生成物 `.github/copilot-instructions.md` をコミットする。
 5. 同じリポジトリを VS Code で開き、Copilot にサインインして使う。
 
@@ -91,12 +91,12 @@ AI-SDD では `docs/MASTER.md` を入口にします。
 <プロジェクトルート>/.github/copilot-instructions.md
 ```
 
-### 方法 A: `/setup-ai-config`（推奨）
+### 方法 A: `/init-agents-md`（推奨）
 
-Claude Code で本プラグインを入れたうえで、対象プロジェクトにて:
+Claude Code / Codex / grok / Antigravity で本プラグインを入れたうえで、対象プロジェクトにて:
 
 ```text
-/setup-ai-config
+/init-agents-md
 ```
 
 GitHub Copilot 向けを選ぶと、次の5境界を含む指示ファイルが生成されます（他ツール向け設定と意味を揃える）。
@@ -249,7 +249,7 @@ docs/ を前提に、この変更が ARCHITECTURE や DOMAIN にどう影響す�
 - [README.md](./README.md) — インストール・収録内容  
 - [CHANGELOG.md](./CHANGELOG.md) — バージョン履歴  
 - プラグイン内（install 後または本リポジトリ）:
-  - `plugins/ff-dev-toolkit/skills/setup-ai-config/SKILL.md`
+  - `plugins/ff-dev-toolkit/skills/init-agents-md/SKILL.md`
   - `plugins/ff-dev-toolkit/docs-template/SETUP_GITHUB_COPILOT.md`
   - `plugins/ff-dev-toolkit/docs-template/setup-guides/github-copilot/`
 

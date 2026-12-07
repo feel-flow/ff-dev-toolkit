@@ -43,14 +43,14 @@ else
   bad "47-P: 実物の束に同じ名前が重複している（重複は実行時に全件フォールバックになる）"
 fi
 _chg_p_missing=""
-for _chg_core in docs-gates section-ref-existence root-instructions-parity host-route-parity markdownlint \
+for _chg_core in docs-gates section-ref-existence host-route-parity markdownlint \
   sync-forbidden-patterns skill-count-consistency shared-version-convergence changelog-fragments; do
   if [ "$(printf '%s\n' "$_chg_doc_suites" | grep -cxF -- "$_chg_core")" -ne 1 ]; then
     _chg_p_missing="${_chg_p_missing:+${_chg_p_missing} }${_chg_core}"
   fi
 done
 if [ -z "$_chg_p_missing" ]; then
-  ok "47-P: 束の核（ADR-095 決定 2 が名指す 9 suite）が束に残っている"
+  ok "47-P: 束の核（ADR-095 決定 2 / ADR-099 が名指す 8 suite）が束に残っている"
 else
   bad "47-P: 束の核が束から外れている: ${_chg_p_missing}（外すなら ADR-095 決定 2 を改める）"
 fi
@@ -64,7 +64,7 @@ done <<CHG_DOC_PATHS
 $_chg_doc_plugin_list
 $_chg_doc_repo_list
 CHG_DOC_PATHS
-if [ -z "$_chg_p_overlap" ] && [ "$_chg_m_n" -ge 3 ]; then
+if [ -z "$_chg_p_overlap" ] && [ "$_chg_m_n" -ge 2 ]; then
   ok "47-P: 文書契約面の名簿と実行基盤の契約面の名簿は重ならない"
 else
   bad "47-P: 2 種類の契約面の名簿が重なっているか、文書契約面の名簿を読めない（重なり: ${_chg_p_overlap:-なし} / 読めた要素 ${_chg_m_n} 件）"
@@ -74,8 +74,8 @@ fi
 # 要素を別名へ置き換える変更が、件数を保ったまま通る）。文書側は名簿の全体を固定し、足すときは
 # この検査も変える。実行基盤側は、文書側へ移ると少なく回す側へ倒れる要素が残っていることを見る。
 _chg_p_doc_set="$(printf '%s\n%s\n' "$_chg_doc_plugin_list" "$_chg_doc_repo_list" | grep . | sort | tr '\n' ' ')"
-if [ "$_chg_p_doc_set" = "AGENTS.md CLAUDE.md docs-template/ " ]; then
-  ok "47-P: 文書契約面の名簿は docs-template/ と root の 2 入口だけ（足すときは ADR-095 とこの検査を改める）"
+if [ "$_chg_p_doc_set" = "AGENTS.md docs-template/ " ]; then
+  ok "47-P: 文書契約面の名簿は docs-template/ と root の単一入口 AGENTS.md だけ（足すときは ADR-095 / ADR-099 とこの検査を改める）"
 else
   bad "47-P: 文書契約面の名簿が想定と違う: [${_chg_p_doc_set}]"
 fi

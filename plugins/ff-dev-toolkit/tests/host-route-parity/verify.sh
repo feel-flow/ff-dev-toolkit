@@ -42,17 +42,18 @@
 # 検出できないこと（原理的な限界。README の「この suite が見ないもの」が正本）:
 #   **新しい規定を 1 経路だけに書いた場合は赤にならない**。contracts 表に行が無い
 #   ためで、行を足すのは人側の受け持ちである。本 suite が見るのは「配ってあると
-#   宣言した契約が、その経路から消えていないか」だけ。表に行の無い規定まで含めた
-#   2 入口（AGENTS.md / CLAUDE.md）の記載一致は root-instructions-parity が見る。
+#   宣言した契約が、その経路から消えていないか」だけ。単一入口（AGENTS.md）の
+#   通常ファイル性・host-specific マーカー不在・24,000 bytes 上限検査も本 suite で行う（ADR-099）。
 #
-# 実体を 1 つも実行しない。Markdown 表の読み取りと grep -F（固定文字列）だけで、
-# 正規表現へマルチバイト文字を渡さないのでロケールに依存しない。
+# 実体を 1 つも実行しない。Markdown 表の読み取りと grep -F（固定文字列）に加え、
+# AGENTS.md の 24,000 bytes 上限・展開検査と境界自己検証に python3 を使用する。
 #
 # 使い方: bash plugins/ff-dev-toolkit/tests/host-route-parity/verify.sh
 #
 # run-all-required: no — 正本表・repo-local スキル入口・入口検査スクリプトはいずれも
 # 開発元リポジトリにしかないため、配布先 checkout では丸ごと適用外になる。開発元では
 # repository 直下の docs/ の実在を条件に必ず走り、正本表の欠落は skip ではなく赤にする。
+# 空振り検出: 4 表の 0 行・sentinel 欠落・実体集合不一致（CLAUDE.md 再作成を含む）・通常ファイル/symlink 検査・host-specific マーカー残存検査に加え、AGENTS.md 24,000 bytes 上限検査は 23999B pass / 24000B fail / 展開後 24000B 超 fail / 壊れた @[inc](missing.md) rc=2 の scratch 自己検証を毎回実測する（python3 不在時は非 0 で失敗し skip しない）。
 
 set -euo pipefail
 
@@ -317,6 +318,230 @@ if [ -z "${ROOT_ACTUAL# }" ]; then
 else
   compare_sets "routes の root-instructions がリポジトリ直下の指示文書と一致" \
     "$ROOT_ACTUAL" "$(ff_parity_route_paths root-instructions)" "実体" "routes 表"
+fi
+
+# 単一入口 AGENTS.md の正体（通常ファイル・非 symlink・旧 host-specific マーカー不在）および隠蔽ファイル不在
+for shadow_rel in CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md; do
+  if [ -e "$REPO_ROOT/$shadow_rel" ] || [ -L "$REPO_ROOT/$shadow_rel" ]; then
+    bad "AGENTS.md を隠蔽する ${shadow_rel} がリポジトリに存在します（単一入口違反。ADR-099）"
+  else
+    ok "隠蔽ファイル ${shadow_rel} 不在"
+  fi
+done
+for rpath in $(ff_parity_route_paths root-instructions); do
+  full="$REPO_ROOT/$rpath"
+  if [ -L "$full" ]; then
+    bad "${rpath} が symlink です（独立した通常ファイルにする）"
+  elif [ ! -f "$full" ]; then
+    bad "${rpath} が通常ファイルではありません"
+  else
+    ok "${rpath} が独立した通常ファイル"
+    if grep -qF '<!-- host-specific:' "$full"; then
+      bad "${rpath} に廃止済みの host-specific マーカーが残っています"
+    else
+      ok "${rpath} に廃止済みの host-specific マーカーなし"
+    fi
+  fi
+done
+
+# ── (3b) AGENTS.md 24,000 bytes 上限（Google Antigravity 切り詰め防止、ADR-091/099） ──
+echo
+echo "-- AGENTS.md 24,000 bytes 上限 --"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  bad "python3 が見つからないため AGENTS.md 24,000 bytes 上限検査を実行できません"
+else
+  check_agents_md_byte_cap() { # <agents_md> <repo_root> -> prints "<raw>\t<expanded>"
+    python3 - "$1" "$2" <<'PY'
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+CAP_BYTES = 24000
+AT_LINK_RE = re.compile(r"@\[[^\]\n]+\]\(([^)\s\n]+)\)")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+CLOSE_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\r?\n?$")
+
+
+def read_regular_text(path: Path, repo_real: Path) -> tuple[bytes, str]:
+    if path.is_symlink():
+        raise RuntimeError(f"symlink is not allowed: {path}")
+    if not path.exists() or not path.is_file():
+        raise RuntimeError(f"regular file missing: {path}")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"not a regular file: {path}")
+    if not os.access(path, os.R_OK):
+        raise RuntimeError(f"unreadable file: {path}")
+    real = path.resolve(strict=True)
+    try:
+        real.relative_to(repo_real)
+    except ValueError as exc:
+        raise RuntimeError(f"escapes repo root: {path} -> {real}") from exc
+    raw = path.read_bytes()
+    if not raw:
+        raise RuntimeError(f"empty file: {path}")
+    return raw, raw.decode("utf-8")
+
+
+def expand_line_outside_code(line: str, cur_dir: Path, repo_real: Path, stack: frozenset[Path]) -> str:
+    out = []
+    i = 0
+    n = len(line)
+    buf = []
+
+    def flush_plain(segment: str) -> None:
+        pos = 0
+        for m in AT_LINK_RE.finditer(segment):
+            out.append(segment[pos:m.start()])
+            rel = m.group(1)
+            candidate = (cur_dir / rel)
+            probe = cur_dir
+            for part in Path(rel).parts:
+                if part in ("", "."):
+                    continue
+                probe = probe / part
+                if probe.is_symlink():
+                    raise RuntimeError(f"symlink component in @-reference: {probe}")
+            out.append(expand_doc(candidate, repo_real, stack))
+            pos = m.end()
+        out.append(segment[pos:])
+
+    while i < n:
+        if line[i] == "`":
+            tick_len = 1
+            while i + tick_len < n and line[i + tick_len] == "`":
+                tick_len += 1
+            closer = "`" * tick_len
+            end = line.find(closer, i + tick_len)
+            if end != -1:
+                if buf:
+                    flush_plain("".join(buf))
+                    buf.clear()
+                out.append(line[i : end + tick_len])
+                i = end + tick_len
+                continue
+        buf.append(line[i])
+        i += 1
+    if buf:
+        flush_plain("".join(buf))
+    return "".join(out)
+
+
+def expand_doc(doc_path: Path, repo_real: Path, stack: frozenset[Path]) -> str:
+    _, text = read_regular_text(doc_path, repo_real)
+    real = doc_path.resolve(strict=True)
+    if real in stack:
+        raise RuntimeError(f"cycle in @-reference: {doc_path}")
+    next_stack = stack | {real}
+    cur_dir = real.parent
+
+    out_lines = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        if not fence_char:
+            m = FENCE_RE.match(line)
+            if m:
+                marker = m.group(1)
+                info = m.group(2)
+                if marker[0] == "`" and "`" in info:
+                    pass
+                else:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    out_lines.append(line)
+                    continue
+        else:
+            cm = CLOSE_FENCE_RE.match(line)
+            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+            out_lines.append(line)
+            continue
+        out_lines.append(expand_line_outside_code(line, cur_dir, repo_real, next_stack))
+    return "".join(out_lines)
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        sys.stderr.write("usage: check_agents_md_byte_cap <agents_md> <repo_root>\n")
+        return 2
+    agents_md = Path(sys.argv[1])
+    repo_root = Path(sys.argv[2])
+    if not repo_root.is_dir():
+        sys.stderr.write(f"repo root not found: {repo_root}\n")
+        return 2
+    repo_real = repo_root.resolve(strict=True)
+    try:
+        raw_bytes_data, _ = read_regular_text(agents_md, repo_real)
+        expanded_text = expand_doc(agents_md, repo_real, frozenset())
+    except (RuntimeError, OSError, UnicodeDecodeError) as exc:
+        sys.stderr.write(f"agents-md-byte-cap error: {exc}\n")
+        return 2
+    raw_bytes = len(raw_bytes_data)
+    expanded_bytes = len(expanded_text.encode("utf-8"))
+    print(f"{raw_bytes}\t{expanded_bytes}")
+    if raw_bytes < CAP_BYTES and expanded_bytes < CAP_BYTES:
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
+  }
+
+  cap_rc=0
+  cap_err_file="$(mktemp "${TMPDIR:-/tmp}/ff-agents-cap.XXXXXX")"
+  tmp=""
+  cleanup_cap_tmp() { rm -f "${cap_err_file:-}"; [ -n "${tmp:-}" ] && rm -rf "$tmp"; }
+  trap cleanup_cap_tmp EXIT
+  cap_out="$(check_agents_md_byte_cap "$REPO_ROOT/AGENTS.md" "$REPO_ROOT" 2>"$cap_err_file")" || cap_rc=$?
+  cap_err="$(cat "$cap_err_file" 2>/dev/null || true)"
+  rm -f "$cap_err_file"
+  cap_err_file=""
+  if [ "$cap_rc" -eq 0 ]; then
+    raw_b="${cap_out%%	*}"
+    exp_b="${cap_out##*	}"
+    ok "AGENTS.md が Antigravity 上限未満（raw=${raw_b}B, expanded=${exp_b}B < 24,000B）"
+  else
+    bad "AGENTS.md が 24,000B 上限を超過または展開に失敗（rc=${cap_rc}, out='${cap_out}', err='${cap_err}'）"
+  fi
+
+  # 境界・展開・壊れたリンク・コードspan無視の自己検証
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ff-agents-cap-test.XXXXXX")"
+  sub_rc=0
+  (
+    set -euo pipefail
+    python3 -c 'from pathlib import Path; import sys; d = Path(sys.argv[1]); (d / "pass.md").write_bytes(b"a" * 23999); (d / "edge.md").write_bytes(b"a" * 24000); (d / "sub.md").write_bytes(b"b" * 23950); (d / "inc.md").write_text("# head\n@[inc](sub.md)\n" + "x" * 80, encoding="utf-8"); (d / "broken.md").write_text("@[inc](missing.md)\n", encoding="utf-8"); (d / "code.md").write_text("Example `@[label](missing.md)` only\n```\n@[fenced](missing.md)\n```\n", encoding="utf-8"); (d / "fence_longer.md").write_text("```\ncode\n````   \n@[inc](sub.md)\n" + "x" * 60, encoding="utf-8")' "$tmp"
+
+    rc_pass=0; check_agents_md_byte_cap "$tmp/pass.md" "$tmp" >/dev/null 2>&1 || rc_pass=$?
+    [ "$rc_pass" -eq 0 ] || exit 11
+
+    rc_edge=0; check_agents_md_byte_cap "$tmp/edge.md" "$tmp" >/dev/null 2>&1 || rc_edge=$?
+    [ "$rc_edge" -eq 1 ] || exit 12
+
+    rc_inc=0; check_agents_md_byte_cap "$tmp/inc.md" "$tmp" >/dev/null 2>&1 || rc_inc=$?
+    [ "$rc_inc" -eq 1 ] || exit 13
+
+    rc_broken=0; check_agents_md_byte_cap "$tmp/broken.md" "$tmp" >/dev/null 2>&1 || rc_broken=$?
+    [ "$rc_broken" -eq 2 ] || exit 14
+
+    rc_code=0; check_agents_md_byte_cap "$tmp/code.md" "$tmp" >/dev/null 2>&1 || rc_code=$?
+    [ "$rc_code" -eq 0 ] || exit 15
+
+    rc_fence_longer=0; check_agents_md_byte_cap "$tmp/fence_longer.md" "$tmp" >/dev/null 2>&1 || rc_fence_longer=$?
+    [ "$rc_fence_longer" -eq 1 ] || exit 16
+  ) || sub_rc=$?
+  rm -rf "$tmp"
+  if [ "$sub_rc" -eq 0 ]; then
+    ok "AGENTS.md 24,000 bytes 境界・展開・壊れたリンク・コードspan無視の自己検証 pass"
+  else
+    bad "AGENTS.md 24,000 bytes 自己検証が失敗しました (rc=${sub_rc})"
+  fi
 fi
 
 # ── (4) repo-local スキル入口のパリティ（正本側 と Codex 側） ────────────────

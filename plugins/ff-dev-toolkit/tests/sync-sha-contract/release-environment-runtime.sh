@@ -139,7 +139,7 @@ release_environment_failure_cases() {
       ok "${mode} environment helper stops before prepare or any suite"
     else bad "${mode} environment helper did not fail closed before side effects"; dump; fi
   done
-  for mode in missing-python python.unknown python.broken python.empty missing-npm missing-media-tsc media.broken media.empty temp-fail temp-empty temp-file temp-symlink temp-outside temp-nonempty; do
+  for mode in gh.no-slurp gh.prose-slurp gh.slurp-prefix gh.help-fail gh.help-empty missing-python python.unknown python.broken python.empty missing-npm missing-media-tsc media.broken media.empty temp-fail temp-empty temp-file temp-symlink temp-outside temp-nonempty; do
     case "$mode" in
       missing-python) PATH="$TMP/no-python-bin" run_orch --dry-run ;;
       missing-npm) PATH="$TMP/no-npm-bin" run_orch --dry-run ;;
@@ -227,6 +227,16 @@ STUB
       bad "prerequisite ${mode}: did not stop before side effects (rc=$RC)"; dump
     fi
     case "$mode" in
+      gh.no-slurp|gh.prose-slurp|gh.slurp-prefix)
+        if has 'gh が gh api --slurp に対応していない' && has "path=$STUB_BIN/gh" && has 'gh version 2.45.0' && has 'gh を新しくしてから再実行する'; then
+          ok "${mode}: names gh path/version and the gh update recovery (prose mentions and longer flag names do not count)"
+        else bad "${mode}: missing gh capability diagnostic"; dump; fi ;;
+      gh.help-fail|gh.help-empty)
+        if has 'gh api --slurp の対応を判定不能' && has 'gh を新しくしてから再実行する' \
+          && { [[ "$mode" != gh.help-fail ]] || has 'rc=1・先頭行: gh: help is unavailable'; } \
+          && { [[ "$mode" != gh.help-empty ]] || has 'rc=0・先頭行: 出力なし'; }; then
+          ok "${mode}: undeterminable gh capability stops with the gh update recovery"
+        else bad "${mode}: missing undeterminable gh diagnostic"; dump; fi ;;
       missing-python|python.unknown)
         if has '判定不能' && has 'PATH='; then ok "${mode}: unavailable path/version has invocation-local recovery"; else bad "${mode}: missing diagnostic/recovery"; dump; fi ;;
       python.broken)
@@ -254,6 +264,24 @@ STUB
         if has 'npm ci --prefix' && has 'ff-media-toolkit' && ! has 'ff-media.sh setup'; then ok "${mode}: recovery names typecheck-only dependency installation"; else bad "${mode}: recovery requests the wrong setup scope"; dump; fi ;;
     esac
   done
+  # The gh capability check also guards a single stage (--only) and a real run, not only the dry-run.
+  : >"$STATE/gh.no-slurp"
+  for mode in only-dry-run only real; do
+    case "$mode" in
+      only-dry-run) run_orch --only report --dry-run ;;
+      only) run_orch --only gate ;;
+      real) run_orch ;;
+    esac
+    if [[ "$RC" -eq 1 ]] && has 'NG: [preflight] gh が gh api --slurp に対応していない' && ! has 'RELEASE_STAGE=' \
+      && [[ "$(git -C "$SSOT" rev-parse HEAD)" == "$before_head" && "$(git -C "$SSOT_ORIGIN" rev-parse develop)" == "$before_origin" \
+      && "$(git -C "$PUB_ORIGIN" rev-parse main)" == "$before_public" && "$(count_runall)" == "$before_runall" \
+      && "$(cat "$STATE/suites.log" 2>/dev/null || true)" == "$before_suites" && ! -d "$SSOT/.git/ff-release-in-flight" ]]; then
+      ok "gh.no-slurp (${mode}): stops in preflight before any stage, Git write or marker"
+    else
+      bad "gh.no-slurp (${mode}): did not stop in preflight (rc=$RC)"; dump
+    fi
+  done
+  rm -f "$STATE/gh.no-slurp"
   temp_keep="$(CDPATH= cd -P -- "$temp_parent" && pwd -P)"
   write_stub "$TMP/temp-ok-bin/mktemp" <<STUB
 #!/usr/bin/env bash
@@ -277,4 +305,14 @@ STUB
     && [[ "$(cat "$STATE/materialize.log" 2>/dev/null || true)" != "$before_materialize" ]]; then
     ok 'ready prerequisites reach actual prepare simulation and gate planning'
   else bad 'ready prerequisite control did not reach prepare/gate'; dump; fi
+  # Both real help shapes are supported. The ready control above and every case that expects the gh
+  # check to pass use the default stub, which prints gh 2.106.1's `--slurp[=true|false]`; gh.plain-slurp
+  # prints gh 2.83.2's `--slurp` and spaces (Issue `#3188`). It runs after the control so that the
+  # control's materialize comparison still reflects only its own run.
+  : >"$STATE/gh.plain-slurp"
+  run_orch --dry-run
+  rm -f "$STATE/gh.plain-slurp"
+  if [[ "$RC" -eq 0 ]] && ! has 'gh api --slurp' && has 'RELEASE_STAGE=prepare '; then
+    ok 'gh.plain-slurp: a flag line without [=true|false] passes the gh capability check'
+  else bad 'gh.plain-slurp: the gh 2.83.2 flag line did not pass the gh capability check'; dump; fi
 }

@@ -16,7 +16,7 @@
 # 空振り検出: 重複レビューの禁止文（「を追加の必須レビューとして重ねない」）は strip で句だけを消す — strip から句を外す変異は 8e の 1 本目が FAIL 9 になって赤、句の代わりに「重ねない」を exempt へ足す変異は 8e の 2 本目（「Codex レビューは必須（他の CLI は重ねない）」と禁止文と同じ行の常時必須）が OK 9 に倒れて赤（2026-11-03 実測）。
 # 空振り検出（検査 13。2026-11-21 WSL 実測。1 変異ずつ注入し、赤転しなかった変異は無し）: w/crlf の判定を外すと 13a・13c など 7 件が赤、eol=crlf / -text の除外を外すと 13b・13d の 3 件が赤、eol=lf の分類を外すと 13c の 3 件が赤、.gitattributes の CR を落とさないと 13c の 1 件が赤。SKIP の分岐（rev-parse の失敗・下位ディレクトリ・ls-files の失敗・追跡 0 件・解釈できない行の混在・読めない .gitattributes）は 1 つ外すごとに 13e の対応する 1 件が赤。fixture が狙った状態（w/ 欄と attr 欄）でなければ doctor の前に赤にし、git の stub は素通しの対照で WARN 13 を要求する。
 #
-# 変異検出（2026-10-02）: 追加語族の除去で 2d / 4c が赤。見出しを旧名限定へ戻すと 3b が赤、次のスコープ外節を連結すると 3c が赤。
+# 空振り検出（検査 10 一本化・隠蔽。ADR-099 / Issue `#3176`）: AGENTS.md 単一入口で OK 10 / 提案なし、CLAUDE.md・.claude/CLAUDE.md・CLAUDE.local.md の隠蔽残存で WARN 10 + SUGGEST 10、独立行 `@AGENTS.md` import のみ互換除外（本文中の言及は除外しない）、CLAUDE.md のみで WARN 10 + `/init-agents-md` 提案を固定する。
 #
 # 変異検出: workflow-doctor.sh の Stop hook のパス判定を `/` 始まりだけへ戻すと 5c2 の MSYS ケースが赤（C:/… を --root へ連結して SKIP 3。130/1）。実機の MSYS / Cygwin では 5c2 を部分 skip にする（2026-10-26 WSL 実測。Issue `#2367`）。
 # 変異検出（2026-09-16 実測。赤転しなかった変異は無し）:
@@ -59,7 +59,7 @@ cleanup() {
 trap cleanup EXIT
 
 # ---- (A) SKILL.md の生成器規則 ---------------------------------------------------
-for needle in "| 1 | 判定順の矛盾" "| 2 | 節の必須語" "| 3 | hook の文言" "| 4 | 起票の受け皿" "| 5 | ラベルの実在" "| 6 | 親無し Issue" "| 7 | 環境変数" "| 8 | Draft PR" "| 9 | レビュー担当" "| 10 | 入口のパリティ" "| 11 | Draft の実態" "| 12 | 長時間ゲートの表示" "| 13 | 作業ツリーの行末"; do
+for needle in "| 1 | 判定順の矛盾" "| 2 | 節の必須語" "| 3 | hook の文言" "| 4 | 起票の受け皿" "| 5 | ラベルの実在" "| 6 | 親無し Issue" "| 7 | 環境変数" "| 8 | Draft PR" "| 9 | レビュー担当" "| 10 | 入口の一本化・隠蔽" "| 11 | Draft の実態" "| 12 | 長時間ゲートの表示" "| 13 | 作業ツリーの行末"; do
   if grep -qF "$needle" "$SKILL"; then ok "SKILL.md の検査表に「${needle#| }」がある"; else bad "SKILL.md の検査表に「${needle#| }」が無い"; fi
 done
 # shellcheck disable=SC2016  # バッククォートを含む固定文字列（展開しないのが正）
@@ -239,11 +239,11 @@ else
 fi
 
 # 5. --offline の 4〜6・11 は SKIP として数える（緑にしない）。fixture は git の作業ツリーではないので検査 13 も SKIP になる。
-#    jq 不在の環境では検査 3 も SKIP になるので期待値を 1 足す
-d="$(make_root offline "$GOOD_CLAUDE")"
+#    jq 不在の環境では検査 3 も SKIP になるので期待値を 1 足す。標準の AGENTS.md 単一入口で warn=0 を固定する
+d="$TEST_TMP/offline"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"
 out="$(run_doctor "$d")"
 if command -v jq >/dev/null 2>&1; then want_skip=5; else want_skip=6; fi
-if grep -q "^SUMMARY fail=0 warn=0 skip=${want_skip}\$" <<<"$out"; then ok "--offline で 4〜6・11 と git 外の 13 が SKIP ${want_skip} 件として数えられる"; else bad "--offline の SKIP 計上が違う: $(printf '%s' "$out" | tail -1)"; fi
+if grep -q "^SUMMARY fail=0 warn=0 skip=${want_skip}\$" <<<"$out"; then ok "--offline で 4〜6・11 と git 外の 13 が SKIP ${want_skip} 件として数えられる（AGENTS.md 単一で warn=0）"; else bad "--offline の SKIP 計上が違う: $(printf '%s' "$out" | tail -1)"; fi
 
 # 5b. settings.json が壊れている（末尾カンマ）→ FAIL 3（jq の失敗を「設定は無い」に畳まない）
 if command -v jq >/dev/null 2>&1; then
@@ -427,29 +427,52 @@ else
   part_skip "jq 不在のため壊れた package.json の検査は未検証"
 fi
 
-# 10. 検査 10（入口のパリティ）: AGENTS.md にだけ契約語が無い → WARN 10
+# 10. 検査 10（入口の一本化・隠蔽）: AGENTS.md と CLAUDE.md が並存 → 隠蔽 WARN 10 + SUGGEST 10 + パリティずれ WARN 10
 d="$(make_root parity "$GOOD_CLAUDE" '# AGENTS.md
 スコープ外は bundle へ追記する。')"
 out="$(run_doctor "$d")"
-if grep -q $'^WARN\t10\tYAGNI が CLAUDE.md にだけ在る' <<<"$out" && grep -q $'^OK\t10\t.*bundle の有無が揃っている' <<<"$out"; then ok "YAGNI が CLAUDE.md にだけ在る → WARN 10（bundle は OK 10）"; else bad "入口のパリティずれを検知できない: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+if grep -q $'^WARN\t10\tAGENTS\\.md を隠蔽する CLAUDE\\.md 系ファイル' <<<"$out" && grep -q $'^WARN\t10\tYAGNI が CLAUDE\\.md にだけ在る' <<<"$out" && grep -q $'^OK\t10\t.*bundle の有無が揃っている' <<<"$out" && grep -q $'^SUGGEST\t10\t.*AGENTS\\.md へ統合' <<<"$out"; then ok "CLAUDE.md 並存 → 隠蔽 WARN 10 + パリティずれ WARN 10 + SUGGEST 10"; else bad "入口の隠蔽・パリティずれを検知できない: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
 
-# 10b. AGENTS.md が無く、PATH に codex が在る → SUGGEST 10（PATH 上の実在パスを根拠に出す）
-mkdir -p "$TEST_TMP/fakebin"
-printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP/fakebin/codex"; chmod +x "$TEST_TMP/fakebin/codex"
+# 10b. CLAUDE.md のみで AGENTS.md が無い → WARN 10 + SUGGEST 10（/init-agents-md を案内）
 d="$(make_root no-agents "$GOOD_CLAUDE")"
-out="$(PATH="$TEST_TMP/fakebin:$PATH" run_doctor "$d")"
-s10="$(grep -E $'^SUGGEST\t10\tAGENTS\\.md を置き' <<<"$out")"
-if grep -qF "根拠: PATH に codex(${TEST_TMP}/fakebin/codex)" <<<"$s10"; then ok "AGENTS.md が無く codex が在る → SUGGEST 10（PATH の実在を根拠に）"; else bad "AGENTS.md の追加を提案しない: $(grep '^SUGGEST' <<<"$out" | head -1)"; fi
+out="$(run_doctor "$d")"
+if grep -q $'^WARN\t10\tAGENTS\\.md が無い' <<<"$out" && grep -qE $'^SUGGEST\t10\t/init-agents-md で AGENTS\\.md を作成' <<<"$out"; then ok "CLAUDE.md のみ（AGENTS.md 不在）→ WARN 10 + /init-agents-md 提案"; else bad "AGENTS.md 不在を WARN / 提案しない: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
 
-# 10b'. CLAUDE.md が無く AGENTS.md だけ、PATH に claude が在る → SUGGEST 10（CLAUDE.md の追加）
+# 10b'. AGENTS.md 単一入口（CLAUDE.md なし）→ PATH に claude が在っても OK 10・CLAUDE.md 追加を提案しない
+mkdir -p "$TEST_TMP/fakebin"
 printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP/fakebin/claude"; chmod +x "$TEST_TMP/fakebin/claude"
 d="$TEST_TMP/agents-only"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"
 out="$(PATH="$TEST_TMP/fakebin:$PATH" run_doctor "$d")"
-s10="$(grep -E $'^SUGGEST\t10\tCLAUDE\\.md を置き' <<<"$out")"
-if grep -q $'^INFO\t10\tCLAUDE\\.md が無い' <<<"$out" && grep -qF "根拠: PATH に claude(${TEST_TMP}/fakebin/claude)" <<<"$s10"; then ok "AGENTS.md だけで claude が在る → INFO 10 + SUGGEST 10（CLAUDE.md の追加）"; else bad "CLAUDE.md の追加を提案しない: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+if grep -q $'^OK\t10\tAGENTS\\.md 単一入口（隠蔽する CLAUDE\\.md 系ファイルなし）' <<<"$out" && ! grep -q $'^WARN\t10\t' <<<"$out" && ! grep -q $'^SUGGEST\t10\t' <<<"$out"; then ok "AGENTS.md 単一入口 → PATH に claude が在っても OK 10・提案なし"; else bad "AGENTS.md 単一入口の扱いが違う: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
 
-# 10c. 根拠となる実測が無い → 「提案なし」を明示する（空の提案節で緑に見せない）。CLAUDE.md / AGENTS.md を揃えて検査 10 の提案を出さない
-d="$(make_root nosuggest "$GOOD_CLAUDE" "$GOOD_CLAUDE")"
+# 10b2. AGENTS.md + 独立行 @AGENTS.md import の CLAUDE.md → 互換ブリッジとして OK 10（隠蔽扱いしない）
+d="$TEST_TMP/agents-bridge"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"; printf '@AGENTS.md\n' > "$d/CLAUDE.md"
+out="$(run_doctor "$d")"
+if grep -q $'^OK\t10\tAGENTS\\.md 単一入口（CLAUDE\\.md は @AGENTS\\.md import 互換ブリッジ）' <<<"$out" && ! grep -q $'^WARN\t10\t' <<<"$out" && ! grep -q $'^SUGGEST\t10\t' <<<"$out"; then ok "CLAUDE.md の独立行 @AGENTS.md import → 互換ブリッジ OK 10"; else bad "@AGENTS.md 互換ブリッジを誤警告: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+
+# 10b3. 本文中の言及・フェンス内例示・行頭自然文の CLAUDE.md / .claude/CLAUDE.md / CLAUDE.local.md → 隠蔽 WARN 10
+d="$TEST_TMP/agents-prose-shadow"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"; printf '# legacy\n互換には @AGENTS.md を使う\n' > "$d/CLAUDE.md"
+out="$(run_doctor "$d")"
+if grep -q $'^WARN\t10\tAGENTS\\.md を隠蔽する CLAUDE\\.md 系ファイル.*CLAUDE\\.md' <<<"$out"; then ok "本文中言及だけの CLAUDE.md は互換除外しない → WARN 10"; else bad "本文中言及を互換ブリッジと誤認: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+printf '# legacy\n```markdown\n@AGENTS.md\n```\n' > "$d/CLAUDE.md"
+out="$(run_doctor "$d")"
+if grep -q $'^WARN\t10\tAGENTS\\.md を隠蔽する CLAUDE\\.md 系ファイル.*CLAUDE\\.md' <<<"$out"; then ok "コードフェンス内の @AGENTS.md は互換除外しない → WARN 10"; else bad "フェンス内 @AGENTS.md を互換ブリッジと誤認: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+printf '@AGENTS.md へ移行予定のため当面こちらを保守\n' > "$d/CLAUDE.md"
+out="$(run_doctor "$d")"
+if grep -q $'^WARN\t10\tAGENTS\\.md を隠蔽する CLAUDE\\.md 系ファイル.*CLAUDE\\.md' <<<"$out"; then ok "行頭自然文の @AGENTS.md は互換除外しない → WARN 10"; else bad "行頭自然文の @AGENTS.md を互換ブリッジと誤認: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+for rel in ".claude/CLAUDE.md" "CLAUDE.local.md"; do
+  d="$TEST_TMP/shadow-${rel//\//_}"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"; printf '# shadow\n' > "$d/$rel"
+  out="$(run_doctor "$d")"
+  if grep -qE $'^WARN\t10\tAGENTS\\.md を隠蔽する CLAUDE\\.md 系ファイル.*'"${rel//./\\.}" <<<"$out" && grep -q $'^SUGGEST\t10\t' <<<"$out"; then ok "隠蔽ファイル ${rel} 検出 → WARN 10 + SUGGEST 10"; else bad "隠蔽ファイル ${rel} を検知できない: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+done
+
+# 10b4. AGENTS.md もルート CLAUDE.md も不在だが .claude/CLAUDE.md / CLAUDE.local.md が残存 → 見落とさず WARN 10
+d="$TEST_TMP/no-root-claude-but-local"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '# local\n' > "$d/CLAUDE.local.md"
+out="$(run_doctor "$d")"
+if grep -q $'^WARN\t10\tAGENTS\\.md が無い.*CLAUDE\\.local\\.md' <<<"$out" && grep -q $'^SUGGEST\t10\t.*/init-agents-md' <<<"$out"; then ok "AGENTS.md/CLAUDE.md 不在でも CLAUDE.local.md を WARN 10 で報告"; else bad "CLAUDE.local.md のみ残存を見落とした: $(grep -E $'\t10\t' <<<"$out" | tr '\n' ' ')"; fi
+
+# 10c. 根拠となる実測が無い（AGENTS.md 単一入口）→ 「提案なし」を明示する（空の提案節で緑に見せない）
+d="$TEST_TMP/nosuggest"; mkdir -p "$d/.claude"; printf '{}\n' > "$d/.claude/settings.json"; printf '%s\n' "$GOOD_CLAUDE" > "$d/AGENTS.md"
 out="$(run_doctor "$d")"; rc=$?
 if [ "$rc" -eq 0 ] && grep -q $'^SUGGEST\t-\t提案なし（根拠となる実測なし）$' <<<"$out" && [ "$(grep -c '^SUGGEST' <<<"$out")" -eq 1 ]; then ok "提案の根拠が無い → 「提案なし」を 1 行だけ明示"; else bad "提案なしを明示しない / 余分な提案（rc=${rc}）: $(grep '^SUGGEST' <<<"$out" | tr '\n' ' ')"; fi
 if [ "$(tail -1 <<<"$out" | cut -c1-8)" = "SUMMARY " ]; then ok "SUGGEST は SUMMARY の前に出る（SUMMARY が最終行）"; else bad "SUMMARY が最終行でない"; fi

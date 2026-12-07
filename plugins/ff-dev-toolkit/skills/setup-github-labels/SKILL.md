@@ -1,20 +1,20 @@
 ---
 name: setup-github-labels
-description: Use when setting up recommended GitHub labels for a repository. 推奨ラベル構成（GitHub デフォルト + バージョニング・緊急度・優先度・分類の補完からなるカスタムラベル 15 件）のうち不足分だけを冪等に作成する。「ラベルを整備して」「ラベルをセットアップして」「推奨ラベルを作って」「set up labels」「create the recommended labels」と言われたとき、および create-issue や Git Workflow の実在確認（verify-then-skip）がラベル不在を報告したときに使用する。起票時にラベルを付けるのは create-issue（あちらはラベルを作らない）。本スキルはリポジトリ設定を変更する側で、既存ラベルには触れない。
+description: Use when setting up recommended GitHub labels for a repository. 推奨ラベル構成（GitHub デフォルト + バージョニング・緊急度・優先度・分類の補完からなるカスタムラベル 16 件）のうち不足分だけを冪等に作成する。「ラベルを整備して」「ラベルをセットアップして」「推奨ラベルを作って」「set up labels」「create the recommended labels」と言われたとき、および create-issue や Git Workflow の実在確認（verify-then-skip）がラベル不在を報告したときに使用する。起票時にラベルを付けるのは create-issue（あちらはラベルを作らない）。本スキルはリポジトリ設定を変更する側で、既存ラベルには触れない。
 ---
 
 # /setup-github-labels — 推奨ラベル構成の冪等セットアップ
 
-対象リポジトリに、AI Spec-Driven Development の推奨カスタムラベル 15 件のうち**存在しないものだけ**を作成します。既存ラベルの色・説明は変更しません。
+対象リポジトリに、AI Spec-Driven Development の推奨カスタムラベル 16 件のうち**存在しないものだけ**を作成します。既存ラベルの色・説明は変更しません。
 
 | 軸 | ラベル |
 |------|--------|
 | バージョニング | `major` / `minor` / `patch` |
 | 緊急度 | `hotfix` / `urgent` |
 | 優先度 | `priority:critical` / `priority:high` / `priority:medium` / `priority:low` |
-| 分類の補完 | `follow-up` / `refactor` / `chore` / `testing` / `epic` / `bundle` |
+| 分類の補完 | `follow-up` / `refactor` / `chore` / `testing` / `epic` / `bundle` / `blocked` |
 
-`priority:*` と `follow-up` は `create-issue` / `out-of-scope-issue` が付与を試みるラベルで、未整備のリポジトリでは起票が成功したままラベルだけ省略されます。本スキルはその不足を埋める側です。
+`priority:*`・`follow-up`・`blocked`（待ち・ブロック要因がある場合）は `create-issue` / `out-of-scope-issue` / `refine-issue` / `close-issue` が付与を試みるラベルで、未整備のリポジトリでは起票・更新が成功したままラベルだけ省略されます。本スキルはその不足を埋める側です。
 
 推奨ラベル構成の定義と背景は `docs-template/05-operations/deployment/github-setup.md`（導入済みプロジェクトでは `docs/05-operations/deployment/github-setup.md`）を参照してください。
 
@@ -66,11 +66,11 @@ MCP: 取得値: MCP で固定 origin と一致する full_name / html_url、対�
 <!--88c6545efdc753c3-->
 MCP: 取得値: MCP で固定 origin と一致する full_name / html_url、対象 repo の全 label name / color / description を取得。形式: LABEL_DEFS のうち承認済み不足分だけを name / color / description 引数として保持。渡し先: label list/create 能力のある MCP なら手動で不足分のみ作成し fresh 一覧で後読する。setup-github-labels.sh に file flag は無いので raw を渡さない。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
-あわせて `epic` / `bundle` の要否を確認する。**この 2 件は作ると他スキルの挙動が変わる**: `out-of-scope-issue` が `epic` の実在を「Epic 相当で大枠 Issue を管理しているか」の判定に使い、実在すれば open Epic を照会して、該当領域だと確信できる場合に限り follow-up Issue 本文へ Epic 番号を記載する（Epic 側のチェックリストへ追記する場合は既存 Issue 本文の全置換を伴う）。残る 13 件は分類が増えるだけで、他スキルの分岐を開かない。
+あわせて `epic` / `bundle` の要否を確認する。**この 2 件は作ると他スキルの挙動が変わる**: `out-of-scope-issue` が `epic` の実在を「Epic 相当で大枠 Issue を管理しているか」の判定に使い、実在すれば open Epic を照会して、該当領域だと確信できる場合に限り follow-up Issue 本文へ Epic 番号を記載する（Epic 側のチェックリストへ追記する場合は既存 Issue 本文の全置換を伴う）。残る 14 件は分類が増えるだけで、他スキルの分岐を開かない。
 
-`bundle` は `epic` と対のラベル（`epic` = カテゴリの入れ物 / `bundle` = 子を全件 1 PR で束ねる着手単位。`create-issue --bundle` と `out-of-scope-issue` の統合先探索が読む）で、要否も `epic` と一緒に確認する。`epic` / `bundle` が不要と確認できた場合、**手順 2 のスクリプトは使えない**。スクリプトは 15 件固定で除外オプションを持たず、余剰引数を fail-closed で拒否する（同梱の `LABEL_DEFS` を編集する回避も不可 — 定義と文書の 3 箇所照合が赤になる）。この場合は `github-setup.md` の「手動セットアップ」から `epic` / `bundle` の行（不要と確認できた側）を除いて `gh label create` を実行し、手順 3 ではその実行結果を報告する。
+`bundle` は `epic` と対のラベル（`epic` = カテゴリの入れ物 / `bundle` = 子を全件 1 PR で束ねる着手単位。`create-issue --bundle` と `out-of-scope-issue` の統合先探索が読む）で、要否も `epic` と一緒に確認する。`epic` / `bundle` が不要と確認できた場合、**手順 2 のスクリプトは使えない**。スクリプトは 16 件固定で除外オプションを持たず、余剰引数を fail-closed で拒否する（同梱の `LABEL_DEFS` を編集する回避も不可 — 定義と文書の 3 箇所照合が赤になる）。この場合は `github-setup.md` の「手動セットアップ」から `epic` / `bundle` の行（不要と確認できた側）を除いて `gh label create` を実行し、手順 3 ではその実行結果を報告する。
 
-<!--4c6bd85314b9ba60-->
+<!--4ae3d13e7066cf7c-->
 MCP: 取得値: MCP で固定 origin と一致する full_name / html_url、対象 repo の全 label name / color / description を取得。形式: LABEL_DEFS のうち承認済み不足分だけを name / color / description 引数として保持。渡し先: label list/create 能力のある MCP なら手動で不足分のみ作成し fresh 一覧で後読する。setup-github-labels.sh に file flag は無いので raw を渡さない。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 ### 2. セットアップスクリプトの実行

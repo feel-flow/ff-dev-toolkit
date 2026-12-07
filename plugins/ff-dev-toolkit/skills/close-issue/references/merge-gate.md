@@ -173,7 +173,7 @@ Closes 対象の Issue 本文に未チェックの `- [ ]` が残る回は `PREC
 
 復帰の手段は 2 つ。
 
-- **工程がマージ後に残る**: 本文の Closes を Refs に変え、`--subject` / `--body` を付けて手順 1 から再実行する。Issue は工程の完了後に閉じる
+- **工程がマージ後に残る（および一般の Refs 維持時）**: 本文の Closes を Refs に変え、`--subject` / `--body` を付けて手順 1 から再実行する。Issue は工程の完了後に閉じる。`FF_POST_MERGE_TERMS` / `FF_POST_MERGE_PATHS` の設定有無に関わらず、Refs によりマージ後も OPEN のまま維持する Issue には、`skills/create-issue/references/writing.md`「作業を始められる日」に従い、タイトル先頭へ待ち要因（`【xxx待ち】` または開始可能日確定時は `【YYYY-MM-DD以降: xxx】`、日付は `YYYY-MM-DD` 統一、接頭辞直後の旧書式 `【…】` も置換）を反映し、`skills/create-issue/references/filing.md` のステップ 2（上限 200 件のラベル一覧照会・verify-then-skip）と「報告の書き分け」に従って実在を確認したうえで `blocked` ラベルを付与し、完了報告および最終の `## 作業のまとめ` に OPEN 維持の要因と反映結果を明記する
 - **工程が済んでいる・対象外**: `--ack-post-merge <owner/repo#N> --ack-post-merge-reason '<理由>'` を付けて再実行し、理由を完了報告へ書く。`--ack-post-merge` の値は `--ack-unchecked` と同じ表記を受け、対象ごとに繰り返せる。理由は直後に必須で、空・改行・タブは rc 2（出力は行頭の `KEY=` で読まれるので、改行入りの理由は `PRECHECK=` の行を偽造できる）。`POST_MERGE_ACKED=<Issue><TAB><理由>` に残り、一致行も隠さない。別 Issue の ack は対象を消さない
 
 取得できない回は一致なしと読まず rc 2 にする。本文・コメントの取得失敗と解釈不能、変更ファイルを読めない回が該当する。変更ファイルの API の一覧は 100 件で切れるので、一覧が空か 100 件に届いた回と file 入力では `origin/<base>...<head>` の git の差分で読み直す。読み直せなければ rc 2。

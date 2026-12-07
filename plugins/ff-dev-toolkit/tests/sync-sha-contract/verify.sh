@@ -239,6 +239,8 @@
 # 空振り検出: release Issue 末尾の X 告知欄（Issue `#2670`）。scripts/lib/release-issue-functions.sh の issue_body で、告知欄を足す分岐を常に空にする・見出しの有無を見ずに毎回足す・end marker より後ろの `$tail[]` の出力を消す、の 3 変異はいずれも受付更新・旧 Issue・CRLF・担当更新・公開完了の 5 針が赤（新規の針は、同時更新の 2 本のどちらが先に作るかで赤・緑が入れ替わり、同じ変異でも実測ごとに一致しない）。受付更新の省略条件を状態 JSON の一致へ戻すと旧 Issue と CRLF の 2 針が赤（この 4 変異は 2026-11-11 に CR の針を CRLF の針へ差し替えた後の実測。--handoff-only、通常対照は 26 pass / 0 fail）。not-needed の close コメントの告知不要の文を消すと close の probe だけ、issue_finish の末尾の RELEASE_NOTICE= 行を消すと公開完了と close の probe の 2 針、解放（issue_unlock）の前にも出すと close の probe と記録失敗の probe の 2 針、issue_notice_unrecorded を常に何もしない形にする・scripts/release-dev-toolkit.sh の finish() からその呼び出しを消す、のどちらも記録失敗の probe だけ（probe は本物の finish() を読む）、停止経路で notice を設定すると停止・dry-run の否定針だけが赤（各 rc=1。--handoff-only、通常対照は当時 25 pass / 0 fail。2026-11-11 macOS 実測）。
 # 空振り検出: 受付本文の CRLF（Issue `#2704`）。同じ lib で、issue_list の行末 CR の除去を外すと CRLF の針（dry-run が rc=2）、issue_body が古い本文の行末 CR を除く処理を外すと CRLF の針（end marker を見つけられず、末尾のチェック状態・投稿 URL が落ちる）、受付更新の省略判定を CR を除いた本文同士の比較にすると CRLF の針（dry-run が更新を予定せず、CR 入りの本文が書き直されずに残る）が赤。issue_guard の 1 行目の CR の除去を外す・issue_body の出力から CR を除く処理を外す（jq が CRLF を出すホストで送る本文に CR が入る）・issue_write が読み戻しの番号から CR を除く処理を作成側か更新側のどちらかで外す（API の引数に CR が入る）、の 4 変異は CRLF の probe が赤。いずれも 1 針だけ（各 rc=1。--handoff-only、通常対照は 26 pass / 0 fail。2026-11-11 macOS 実測）。
 # 変異検出: 読み戻しの CR 差と jq 生出力の CR（保存本文と描画結果の比較は CR を含むまま。直前の行は 26 pass 時点の記録で、この行が 28 pass の実測）。コマンドは `bash plugins/ff-dev-toolkit/tests/sync-sha-contract/release-runtime.sh <release-dev-toolkit.sh> <post-merge hook> --handoff-only`、awk は GNU Awk 5.2.1、2026-11-12 Linux 実測。通常対照は 28 pass / 0 fail。`issue_strip_cr` を恒等にすると CRLF の probe と jq 生出力の probe の 2 針（26 pass / 2 fail）。読み戻しを生の body 比較へ戻すと、HEAD が変わる CRLF 本文の更新の針だけ（27 pass / 1 fail。token 不一致の針は緑のまま）。受付更新の省略判定を CR を除いた本文同士の比較にすると、最終行だけ改行の無い CRLF の針だけ（dry-run が更新を予定せず、27 pass / 1 fail）。issue_guard の 1 行目の CR の除去を外すと CRLF の probe と jq 生出力の probe の 2 針（26 pass / 2 fail）。issue_body が古い本文の行末 CR を除く処理を外すと 23 pass / 5 fail。issue_list の行末 CR の除去を外すと 15 pass / 13 fail。issue_write が読み戻しの番号から CR を除く処理を更新側か作成側のどちらかで外すと CRLF の probe だけ（27 pass / 1 fail）。いずれも rc=1。
+# 空振り検出: gh の能力確認（Issue `#3177`）。scripts/release-dev-toolkit.sh で呼び出しを issue_begin の後ろへ移すと、順序(7) の 2 針（in-flight 印・release Issue の読み取りより前）と、本物の issue_begin を通す受付の針（古い gh の停止が gh を名指ししない、rc=2）が赤（release-runtime 276 pass / 1 fail。主 fixture は issue_begin が何もしないので環境のケースは緑のまま）。呼び出しを消すと順序(7) の 3 針がアンカー欠落で赤（fail-closed）、release-runtime 239 pass / 38 fail。scripts/lib/release-environment-functions.sh で照合を常に真にすると 241 pass / 36 fail、字下げした flag 行ではなく部分一致で数えると gh.prose-slurp から赤で 259 pass / 18 fail、rc 非 0・空出力を判定不能へ倒さないと判定不能の診断の 2 針だけが赤で 275 pass / 2 fail（いずれも rc=1。最初に止まり損ねた gh のケースより後ろの前提ケースは、ループ前に取った基準との副作用比較が連鎖して赤になる。通常対照は 277 pass / 0 fail・rc=0。2026-12-06 WSL 実測）。
+# 空振り検出: gh の help 書式（Issue `#3188`。直前の行は 277 pass 時点の記録で、この行が 280 pass の実測）。stub の既定の help 行は実 gh 2.106.1 の `--slurp[=true|false]`、gh.plain-slurp は実 gh 2.83.2 の `--slurp` と空白の形。scripts/lib/release-environment-functions.sh の照合を `#3177` の `^[[:space:]]+--slurp([[:space:]]|$)` へ戻すと、既定の stub で preflight が毎回止まり、release-runtime は途中で中断する（✓ 60 / ✗ 24、集計行なし、rc=1）。`--slurp` の後に何が続いても通す（`^[[:space:]]+--slurp`）と gh.slurp-prefix から赤で 262 pass / 18 fail、字下げを問わない部分一致（`.?--slurp`）にすると gh.prose-slurp と gh.slurp-prefix から赤で 260 pass / 20 fail（いずれも rc=1。後ろの前提ケースが副作用比較の連鎖で赤になるのは直前の行と同じ）。`[` の付く形だけを通す（`^[[:space:]]+--slurp\[`）と gh.plain-slurp の針だけが赤で 279 pass / 1 fail（rc=1）。通常対照は 280 pass / 0 fail・rc=0、suite 全体は 146 件 pass。実物の /usr/local/bin/gh（gh 2.106.1）へ ff_release_gh_preflight を直接当てると、修正後は通過し、修正前は「gh が gh api --slurp に対応していない」で止まる（2026-12-06 WSL 実測）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -947,6 +949,17 @@ release_contains "summary=\"\$(awk '/^suites: total=[1-9][0-9]* run=[1-9][0-9]* 
 release_contains '  acquire_in_flight
   resume_partial_write ssot' \
   "preflight は in-flight 印を取ってから書きかけの復旧へ進む（二重起動のプロセスが作業ツリーへ触らない）"
+# gh の能力確認（gh api --slurp）は preflight 段の中で、in-flight 印と release Issue の読み取りより前に置く（Issue `#3177`）。
+# 後ろへ動くと、古い gh は Issue 一覧の読み取りで、gh を名指ししない理由のまま止まる。本体の runtime は
+# issue_begin を no-op に差し替えるので、この順序は行番号の針と release-issue-runtime（本物の issue_begin）で固定する
+RP_DEF="$(release_exact_line_of 'stage_preflight() {')"
+RP_GH="$(release_exact_line_of '  [[ -n "$GITHUB_INPUT" ]] || ff_release_gh_preflight')"
+assert_order "$RP_DEF" "$RP_GH" "順序(7): gh の能力確認は preflight 段の中にある" \
+  "順序(7): gh の能力確認が preflight 段より前にある"
+assert_order "$RP_GH" "$(release_exact_line_of '  acquire_in_flight')" "順序(7): gh の能力確認が in-flight 印の取得より前" \
+  "順序(7): gh の能力確認が in-flight 印の取得より後ろ — 古い gh で印を取ってから止まる退行"
+assert_order "$RP_GH" "$(release_exact_line_of '  issue_begin')" "順序(7): gh の能力確認が release Issue の読み取りより前" \
+  "順序(7): gh の能力確認が release Issue の読み取りより後ろ — 古い gh が一覧の読み取りで gh を名指しせずに止まる退行"
 release_contains '[[ -n "$remote_main" && "$remote_main" == "$(git -C "$PUBLIC" rev-parse HEAD)" ]] \' \
   "tag 段は公開側 remote の main がローカル HEAD と一致するときだけタグを打つ（未 push の sync commit へ打たない）"
 release_contains '  resume_partial_write public' \

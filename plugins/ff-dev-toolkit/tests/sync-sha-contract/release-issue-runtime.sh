@@ -284,6 +284,15 @@ case "$*" in
   *) exec "$RELEASE_RT_GIT" "$@" ;;
 esac
 STUB
+  # An older gh rejects --slurp when the actual issue_begin reads the release Issue list. The
+  # capability check must stop first and name gh, not the list read (Issue `#3177`).
+  : >"$STATE/gh.no-slurp"
+  run_orch --dry-run
+  rm -f "$STATE/gh.no-slurp"
+  if [[ "$RC" -eq 1 ]] && has 'NG: [preflight] gh が gh api --slurp に対応していない' && has 'gh を新しくしてから再実行する' \
+    && ! has 'release Issue 一覧を読み取れない' && ! has 'unknown flag: --slurp' && [[ ! -e "$issue_db" ]]; then
+    ok "古い gh は release Issue の読み取りより前に、gh の更新を名指しして止まる"
+  else bad "古い gh の停止理由が gh の能力不足を名指ししない (rc=$RC)"; dump; fi
   printf '%s\n' '- 受付中のリリース' >"$SSOT/changelog.d/2649.fixed.release-issue.md"
   commit_push "fix: release handoff fixture"
   iso_ago 3600 >"$STATE/published_at"

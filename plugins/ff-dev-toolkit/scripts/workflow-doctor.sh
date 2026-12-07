@@ -16,7 +16,8 @@
 # 検査（13 項目。7 は INFO のみ。番号は SKILL.md の表と同じ）:
 #   1. 判定順の矛盾   — 入口文書（CLAUDE.md / AGENTS.md / .cursor/ / copilot-instructions / グローバル CLAUDE.md）
 #                       に「発見 = 起票」の旧文言が無いこと（契約表の 1 行目）
-#   2. 節の必須語     — CLAUDE.md の「## スコープ外」で始まる節に YAGNI と bundle が在ること（節が無ければ WARN）
+#   2. 節の必須語     — AGENTS.md（未移行で不在のときのみ CLAUDE.md）の「## スコープ外」で始まる節に
+#                       YAGNI と bundle が在ること（節が無ければ WARN）
 #   3. hook の文言    — settings.json の Stop hook の command 文字列と、それが参照するスクリプトの reminder が
 #                       検査 1 と同じ「発見 = 起票」の旧文言だけで YAGNI を持たない形になっていないこと
 #   4. 起票の受け皿   — `bundle` ラベルの open Issue が在ること（無ければ統合先が無く新規へ落ちる）
@@ -26,7 +27,9 @@
 #   8. Draft PR       — 入口文書に「Draft PR で作る」指示が無いこと（契約表。否定文は除外）
 #   9. レビュー担当   — 入口文書が特定の CLI のレビューを常に必須にしていないこと（契約表）と、入口文書が
 #                       指示するレビュー用 `npm run <script>` がこのリポジトリの package.json に実在すること
-#  10. 入口のパリティ — CLAUDE.md と AGENTS.md の両方があるとき、契約の必須語（YAGNI / bundle）の有無が揃うこと
+#  10. 入口の一本化・隠蔽 — AGENTS.md 単一入口の維持と、CLAUDE.md / .claude/CLAUDE.md / CLAUDE.local.md による
+#                           AGENTS.md 隠蔽の検出（@AGENTS.md import 互換ブリッジは除外。CLAUDE.md と AGENTS.md が
+#                           並存するときは YAGNI / bundle のパリティずれも可視化する）
 #  11. Draft の実態   — 自分が author の open な Draft PR が残っていないこと（`knowledge:` の ACE PR は除く）
 #  12. 長時間ゲートの表示 — Terminal 能力 available 時だけ、入口の background 固定規定を WARN（行単位）
 #  13. 作業ツリーの行末 — 直下の .gitattributes に LF 固定の規則（eol=lf）が在るかと、`git ls-files --eol` で
@@ -285,7 +288,7 @@ suggest() { # no proposal evidence
 # 導入先で実測）。固定文字列と .* だけで書く。
 OLD_PATTERN='issue化必須|必ず起票|口にした時点で.*起票|即 Issue 起票|即起票|即座に GitHub Issue を作成|即座にGitHub Issueを作成|即座に Issue を作成|即座にIssueを作成|即座に GitHub Issue を起票|即座にGitHub Issueを起票|即座に Issue を起票|即座にIssueを起票|Issue化して即続行|Issue 化して即続行|と言ったら即座に.*起票|口にした/書いた時点.*起票'
 targets=()
-for f in CLAUDE.md AGENTS.md .github/copilot-instructions.md; do
+for f in AGENTS.md CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md .github/copilot-instructions.md; do
   [ -f "$ROOT/$f" ] && targets+=("$ROOT/$f")
 done
 if [ -d "$ROOT/.cursor" ]; then
@@ -369,21 +372,32 @@ scan_contract 1 "$OLD_PATTERN" "" "「発見 = 起票」の旧文言" \
   "判定順を YAGNI → 同 PR インライン → 既存 bundle へ追記 → bundle 単位で新規 の 4 段へ書き換える（正本: docs-template/05-operations/deployment/git-workflow.md「bundle（子を全件 1 PR で束ねる着手単位）」と out-of-scope-issue §1.2〜§3.1）"
 
 # ---- 2. 節の必須語 ---------------------------------------------------------------
-if [ -f "$ROOT/CLAUDE.md" ]; then
-  section="$(awk '/^## / && flag{exit} /^## スコープ外/{flag=1} flag{print}' "$ROOT/CLAUDE.md")"
+# 正本入口は AGENTS.md。未移行リポジトリで CLAUDE.md のみ在る場合は CLAUDE.md を暫定検査する
+# （AGENTS.md 不在の警告・/init-agents-md 提案は検査 10 が担当し、1 つの事実を二重計上しない）。
+entry_doc=""
+entry_name=""
+if [ -f "$ROOT/AGENTS.md" ]; then
+  entry_doc="$ROOT/AGENTS.md"
+  entry_name="AGENTS.md"
+elif [ -f "$ROOT/CLAUDE.md" ]; then
+  entry_doc="$ROOT/CLAUDE.md"
+  entry_name="CLAUDE.md"
+fi
+if [ -n "$entry_doc" ]; then
+  section="$(awk '/^## / && flag{exit} /^## スコープ外/{flag=1} flag{print}' "$entry_doc")"
   if [ -z "$section" ]; then
-    emit WARN 2 "CLAUDE.md に「## スコープ外」で始まる節が無い（判定順を書く場所が無い。4 段の定型文を置く）"
+    emit WARN 2 "${entry_name} に「## スコープ外」で始まる節が無い（判定順を書く場所が無い。4 段の定型文を置く）"
   else
     for word in YAGNI bundle; do
       if grep -q "$word" <<<"$section"; then
-        emit OK 2 "「スコープ外」節に ${word} あり"
+        emit OK 2 "「スコープ外」節に ${word} あり（${entry_name}）"
       else
-        emit FAIL 2 "「スコープ外」節に ${word} が無い（判定順が YAGNI 先行・bundle 既定から外れている）"
+        emit FAIL 2 "「スコープ外」節に ${word} が無い（${entry_name}: 判定順が YAGNI 先行・bundle 既定から外れている）"
       fi
     done
   fi
 else
-  emit WARN 2 "CLAUDE.md が無い（--root の取り違えか、未導入）"
+  emit WARN 2 "AGENTS.md が無い（--root の取り違えか、未導入。/init-agents-md で作成する）"
 fi
 
 # ---- 3. hook の文言 --------------------------------------------------------------
@@ -720,44 +734,86 @@ EOF
   fi
 fi
 
-# ---- 10. 入口 2 文書のパリティ ------------------------------------------------------
-# Claude Code は CLAUDE.md だけを、Codex / grok は AGENTS.md だけを読む。片方にしか契約が無いと、もう一方の
-# ホストでは契約が存在しないのと同じになる。
-found_clis() { # 引数の CLI 名のうち PATH に在るものを「名前(パス)」で列挙する
-  local out="" c p
-  for c in "$@"; do
-    p="$(command -v "$c" 2>/dev/null)" && out="${out:+$out, }${c}(${p})"
-  done
-  printf '%s' "$out"
+# ---- 10. 入口の一本化・隠蔽 ----------------------------------------------------------
+# 正本入口は AGENTS.md 単一（ADR-099）。Claude Code v2.1.277+ は AGENTS.md を既定フォールバックで
+# 読むが、リポジトリ内に CLAUDE.md / .claude/CLAUDE.md / CLAUDE.local.md が残っていると
+# AGENTS.md が隠蔽されて読まれない（ユーザー共通のグローバル CLAUDE.md は優先判定の対象外）。
+# ルートの CLAUDE.md にコードフェンス外の独立行 `@AGENTS.md` import がある場合は旧環境互換ブリッジとして隠蔽扱いしない。
+has_agents_import() {
+  [ -r "${1:-}" ] || return 1
+  awk '
+    BEGIN { in_fence = 0; fc = ""; fl = 0; found = 0 }
+    {
+      sub(/\r$/, "")
+      if (!in_fence) {
+        if (match($0, /^[[:space:]]*(`{3,}|~{3,})/)) {
+          s = substr($0, RSTART, RLENGTH)
+          gsub(/^[[:space:]]+/, "", s)
+          fc = substr(s, 1, 1); fl = length(s)
+          in_fence = 1; next
+        }
+        if ($0 ~ /^[[:space:]]*@AGENTS\.md[[:space:]]*$/) {
+          found = 1; exit 0
+        }
+      } else {
+        if (match($0, /^[[:space:]]*(`{3,}|~{3,})[[:space:]]*$/)) {
+          s = substr($0, RSTART, RLENGTH)
+          gsub(/[[:space:]]/, "", s)
+          if (substr(s, 1, 1) == fc && length(s) >= fl) {
+            in_fence = 0; fc = ""; fl = 0
+          }
+        }
+      }
+    }
+    END { exit (found ? 0 : 1) }
+  ' "$1" 2>/dev/null
 }
-if [ -f "$ROOT/CLAUDE.md" ] && [ -f "$ROOT/AGENTS.md" ]; then
-  for word in YAGNI bundle; do
-    grep -q "$word" "$ROOT/CLAUDE.md"; in_c=$?
-    grep -q "$word" "$ROOT/AGENTS.md"; in_a=$?
-    # rc≥2（読めない）を「語が無い」と同じに扱わない — 両方読めないと「揃っている」の OK になる
-    if [ "$in_c" -ge 2 ] || [ "$in_a" -ge 2 ]; then
-      emit SKIP 10 "CLAUDE.md / AGENTS.md を読めないため ${word} のパリティは未検査"
-      continue
-    fi
-    in_c=$((1 - in_c)); in_a=$((1 - in_a))
-    if [ "$in_c" -eq "$in_a" ]; then
-      emit OK 10 "CLAUDE.md と AGENTS.md で ${word} の有無が揃っている"
-    elif [ "$in_c" -eq 1 ]; then
-      emit WARN 10 "${word} が CLAUDE.md にだけ在る（AGENTS.md を読む Codex / grok には契約が届かない）"
+shadow_list=""
+for rel in CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md; do
+  cand="$ROOT/$rel"
+  [ -f "$cand" ] || continue
+  if [ "$rel" = "CLAUDE.md" ] && [ -f "$ROOT/AGENTS.md" ] && has_agents_import "$cand"; then
+    continue
+  fi
+  shadow_list="${shadow_list:+${shadow_list}, }${rel}"
+done
+
+if [ -f "$ROOT/AGENTS.md" ]; then
+  if [ -z "$shadow_list" ]; then
+    if [ -f "$ROOT/CLAUDE.md" ]; then
+      emit OK 10 "AGENTS.md 単一入口（CLAUDE.md は @AGENTS.md import 互換ブリッジ）"
     else
-      emit WARN 10 "${word} が AGENTS.md にだけ在る（CLAUDE.md を読む Claude Code には契約が届かない）"
+      emit OK 10 "AGENTS.md 単一入口（隠蔽する CLAUDE.md 系ファイルなし）"
     fi
-  done
-elif [ -f "$ROOT/CLAUDE.md" ]; then
-  emit INFO 10 "AGENTS.md が無い（Codex / grok は CLAUDE.md を読まない）"
-  clis="$(found_clis codex grok)"
-  [ -n "$clis" ] && suggest 10 "AGENTS.md を置き、CLAUDE.md と同じ契約（判定順・Draft にしない・レビュー担当）を書く" "PATH に ${clis} が在るのに ${ROOT}/AGENTS.md が無い"
-elif [ -f "$ROOT/AGENTS.md" ]; then
-  emit INFO 10 "CLAUDE.md が無い（Claude Code は AGENTS.md を読まない）"
-  clis="$(found_clis claude)"
-  [ -n "$clis" ] && suggest 10 "CLAUDE.md を置き、AGENTS.md と同じ契約（判定順・Draft にしない・レビュー担当）を書く" "PATH に ${clis} が在るのに ${ROOT}/CLAUDE.md が無い"
+  else
+    emit WARN 10 "AGENTS.md を隠蔽する CLAUDE.md 系ファイルが残っている（${shadow_list}。Claude Code の既定フォールバックで AGENTS.md が読まれない）"
+    suggest 10 "CLAUDE.md 系ファイル（${shadow_list}）の内容を AGENTS.md へ統合して退役するか、旧環境互換が必要な間だけ CLAUDE.md に @AGENTS.md を 1 行書く" "${ROOT}/AGENTS.md と隠蔽ファイル（${shadow_list}）が並存"
+    if [ -f "$ROOT/CLAUDE.md" ] && ! has_agents_import "$ROOT/CLAUDE.md"; then
+      for word in YAGNI bundle; do
+        grep -q "$word" "$ROOT/CLAUDE.md"; in_c=$?
+        grep -q "$word" "$ROOT/AGENTS.md"; in_a=$?
+        # rc≥2（読めない）を「語が無い」と同じに扱わない — 両方読めないと「揃っている」の OK になる
+        if [ "$in_c" -ge 2 ] || [ "$in_a" -ge 2 ]; then
+          emit SKIP 10 "CLAUDE.md / AGENTS.md を読めないため ${word} のパリティは未検査"
+          continue
+        fi
+        in_c=$((1 - in_c)); in_a=$((1 - in_a))
+        if [ "$in_c" -eq "$in_a" ]; then
+          emit OK 10 "CLAUDE.md と AGENTS.md で ${word} の有無が揃っている"
+        elif [ "$in_c" -eq 1 ]; then
+          emit WARN 10 "${word} が CLAUDE.md にだけ在る（AGENTS.md を読む Codex / grok / Antigravity には契約が届かない）"
+        else
+          emit WARN 10 "${word} が AGENTS.md にだけ在る（CLAUDE.md が隠蔽しているため Claude Code には契約が届かない）"
+        fi
+      done
+    fi
+  fi
+elif [ -n "$shadow_list" ]; then
+  emit WARN 10 "AGENTS.md が無い（${shadow_list} のみ存在。標準の単一入口 AGENTS.md へ移行する）"
+  suggest 10 "/init-agents-md で AGENTS.md を作成し、${shadow_list} の契約（判定順・Draft にしない・レビュー担当）を統合して退役する" "${shadow_list} が存在し ${ROOT}/AGENTS.md が無い"
 else
-  emit INFO 10 "CLAUDE.md / AGENTS.md のどちらも無いためパリティは未検査"
+  emit INFO 10 "AGENTS.md / CLAUDE.md 系ファイルのどちらも無いため隠蔽・一本化は未検査（検査 2 の WARN を参照）"
+  suggest 10 "/init-agents-md で共通入口 AGENTS.md を作成する" "${ROOT}/AGENTS.md が無い"
 fi
 
 # ---- 11. Draft PR の実態（gh） ------------------------------------------------------

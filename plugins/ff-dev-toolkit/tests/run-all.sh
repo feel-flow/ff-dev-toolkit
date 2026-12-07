@@ -842,19 +842,13 @@ else
     "$SCRIPT_DIR/cli-registry-completeness/verify.sh"
     # ホスト経路パリティ。ホスト間非対称の正本表（開発元の
     # docs/06-reference/HOST-PARITY.md）と実体を双方向で突き合わせ、規定が 1 ホスト
-    # 経路だけに入っている状態を検出する。ALL_CLIS を静的 parser で読む点で
+    # 経路だけに入っている状態を検出する。あわせて単一入口 AGENTS.md の通常ファイル性・
+    # host-specific マーカー不在・24,000 bytes 上限も検査する（旧 root-instructions-parity
+    # は CLAUDE.md 廃止に伴い本 suite へ統合。ADR-099）。ALL_CLIS を静的 parser で読む点で
     # cli-registry-completeness の直後に置く。外部コマンド不要の読み取り専用検査で、
     # 正本表を持たない配布先 checkout では丸ごと ○ skip（適用外なので必須名簿には
     # 載せず、verify.sh の `# run-all-required: no` 宣言で明示する）。
     "$SCRIPT_DIR/host-route-parity/verify.sh"
-    # 上の経路表が宣言する root-instructions の 2 届け先（AGENTS.md / CLAUDE.md）の
-    # 記載一致。Claude Code は CLAUDE.md しか自動で読まないため 2 文書を同じ内容で
-    # 維持する契約（ADR-056）で、ホスト固有の差は文書側の host-specific マーカーで
-    # 宣言する。同じ正本表を読むので host-route-parity の直後に置く（表リーダーは
-    # tests/lib/host-parity-tables.sh で共有）。外部コマンド不要の読み取り専用検査で、
-    # 対象文書を持たない配布先 checkout では丸ごと ○ skip（適用外なので必須名簿には
-    # 載せず、verify.sh の `# run-all-required: no` 宣言で明示する）。
-    "$SCRIPT_DIR/root-instructions-parity/verify.sh"
     # 収録スキル数の手入力メタデータ（marketplace.json root/oss・plugin.json）と
     # skills/*/SKILL.md の実数の整合検査（Issue #502）。jq のみに依存する読み取り
     # 専用の静的検査。件数の複製を扱う点で cli-registry-completeness の直後に置く。
@@ -874,7 +868,7 @@ else
     "$SCRIPT_DIR/plugin-description-enumeration-selftest/verify.sh"
     # agent-config.yaml の「実際に読まれるキー」の説明が単一正本で、その主張が
     # multi-agent.sh の yq 読み取りと連動し、消費側 4 スキル（multi-* 3 本 +
-    # setup-ai-config）が複製ではなく参照 1 行を持つことの静的検査。外部コマンド不要だが、
+    # init-agents-md）が複製ではなく参照 1 行を持つことの静的検査。外部コマンド不要だが、
     # 同じ設定ファイルを扱う cli-registry-completeness の直後に置く。
     "$SCRIPT_DIR/agent-config-doc-sync/verify.sh"
     "$SCRIPT_DIR/ace-curate-commit/verify.sh"
@@ -1196,7 +1190,7 @@ else
     # install の exit 0 を信用せず post-install で flavor/capability を再検証する。
     # 一時ディレクトリと PATH 上の shim を使うが、ネットワーク・実インストールは伴わない。
     "$SCRIPT_DIR/setup-multi-agent-yq/verify.sh"
-    "$SCRIPT_DIR/setup-ai-config/verify.sh"
+    "$SCRIPT_DIR/init-agents-md/verify.sh"
     "$SCRIPT_DIR/asdd-runtime/verify.sh"
     "$SCRIPT_DIR/assess-impact/verify.sh"
     # 決定木 v0（scripts/decision-tree/tree.tsv + route.sh / hooks/decision-tree.sh /
@@ -1329,6 +1323,10 @@ else
     # 差分検出を落とす変異と併存列挙を 1 件に潰す変異の検出力も同じ suite で実測する。
     # 実 ~/.claude には触れない。
     "$SCRIPT_DIR/skill-drift-check/verify.sh"
+    # 共通入口 AGENTS.md 検査・CLAUDE.md 隠蔽検出フック（hooks/check-agents-md.sh、
+    # ADR-099）。実 ~/.claude に触れず fixture で不在・隠蔽・互換ブリッジ・
+    # L4 スキップ・ASDD hooks=false・変異対照を検証する。
+    "$SCRIPT_DIR/check-agents-md/verify.sh"
     # SSOT リポジトリの .claude/settings.json にある hook 起動コマンドのパス解決
     # （Issue #273）。settings.json が無いチェックアウト（公開リポジトリ等）では
     # ○ skip。一時ディレクトリ + stub hook のみ（〜2 秒）。
@@ -1980,7 +1978,6 @@ MISS_PROBE_BASELINE=(
   docs-version-changelog
   github-labels-setup
   guard-checkout-restore
-  host-route-parity
   init-docs-placeholder-list
   issue-label-supply
   link-sub-issues
@@ -2863,7 +2860,6 @@ CHANGED_DOC_FILE_SUFFIXES=(
 )
 # リポジトリルートからの相対パス:
 CHANGED_DOC_REPO_PATHS=(
-  "CLAUDE.md"
   "AGENTS.md"
 )
 # 文書契約面の変更で必ず選ぶ suite（suite のディレクトリ名）。入れる基準は「検査の入力が、名指しの
@@ -2876,7 +2872,6 @@ CHANGED_DOC_SUITES=(
   "repository-test-contracts"
   "docs-gates"
   "section-ref-existence"
-  "root-instructions-parity"
   "host-route-parity"
   "markdownlint"
   "sync-forbidden-patterns"

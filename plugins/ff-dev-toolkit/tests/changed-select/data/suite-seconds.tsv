@@ -38,6 +38,7 @@ changelog-digest	0
 changelog-fragments	64
 changelog-public-tags	1
 changelog-public-tags-selftest	4
+check-agents-md	2
 claude-hooks-path	13
 claude-measurement	7
 cli-registry-completeness	1
@@ -92,6 +93,7 @@ guard-wsl-shell	7
 guard-zsh-glob	40
 heredoc-strip	0
 host-route-parity	25
+init-agents-md	0
 init-docs-placeholder-list	0
 issue-label-contract	1
 issue-label-supply	0
@@ -161,7 +163,6 @@ review-wrapper-shim	22
 reviewer-pair	115
 roadmap-release-facts	1
 roadmap-release-facts-selftest	1
-root-instructions-parity	2
 run-all	496
 run-all-startup-load	7
 scripts-node-tests	73
@@ -169,7 +170,6 @@ section-ref-existence	15
 section-scope-lib	0
 security-review-gate	13
 security-runbooks	3
-setup-ai-config	0
 setup-multi-agent-yq	2
 severity-parser-intersection	51
 shared-version-convergence	63

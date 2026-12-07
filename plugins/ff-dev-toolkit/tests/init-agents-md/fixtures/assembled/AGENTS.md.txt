@@ -1,27 +1,29 @@
-# CLAUDE.md
+# AGENTS.md
+
+Claude Code / Codex CLI / grok CLI / Google Antigravity / 汎用 AI エージェント共通の開発ガイド（[agents.md](https://agents.md) 標準）。
+詳細は複製せず、正本（`docs/MASTER.md` 等）を参照する。
 
 ## 🚨 MANDATORY: Read MASTER.md First
-作業やコード生成の前に、必ず `docs/MASTER.md` を最初に読むこと（境界1）。
-関連する仕様には MASTER.md の索引（各 `docs/NN-*` へのリンク）から到達する
-（Use the MASTER.md index to reach the relevant specification for your task）（境界2）。
+作業やコード生成の前に、必ず `docs/MASTER.md` を最初に読む（境界1）。
+関連仕様には MASTER.md の索引から到達する
+（Use the MASTER.md index to reach the relevant specification）（境界2）。
 
 ## Project Overview
-[docs/MASTER.md から抽出]
+[docs/MASTER.md または README から抽出：プロジェクト識別・目的・対象ユーザー]
 
-## Architecture
-[docs/02-design/ARCHITECTURE.md から要約]
+## Tech Stack
+[docs/MASTER.md または package.json 等からの技術スタック]
 
-## Coding Standards
-[docs/03-implementation/PATTERNS.md から抽出]
-- 命名規則
-- エラーハンドリング方針（エラー型と正規化は docs/03-implementation/ERRORS.md から抽出）
-- 合意した定数化の対象と判断基準
+## Build & Test Commands
+[package.json / Makefile 等から検出]
 
-## Build Commands
-[プロジェクトの package.json / Makefile 等から検出]
+## Coding Style
+[docs/03-implementation/PATTERNS.md / ERRORS.md から抽出]
+- Never use magic numbers — extract to named constants
 
-## Development Workflow
-[docs/05-operations/ から採用済み方針を抽出。なければ推奨案を提示して合意]
+## Commit & PR Guidelines
+- Issue 起票 → ブランチ → 実装 → テスト → push → PR → セルフレビュー（PR の head SHA を対象に 1 回）→ fix commit → マージ
+- コミットは `<type>: #<issue> <subject>`（マージ後の項目が残る Issue は `<type>(#<issue>): <subject>` と `Refs #<issue>`）
 
 ## 実測の記録先
 実体数・版の一覧・時刻表・スコープ差の注記のような**時間で腐る記述**は、このファイルなどの正本へ書き足さず、`docs/08-knowledge/` の日付付き証跡文書（`YYYY-MM-DD-<slug>-evidence.md`）へ置く。
@@ -45,5 +47,5 @@
 - [プロジェクトの技術スタックから、対象となる secret（接続文字列・署名鍵・API キー等）と、それを出力し得る具体的コマンドを検出して列挙する。例示のコマンドはそのまま転記せず、実際に使うスタックのものへ置き換えること（例示: `supabase --debug` / `vercel env pull /dev/stdout` / `gh auth token` / `stripe config --list`）]
 
 ## 🚨 Information Verification Protocol
-情報が不足している場合は推測せず、必ず確認を求めること（境界3）。
-[MASTER.md の確認プロトコルをそのまま含める]
+情報が不足している場合は推測せず、必ず確認を求める（境界3）。
+[MASTER.md の確認プロトコルを含める]

@@ -95,7 +95,7 @@ if jq -e '
   and (."ff-dev-toolkit" | has("PermissionDenied") | not)
   and (."ff-dev-toolkit" | has("SubagentStart") | not)
   and (."ff-dev-toolkit" | has("SubagentStop") | not)
-  and (."ff-dev-toolkit".SessionStart | type == "array" and length == 4)
+  and (."ff-dev-toolkit".SessionStart | type == "array" and length == 5)
   and (."ff-dev-toolkit".PreInvocation | type == "array" and length == 2)
   and (."ff-dev-toolkit".Stop | type == "array" and length == 2)
   and (."ff-dev-toolkit".SessionStart + ."ff-dev-toolkit".PreInvocation + ."ff-dev-toolkit".Stop
@@ -784,6 +784,48 @@ if [ "$(run_chain_tail "$tr_d10_defer")" = "active" ] && \
   ok "D10: 公式 1 行報告（対象外/改善候補なし/観測記録付き）を active・allow とし散文引用・非行頭・コードフェンス内例示は first・continue を維持"
 else
   bad "D10: 公式 1 行報告/引用境界の判定失敗: defer=$(run_chain_tail "$tr_d10_defer")/${stop_d10_defer} msg=${stop_d10_defer_with_msg} paren=$(run_chain_tail "$tr_d10_defer_paren")/${stop_d10_defer_paren} none=$(run_chain_tail "$tr_d10_none")/${stop_d10_none} obs=$(run_chain_tail "$tr_d10_obs_none")/${stop_d10_obs_none} prose=$(run_chain_tail "$tr_d10_prose") tail=$(run_chain_tail "$tr_d10_prose_tail") mid=$(run_chain_tail "$tr_d10_midline") bt=$(run_chain_tail "$tr_d10_fenced_bt") tilde=$(run_chain_tail "$tr_d10_fenced_tilde") prose_obs=$(run_chain_tail "$tr_d10_prose_obs")"
+fi
+
+# D10b: Antigravity トランスクリプト経路で振り返り直後に「## 作業のまとめ」が続いても active・allow とし、「## 作業のまとめ」単独は first・continue を維持
+tr_d10b_none_summary="$TMP_ROOT/tr-d10b-none-summary.jsonl"
+cat "$tr_pending" >"$tr_d10b_none_summary"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 改善候補なし\n\n## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み\n- Issue の状態: 対象 Issue CLOSED\n- 次のアクション: なし"}' >>"$tr_d10b_none_summary"
+stop_d10b_none_summary="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10b_none_summary" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10b_obs_summary="$TMP_ROOT/tr-d10b-obs-summary.jsonl"
+cat "$tr_pending" >"$tr_d10b_obs_summary"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"振り返り: 観測記録 OBS-042 (新規)。改善候補なし\n\n## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み"}' >>"$tr_d10b_obs_summary"
+stop_d10b_obs_summary="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10b_obs_summary" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10b_sec_summary="$TMP_ROOT/tr-d10b-sec-summary.jsonl"
+cat "$tr_pending" >"$tr_d10b_sec_summary"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"## セッション振り返り\n\n1. 提案タイトル\n\n## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み"}' >>"$tr_d10b_sec_summary"
+stop_d10b_sec_summary="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10b_sec_summary" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+tr_d10b_summary_only="$TMP_ROOT/tr-d10b-summary-only.jsonl"
+cat "$tr_pending" >"$tr_d10b_summary_only"
+jq -nc '{type:"PLANNER_RESPONSE",source:"MODEL",content:"## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み"}' >>"$tr_d10b_summary_only"
+stop_d10b_summary_only="$(jq -nc --arg repo "$repo" --arg tp "$tr_d10b_summary_only" '{
+  conversationId:"conv-1", workspacePaths:[$repo], transcriptPath:$tp, executionNum:0, terminationReason:"NO_TOOL_CALL"
+}' | bash -c "$stop_retro_cmd")"
+
+if [ "$(run_chain_tail "$tr_d10b_none_summary")" = "active" ] && \
+   [ "$stop_d10b_none_summary" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10b_obs_summary")" = "active" ] && \
+   [ "$stop_d10b_obs_summary" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10b_sec_summary")" = "active" ] && \
+   [ "$stop_d10b_sec_summary" = '{"decision":"allow"}' ] && \
+   [ "$(run_chain_tail "$tr_d10b_summary_only")" = "first" ] && \
+   printf '%s' "$stop_d10b_summary_only" | jq -e '.decision == "continue"' >/dev/null 2>&1; then
+  ok "D10b: Antigravity トランスクリプト経路で振り返り出力直後の「## 作業のまとめ」を active・allow、まとめ単独を first・continue と判定"
+else
+  bad "D10b: 作業のまとめ付きトランスクリプト判定失敗: none=$(run_chain_tail "$tr_d10b_none_summary")/${stop_d10b_none_summary} obs=$(run_chain_tail "$tr_d10b_obs_summary")/${stop_d10b_obs_summary} sec=$(run_chain_tail "$tr_d10b_sec_summary")/${stop_d10b_sec_summary} only=$(run_chain_tail "$tr_d10b_summary_only")/${stop_d10b_summary_only}"
 fi
 
 # D11: 同一ウェーブ内対象外後の通常応答は active、SYSTEM_MESSAGE 後の完了応答・再度の gh pr merge（compact 含む）・同一メッセージ後置マージ・Claude Code 過去対象外は first、完了報告後は SYSTEM_MESSAGE を跨いでも active

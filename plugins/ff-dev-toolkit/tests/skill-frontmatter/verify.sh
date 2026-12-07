@@ -83,7 +83,7 @@ command -v jq >/dev/null 2>&1 || { echo "✗ jq is required" >&2; exit 1; }
 MIGRATED_SKILLS=(
   ace-curate ace-setup assess-impact close-issue create-issue init-docs
   merge-cleanup multi-explore multi-implement multi-review pre-commit-check
-  refine-issue setup-ai-config validate-docs
+  refine-issue init-agents-md validate-docs
 )
 for migrated in "${MIGRATED_SKILLS[@]}"; do
   [ -s "$FF_SKILLS_DIR/$migrated/SKILL.md" ] || {

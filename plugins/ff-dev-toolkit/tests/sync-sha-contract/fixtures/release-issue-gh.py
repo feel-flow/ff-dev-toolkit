@@ -23,6 +23,10 @@ base = "repos/" + "feel-flow/feelflow-" + "plugins"
 if args[:3] != ["api", "--hostname", "github.com"]:
     legacy = str(Path(sys.argv[0]).with_name("gh-legacy"))
     os.execv(legacy, [legacy, *args])
+# An older gh (the apt gh 2.45.0 was observed) rejects the flag like this.
+if (state / "gh.no-slurp").exists() and "--slurp" in args:
+    sys.stderr.write("unknown flag: --slurp\n")
+    sys.exit(1)
 
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 route = next(arg for arg in args if arg.startswith(base))

@@ -80,7 +80,7 @@ function isLinkableTarget(target) {
 }
 
 // 配布ツリーに実体を持たないが正当な inline code パス表記（理由を書いて載せる）
-//   .github/copilot-instructions.md — /setup-ai-config が利用者側で生成する
+//   .github/copilot-instructions.md — /init-agents-md が利用者側で生成する
 //   docs/specs/*.md                 — MASTER.md の仕様書運用例（架空の例示）
 //   .github/workflows/xxx.yml       — Issue テンプレ（infra.md）の記入例
 //   docs/00-planning/my-*planning.md — 初心者・新規プロジェクトガイドで読み手が作る企画書の保存先
@@ -625,13 +625,13 @@ for (const [label, rel] of [
 // 黙って空振りさせないため。
 const setupClaude = text("SETUP_CLAUDE_CODE.md");
 const setupLines = setupClaude.split("\n");
-const heredocStart = setupLines.findIndex((line) => line.startsWith("cat > CLAUDE.md << 'EOF'"));
+const heredocStart = setupLines.findIndex((line) => line.startsWith("cat > AGENTS.md << 'EOF'"));
 const heredocEnd = heredocStart === -1
   ? -1
   : setupLines.findIndex((line, i) => i > heredocStart && line === "EOF");
 check(
   heredocStart !== -1 && heredocEnd !== -1,
-  "SETUP_CLAUDE_CODE の CLAUDE.md 生成 heredoc を特定できる",
+  "SETUP_CLAUDE_CODE の AGENTS.md 生成 heredoc を特定できる",
   `start=${heredocStart} end=${heredocEnd}`,
 );
 if (heredocStart !== -1 && heredocEnd !== -1) {

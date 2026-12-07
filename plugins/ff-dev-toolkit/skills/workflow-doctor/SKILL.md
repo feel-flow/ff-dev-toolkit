@@ -1,6 +1,6 @@
 ---
 name: workflow-doctor
-description: Use when checking that a consumer project's entry-point rules (CLAUDE.md / AGENTS.md / .cursor rules / global CLAUDE.md / Stop hooks) do not override the contracts the toolkit skills implement — the out-of-scope decision order (YAGNI → inline fix → append to an open bundle → file per bundle), "create PRs as regular, not draft", and "the host itself is the primary self-reviewer; add another CLI only when available". 導入先の入口規範がスキルの契約と矛盾していないかを read-only で検査し、ずれを重大度付きで報告したうえで、そのリポジトリで実測した事実を根拠にした提案まで出す（「発見 = 起票」の旧文言、節の必須語、Stop hook の reminder、bundle の受け皿、ラベルの実在、親無し Issue、RETROSPECTIVE_FILING、Draft PR の指示と残存、特定 CLI のレビュー常時必須、実在しないレビュー用 npm script、CLAUDE.md / AGENTS.md のパリティ、作業ツリーが CRLF のまま残る追跡ファイル）。「ワークフローを診断して」「スキルが効いているか確認」「workflow doctor」「Issue が増え続ける原因を調べて」「Draft PR のままになる」「レビューが別の CLI で動く」「置換が改行で空振りする」と言われたとき、/ace-setup・/setup-ai-config の末尾、/retrospective の冒頭で使用する。
+description: Use when checking that a consumer project's entry-point rules (AGENTS.md / CLAUDE.md / .cursor rules / global CLAUDE.md / Stop hooks) do not override the contracts the toolkit skills implement — the out-of-scope decision order (YAGNI → inline fix → append to an open bundle → file per bundle), "create PRs as regular, not draft", and "the host itself is the primary self-reviewer; add another CLI only when available". 導入先の入口規範がスキルの契約と矛盾していないかを read-only で検査し、ずれを重大度付きで報告したうえで、そのリポジトリで実測した事実を根拠にした提案まで出す（「発見 = 起票」の旧文言、節の必須語、Stop hook の reminder、bundle の受け皿、ラベルの実在、親無し Issue、RETROSPECTIVE_FILING、Draft PR の指示と残存、特定 CLI のレビュー常時必須、実在しないレビュー用 npm script、AGENTS.md 単一入口と CLAUDE.md 隠蔽・パリティ、作業ツリーが CRLF のまま残る追跡ファイル）。「ワークフローを診断して」「スキルが効いているか確認」「workflow doctor」「Issue が増え続ける原因を調べて」「Draft PR のままになる」「レビューが別の CLI で動く」「置換が改行で空振りする」と言われたとき、/ace-setup・/init-agents-md の末尾、/retrospective の冒頭で使用する。
 ---
 
 # /workflow-doctor — 導入先の入口規範とスキルの契約の矛盾検査
@@ -68,8 +68,8 @@ Terminal 能力は [長時間ゲートの進捗表示](../../docs-template/05-op
 
 | 番号 | 検査 | 見る場所 | ずれの例（導入先で実測） | 重大度 |
 | --- | --- | --- | --- | --- |
-| 1 | 判定順の矛盾 | CLAUDE.md / AGENTS.md / `.cursor/**`(.md, .mdc) / `.github/copilot-instructions.md` / グローバル CLAUDE.md | 「issue化必須」「口にした時点で必ず起票」「デフォルトは即 Issue 起票」「即座に GitHub Issue を作成」「Issue化して即続行」 | FAIL |
-| 2 | 節の必須語 | CLAUDE.md の「## スコープ外」で始まる節（「スコープ外問題の取り扱い」等も対象） | `YAGNI` / `bundle` の欠落（節が無ければ WARN） | FAIL / WARN |
+| 1 | 判定順の矛盾 | AGENTS.md / CLAUDE.md / `.claude/CLAUDE.md` / `CLAUDE.local.md` / `.cursor/**`(.md, .mdc) / `.github/copilot-instructions.md` / グローバル CLAUDE.md | 「issue化必須」「口にした時点で必ず起票」「デフォルトは即 Issue 起票」「即座に GitHub Issue を作成」「Issue化して即続行」 | FAIL |
+| 2 | 節の必須語 | AGENTS.md（未移行で不在のときのみ CLAUDE.md）の「## スコープ外」で始まる節（「スコープ外問題の取り扱い」等も対象） | `YAGNI` / `bundle` の欠落（節・入口が無ければ WARN） | FAIL / WARN |
 | 3 | hook の文言 | settings.json（3 件の既定対象）の Stop hook の command 文字列と、それが参照するスクリプト（複数可） | reminder が「STEP3 = gh issue create で即起票」で既存 bundle への追記が無い / command 文字列そのものに旧文言 | FAIL |
 | 4 | 起票の受け皿 | `gh issue list --label bundle --state open` | open な bundle が 0 件（統合先が無く新規へ落ちる） | WARN |
 | 5 | ラベルの実在 | `gh label list --limit 200` | `bundle` / `epic` / `follow-up` の不在、優先度ラベル（`priority:*` または `P<n>-*`）の不在（`/setup-github-labels` を案内） | WARN |
@@ -77,12 +77,12 @@ Terminal 能力は [長時間ゲートの進捗表示](../../docs-template/05-op
 | 7 | 環境変数 | `RETROSPECTIVE_FILING` | 未設定なら既定（承認を待たない自動起票）を利用者が把握しているか | INFO |
 | 8 | Draft PR | 検査 1 と同じ入口文書 | 「Draft PR で作成」「`gh pr create --draft`」「open a draft PR」（「Draft にしない」等の否定・廃止の文は除く） | FAIL |
 | 9 | レビュー担当 | 検査 1 と同じ入口文書 + `<root>/package.json` | 特定 CLI のレビューを常に必須にする行（CLI 名・必須の語・レビューの語が同じ行。「使えるときだけ」等の条件付きと、「〜を追加の必須レビューとして重ねない」の禁止文は除く。禁止文は句だけを消して判定し直すので、同じ行の常時必須は FAIL のまま）は FAIL。入口文書が条件なしで指示するレビュー用 `npm run <script>` がルートの package.json に無ければ FAIL（同じ行に「script があるリポジトリでは」等の条件がある参照は INFO で数えない。package.json を解析できなければ FAIL で実在を判定しない。実測: `package.json` の無いリポジトリでグローバル CLAUDE.md が `npm run code-review:codex` を必須にしていた） | FAIL |
-| 10 | 入口のパリティ | `<root>/CLAUDE.md` と `<root>/AGENTS.md` | 両方があるとき、契約の必須語（`YAGNI` / `bundle`）が片方にしか無い（Claude Code は CLAUDE.md だけ、Codex / grok は AGENTS.md だけを読む） | WARN |
+| 10 | 入口の一本化・隠蔽 | `<root>/AGENTS.md` と隠蔽候補（`CLAUDE.md` / `.claude/CLAUDE.md` / `CLAUDE.local.md`） | `AGENTS.md` 不在、または `AGENTS.md` を隠蔽する `CLAUDE.md` 系ファイルの残存（独立行の `@AGENTS.md` import は旧環境互換ブリッジとして除外）。`CLAUDE.md` と `AGENTS.md` が並存するときは契約の必須語（`YAGNI` / `bundle`）のパリティずれも WARN | WARN |
 | 11 | Draft の実態 | `gh pr list --draft --author @me` | 自分が author の open な Draft PR が残っている（`knowledge:` の ACE PR は自律フローの人の確認待ちなので除外し INFO） | WARN |
 | 12 | 長時間ゲートの表示 | 検査 1 と同じ入口文書（available 時だけ） | 長時間・ゲート・suite・push と background の固定規定が同じ行にある。条件付き fallback と background 禁止は除外。行位置と FIXTEXT を示す。文書の欠落・空・読取不能・検索失敗は FAIL | WARN / FAIL |
 | 13 | 作業ツリーの行末 | `<root>/.gitattributes` と `git ls-files --eol` | LF 固定の規則（`eol=lf`）が当たっていない `w/crlf` の追跡ファイル、規則は当たっているのに `w/crlf` のまま残った追跡ファイル（取り出し直しが要る。index も CRLF のものは、先に renormalize が要る件数を添える）を件数つきで示す（導入先の実測: `core.autocrlf=true`・`.gitattributes` なしの作業ツリーで script の置換が空振りした）。`eol=crlf` / `-text` を指定したファイルは意図した指定として数えない。規則が無く `w/crlf` も 0 件なら INFO。`git` を読めない・作業ツリーのルートでない・追跡ファイル 0 件は SKIP | WARN / INFO |
 
-<!--5fa5641c5185a4bf-->
+<!--1510ce38ec6c732b-->
 MCP: 取得値: MCP で同じ repo の labels / bundle / open Issues と parent、自分の Draft PR を取得。形式: doctor fixture の operation / scope / raw と全 page を index に保存。渡し先: workflow-doctor.sh --github-input /absolute/index.json へ渡す（repo 省略は origin）。表の旧文言は実行しない。不足時: 任意取得の不足は SKIP で継続。@me の実主体を照合し、403 を parent=null にしない。--offline は file も読まない。
 
 - 出力は 1 行 1 所見（`<LEVEL>\t<番号>\t<所見>`）。`FIXTEXT` 行は置換案。`SUGGEST` 行は提案（下の「提案」節）で、SUMMARY の直前にまとめて出る。末尾に `SUMMARY fail=<n> warn=<n> skip=<n>`
@@ -100,9 +100,9 @@ MCP: 取得値: MCP で同じ repo の labels / bundle / open Issues と parent�
 - **WARN 11（Draft の残存）**: `gh pr ready <番号>` で通常 PR へ戻し、作り方の出所（検査 8 の入口文書・手元のスクリプトやエイリアス）を確かめる
 - **FAIL 9（特定 CLI の常時必須）**: 「主担当（作業しているホスト）がセルフレビューし、別 CLI が使えるときだけクロスレビューを 1 本足す」へ書き換える — Claude が主担当ならホストのサブエージェント、Codex が主担当なら Codex（正本: `docs-template/05-operations/deployment/self-review.md`「レビュー担当の選択と利用制限時の継続」）
 - **FAIL 9（実在しない npm script）**: そのリポジトリで動く入口へ書き換える。グローバル CLAUDE.md なら「script があるリポジトリでは npm run、無ければ `/multi-review`」のように、条件を**同じ行に**書いてリポジトリ差を書き分ける（条件を別の行に書いた参照は数える — 既知の限界）
-- **WARN 10（パリティ）**: 欠けている側の入口文書へ、同じ契約の節を足す（ホスト固有の差だけを片側に持たせる）
+- **WARN 10（入口の一本化・隠蔽）**: `AGENTS.md` が無ければ `/init-agents-md` で作成する。隠蔽する `CLAUDE.md` / `.claude/CLAUDE.md` / `CLAUDE.local.md` が残っている場合は内容を `AGENTS.md` へ統合して退役するか、旧環境互換が必要な間だけルートの `CLAUDE.md` に独立行で `@AGENTS.md` を書く（自動削除はしない）
 
-<!--766521d594e5ec43-->
+<!--c342ca8f7d98cd50-->
 MCP: 取得値: MCP で通常へ戻す同じ PR の number / isDraft を取得。形式: PR 番号を構造化 pr_number として保持。渡し先: mark_pull_request_ready_for_review に渡し fresh isDraft=false を後読する。Draft 禁止例は新規起動しない。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 - **FAIL 1（旧文言）**: 該当行を、`docs-template/05-operations/deployment/git-workflow.md`「bundle（子を全件 1 PR で束ねる着手単位）」と同じ 4 段（YAGNI → 同 PR インライン → 既存 bundle へ追記 → bundle 単位で新規）へ書き換える。グローバル CLAUDE.md（`$HOME` 配下）はリポジトリ外なので PR ではなく直接編集する。書き換え後は導入先で逆戻り検査を常設する（導入先の例: `scripts/check-out-of-scope-rules.sh` を `ci:local` から呼ぶ）
@@ -119,7 +119,7 @@ MCP: 取得値: MCP で通常へ戻す同じ PR の number / isDraft を取得�
 
 1. **スクリプト層（決定的）**: `workflow-doctor.sh` が、検査中に実測した事実から `SUGGEST\t<番号>\t<提案>\t根拠: <実測>` 行を出す。いまの提案元は次のとおり。根拠となる実測が 1 件も無ければ `SUGGEST\t-\t提案なし（根拠となる実測なし）` を出す（空の提案節を緑に見せない）
    - 検査 9: 実在しないレビュー用 npm script → そのリポジトリに `scripts/codex-review.sh` が在ればそれを、無ければ `/multi-review` を代わりの入口として挙げる（検査用の `*test*` script は対象外）
-   - 検査 10: 片方の入口文書が無く、もう一方を読む CLI（`codex` / `grok` / `claude`）が PATH に在る → 欠けている入口文書の追加
+   - 検査 10: `AGENTS.md` 不在 → `/init-agents-md` で作成。隠蔽する `CLAUDE.md` 系ファイルの残存 → `AGENTS.md` への統合または `@AGENTS.md` import 互換ブリッジを提案
    - 検査 11: 残っている Draft PR → `gh pr ready <番号>`
    - 検査 4・6: open な bundle が 0 件で親無し Issue がある → テーマ別の bundle と `scripts/link-sub-issues.sh`
    - 検査 13: `w/crlf` の追跡ファイルが残っている → 行末を LF に固定して取り出し直す（根拠は件数と `core.autocrlf` の実値。手順は正本の文書を指す）
@@ -128,18 +128,18 @@ MCP: 取得値: MCP で通常へ戻す同じ PR の number / isDraft を取得�
    - **変更案**: そのリポジトリで動く具体的な書き換え（FIXTEXT を、そのリポジトリの節構成・既存の語に合わせて具体化したもの）
    - **適用先**: 書き換えるファイルのパスと、PR で直すか（リポジトリ内）・直接編集か（`$HOME` 配下のグローバル CLAUDE.md）
 
-<!--6c6b48525ad5e02a-->
+<!--02f3e39d70e7a3e4-->
 MCP: 取得値: MCP で同じ Draft PR の number / isDraft、Issue の body を取得。形式: JSON の実値から SUGGEST の根拠を保持。渡し先: SUGGEST の提案のみ報告する。明示実行時の ready は既存 MCP ready tool、本文は競合確認後の update_issue へ原文を渡す。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 SUGGEST は FAIL / WARN / SKIP に数えず、終了コードも変えない。提案は**適用しない**（read-only は維持。適用は差分を見たうえで人か呼び出し元が行う）。
 
 ## 呼び出し元
 
-- `/ace-setup` 手順 7 / `/setup-ai-config` 重要ルール末尾（導入直後に入口規範がスキルと揃っているか。いずれも `--offline`）
+- `/ace-setup` 手順 7 / `/init-agents-md` 重要ルール末尾（導入直後に入口規範がスキルと揃っているか。いずれも `--offline`）
 - `/retrospective` 実行ポリシー（振り返りの冒頭で逆戻りを検知する。`--offline`）
 - 単独: 「Issue が増え続ける」「スキルが効いていない気がする」「Draft PR のまま残る」「レビューが想定と別の CLI で動く」と感じたとき（gh を使う 4〜6・11 まで回すのはこの経路）
 
-<!--7e9656516784627a-->
+<!--fc8d01870c2dec6b-->
 MCP: 取得値: MCP で同じ repo の labels / bundle / open Issues と parent、自分の Draft PR を取得。形式: doctor fixture の operation / scope / raw と全 page を index に保存。渡し先: workflow-doctor.sh --github-input /absolute/index.json へ渡す（repo 省略は origin）。表の旧文言は実行しない。不足時: 任意取得の不足は SKIP で継続。@me の実主体を照合し、403 を parent=null にしない。--offline は file も読まない。
 
 ## 注意事項

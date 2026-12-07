@@ -20,6 +20,31 @@
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-07
+
+### 修正
+
+- `scripts/check-merge-freshness.sh` で既定の記録先にゲート記録が無い場合および別ブランチの記録が残っている場合の `ACTION` 案内と `scripts/lib/finish-precheck.sh` の復帰案内に、別の checkout で既に回したゲート記録がある場合は再実行せずに先に `finish.sh precheck` の `--gate-record`（直接呼出しでは `--record` と `--record-from-other-checkout`）で照合する優先順を明記しました。判定や終了コード、壊れた記録・汚れた木および `--print-record` の案内は従来どおりです。
+- 振り返りの Stop hook の変異 selftest（`tests/retrospective-stop-hook-selftest/verify.sh`）が固定する consumer の検査総数を、「## 作業のまとめ」の出力契約で増えた 3 件を含む 162 件へ更新した。既定（高速）の全件ゲートは対になる本体 suite を持つ selftest を除外するため、PR のゲートでは古い期待件数（159 件）のまま通り、リリースの全件ゲート（`FF_RUN_ALL_FULL=1`）で初めて赤になっていた
+
+## [3.0.0] - 2026-12-07
+
+### 破壊的変更
+
+- プロジェクト入口設定スキル `/setup-ai-config` を `/init-agents-md` へ改名し、標準の生成対象を共通入口 `AGENTS.md` 単一へ一本化しました（`docs/` 未作成のプロジェクトでも単体で最小 `AGENTS.md` を生成可能）。既存の `/setup-ai-config` を呼び出していた手順・スクリプト・メモは `/init-agents-md` へ置き換えてください。
+- `asdd-init`・`/ace-setup`・`/validate-docs`・`/workflow-doctor` の標準入口を `AGENTS.md` 単一へ統一し、SessionStart hook `check-agents-md.sh`（opt-out: `FF_DEV_TOOLKIT_SKIP=agents-md`）で `AGENTS.md` 不在と `CLAUDE.md` / `.claude/CLAUDE.md` / `CLAUDE.local.md` による隠蔽を通知します。既存の `CLAUDE.md` は自動削除されません。導入先では内容を `AGENTS.md` へ統合して退役するか、旧 Claude Code 環境との互換が必要な間だけルートの `CLAUDE.md` に独立行で `@AGENTS.md` を記述してください。
+
+### 追加
+
+- 推奨カスタムラベル構成へ `blocked` ラベル（外部待ち・前提条件待ち等で着手またはクローズがブロック中）を追加し（計 16 件）、`/setup-github-labels`・`docs-template/scripts/setup-github-labels.sh`・`github-setup.md` の全系統へ反映しました。
+- 待ち/ブロック要因のある Issue のタイトル規約を、接頭辞より前のタイトル先頭へ `【xxx待ち】`（開始可能日確定時は `【YYYY-MM-DD以降: xxx】`）を置き、タイトル内の日付をすべて `YYYY-MM-DD` へ統一する仕様へ更新し、`/refine-issue`（判明・変更・解除時）と `/close-issue`（Refs で OPEN 維持時）へタイトル先頭更新と `blocked` ラベルの verify-then-skip 付与を連携しました。
+- セッション末尾の振り返り（`/retrospective`）の直後に簡潔な `## 作業のまとめ`（完了内容・Issue の OPEN/CLOSED 状態と残存要因・次のアクションと選択肢時の推奨指定）を常時出力する契約を追加し（振り返り `off` や例外停止時も対象）、Stop hook の振り返り完了検出を壊さないことを回帰テストで固定しました。
+
+### 修正
+
+- リリース前段の環境確認テスト（`tests/sync-sha-contract/release-environment-runtime.sh`）へ、gh が `gh api --slurp` に対応しない・対応を判定できない回に、準備より前に gh の更新を名指しして止まることの試験を追加。release Issue の読み取りより前に止まることは、本物の読み取りを通す `tests/sync-sha-contract/release-issue-runtime.sh` と、`tests/sync-sha-contract/verify.sh` の順序の検査で確かめる。あわせてリリース fixture の gh stub（`tests/sync-sha-contract/release-runtime.sh`・`tests/github-input-release/verify.py`）を `gh api --help` に応答するよう更新
+- リリース fixture の gh stub（`tests/sync-sha-contract/release-runtime.sh`）が出す `gh api --help` の既定の行を、gh 2.106.1 の書式（真偽値フラグを `--slurp[=true|false]` と書く）へ揃えた。これまでの stub は gh 2.83.2 の書式（`--slurp` と空白）だけを写していたため、gh 2.106.1 でもリリースの事前確認が gh を未対応と判定して止まる誤りを試験が見逃していた。gh 2.83.2 の形も対応ありとして残し、`--slurp-pages` のように名前が続く別のフラグだけの help は対応なしとして止まることを `tests/sync-sha-contract/release-environment-runtime.sh` で確かめる
+
 ## [2.9.0] - 2026-12-06
 
 ### 追加

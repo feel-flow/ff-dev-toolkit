@@ -155,3 +155,5 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 ```
 
 書式（6 欄 + `起票:` 行）は [references/filing.md](references/filing.md)。`RETROSPECTIVE_FILING=ask` または外部公開の承認境界で承認待ちのときは `起票:` 行の代わりに `承認いただければ起票します。` で終え、承認後に結果を報告する（記録のみは [filing.md](references/filing.md#記録だけの報告)）。
+
+振り返り出力（行頭の `振り返り: 改善候補なし` や `## セッション振り返り`）の**さらに直後**へ改行して、簡潔な `## 作業のまとめ`（完了内容・Issue の OPEN/CLOSED と残存要因および `blocked`/タイトル反映有無・次アクションと選択肢時の推奨指定）を常時出力する（正本: [git-workflow.md](../../docs-template/05-operations/deployment/git-workflow.md#最終出力-作業のまとめ振り返りの直後に常時出力)。振り返り `off` や例外停止時も同まとめを出力する）。

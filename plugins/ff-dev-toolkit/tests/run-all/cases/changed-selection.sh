@@ -474,7 +474,7 @@ for _chg_kind in PLUGIN REPO; do
 $_chg_elems
 CHG_DOC_ELEMS
 done
-if [ "$_chg_m_n" -ge 3 ]; then
+if [ "$_chg_m_n" -ge 2 ]; then
   ok "47-M: 文書契約面の名簿から ${_chg_m_n} 要素を読んで、全件へ倒れず束が足されることを確かめた"
 else
   bad "47-M: 文書契約面の名簿を run-all.sh から読めない（${_chg_m_n} 要素。配列の書式変更で検査が空振りしている）"

@@ -10,6 +10,32 @@ import { DOCUMENTS, FEATURES, projectPath, validateConfig, loadConfig } from './
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const json = value => `${JSON.stringify(value, null, 2)}\n`;
 const content = (root, file) => fs.existsSync(projectPath(root, file)) ? fs.readFileSync(projectPath(root, file), 'utf8') : null;
+const SHADOWING_CLAUDE_FILES = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'];
+export function hasAgentsImport(text) {
+  let inFence = false, fenceChar = '', fenceLen = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    if (!inFence) {
+      const open = raw.match(/^[ \t]*(`{3,}|~{3,})/);
+      if (open) { inFence = true; fenceChar = open[1][0]; fenceLen = open[1].length; continue; }
+      if (/^[ \t]*@AGENTS\.md[ \t]*$/.test(raw)) return true;
+    } else {
+      const close = raw.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) { inFence = false; fenceChar = ''; fenceLen = 0; }
+    }
+  }
+  return false;
+}
+export function findShadowingClaudeFiles(root) {
+  const hasAgents = content(root, 'AGENTS.md') !== null;
+  const shadowing = [];
+  for (const rel of SHADOWING_CLAUDE_FILES) {
+    const raw = content(root, rel);
+    if (raw === null) continue;
+    if (rel === 'CLAUDE.md' && hasAgents && hasAgentsImport(raw)) continue;
+    shadowing.push(rel);
+  }
+  return shadowing;
+}
 const titles = { MASTER: 'プロジェクト案内', PROJECT: '目的と完成条件', DOMAIN: '業務ルールと用語', ARCHITECTURE: '構成と技術選定', PATTERNS: '実装方針', TESTING: '確認方法', DEPLOYMENT: '利用・公開と運用' };
 const decisionText = decisions => decisions.length ? decisions.map(d => `- **${d.topic}**: ${d.value}\n  理由・根拠: ${d.reason}`).join('\n') : '現在の記録はありません。';
 export function render(config, date) {
@@ -26,9 +52,9 @@ export function render(config, date) {
     }
     files[DOCUMENTS[id]] = `${header}${body}\n\n## Changelog\n\n- [1.0.0] - ${date} 初版作成\n`;
   }
-  for (const tool of config.tools) {
-    const name = tool === 'claude' ? 'CLAUDE.md' : 'AGENTS.md';
-    files[name] = `# ${name}\n\n作業前に [プロジェクト案内](docs/MASTER.md) と \`.asdd/config.json\` を読み、合意した設定に従ってください。詳細ルールは案内から関連文書へ到達します。\n\n- 初期構築・再設定は asdd-init、日常の依頼・記録・再開・状況確認は asdd-work を使用します。\n- 未決事項を推測で埋めず、必要な判断には推奨候補と理由を示します。合意・委任済み事項は繰り返し質問しません。\n- 無効なACE・振り返り・複数AIレビューを実行・催促しません。\n- 市民開発では業務の言葉で説明し、GitHub操作を利用者の前提知識にしません。\n- 記録と履歴保存は合意した範囲のみ。秘密情報・無関係な変更を保存せず、既存の組織ルールやブランチ保護を保持します。\n`;
+  // Claude Code v2.1.277+ / Codex CLI ともに共通入口 AGENTS.md を読む（ADR-099）。
+  if (config.tools.length > 0) {
+    files['AGENTS.md'] = `# AGENTS.md\n\n作業前に [プロジェクト案内](docs/MASTER.md) と \`.asdd/config.json\` を読み、合意した設定に従ってください。詳細ルールは案内から関連文書へ到達します。\n\n- 初期構築・再設定は asdd-init、日常の依頼・記録・再開・状況確認は asdd-work を使用します。\n- 未決事項を推測で埋めず、必要な判断には推奨候補と理由を示します。合意・委任済み事項は繰り返し質問しません。\n- 無効なACE・振り返り・複数AIレビューを実行・催促しません。\n- 市民開発では業務の言葉で説明し、GitHub操作を利用者の前提知識にしません。\n- 記録と履歴保存は合意した範囲のみ。秘密情報・無関係な変更を保存せず、既存の組織ルールやブランチ保護を保持します。\n`;
   }
   return files;
 }
@@ -153,7 +179,8 @@ export function apply(root, config, options) {
       next.files[file] = result.expectedHashes[file];
     }
     write(root, '.asdd/managed.json', json(next));
-    return { changed: result.changes.map(c => c.file), retained: result.retained, adopted: result.adopted };
+    const shadowing = config.tools.includes('claude') ? findShadowingClaudeFiles(root) : [];
+    return { changed: result.changes.map(c => c.file), retained: result.retained, adopted: result.adopted, shadowing };
   } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
 }
 // multiReview needs no project file: multi-agent.sh runs on the bundled default when
@@ -206,6 +233,10 @@ export function check(root, { probeMultiReview: probe = probeMultiReview } = {})
     else if (!previous.files[file] || digest(current) !== previous.files[file]) errors.push(`Changed or unmanaged: ${file}`);
   }
   if (content(root, '.asdd/apply.lock') !== null) errors.push('Initialization lock remains: inspect interrupted work before retry');
+  if (config.tools.includes('claude')) {
+    const shadowing = findShadowingClaudeFiles(root);
+    if (shadowing.length) errors.push(`Legacy Claude entry shadows AGENTS.md (${shadowing.join(', ')}): migrate its rules into AGENTS.md and retire it, or keep a standalone "@AGENTS.md" import line in CLAUDE.md for legacy compatibility`);
+  }
   const requirements = { ace: 'docs/08-knowledge/PLAYBOOK.md', ci: '.github/workflows' };
   const capabilities = {};
   for (const feature of FEATURES) {

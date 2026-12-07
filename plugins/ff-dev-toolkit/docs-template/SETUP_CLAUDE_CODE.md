@@ -8,7 +8,7 @@
 
 1. [Claude Codeとは](#claude-codeとは)
 2. [初期セットアップ](#初期セットアップ)
-3. [CLAUDE.mdの設定](#claudemdの設定)
+3. [AGENTS.mdの設定](#agentsmdの設定)
 4. [プロジェクトコンテキストの提供](#プロジェクトコンテキストの提供)
 5. [効果的な使い方](#効果的な使い方)
 6. [トラブルシューティング](#トラブルシューティング)
@@ -56,16 +56,16 @@ Claude Code は、Anthropic社が提供するAI開発アシスタントで、以
    - ファイルアップロード機能の確認
    - プロジェクト作成機能の確認
 
-## CLAUDE.mdの設定
+## AGENTS.mdの設定
 
-### ステップ1: CLAUDE.md ファイルの作成（10分）
+### ステップ1: AGENTS.md ファイルの作成（10分）
 
-プロジェクトルートに `CLAUDE.md` を作成します：
+Claude Code v2.1.277 以降（および Codex / grok / Antigravity）は共通入口 `AGENTS.md` を標準で読み込みます。`/init-agents-md` で生成するか、プロジェクトルートに `AGENTS.md` を作成します（既存 `CLAUDE.md` がある環境や旧版 Claude Code との互換が必要な間だけは、ルートの `CLAUDE.md` に独立行で `@AGENTS.md` を置いて参照できます）：
 
 ```bash
 # プロジェクトルートで実行
-cat > CLAUDE.md << 'EOF'
-# Claude Code 向けガイド
+cat > AGENTS.md << 'EOF'
+# AGENTS.md — プロジェクト共通ガイド
 
 ## 🚨 必須: 作業開始前にMASTER.mdを必ず参照
 
@@ -88,7 +88,7 @@ cat > CLAUDE.md << 'EOF'
 ### 1. プロジェクト開始時
 ```
 
-1. CLAUDE.md を確認（このファイル）
+1. AGENTS.md を確認（このファイル）
 2. docs/MASTER.md を読み込む
 3. プロジェクトの技術スタックと要件を理解
 4. 実装優先順位を確認（Phase 1: MVP → Phase 2: 拡張 → Phase 3: 最適化）
@@ -412,12 +412,11 @@ EOF
 
 ### ステップ2: プロジェクト固有のカスタマイズ（15分）
 
-あなたのプロジェクトに合わせて `CLAUDE.md` をカスタマイズします。
+あなたのプロジェクトに合わせて `AGENTS.md` をカスタマイズします。
 
-> **他のAIツール設定ファイルにも同様の記載を推奨**:
-> CLAUDE.md に記載した作業スタイル、Git Workflow、セルフレビューチェックリストなどは、
-> `AGENTS.md`（Codex等）や `.github/copilot-instructions.md`（GitHub Copilot）にも
-> 同様に記載することで、どのAIツールでも統一された開発体験が得られます。
+> **他のAIツールとの共通化**:
+> `AGENTS.md` は Claude Code v2.1.277+ / Codex / grok / Antigravity で共有される単一入口です。
+> VS Code + GitHub Copilot も併用する場合は、`.github/copilot-instructions.md` にも同様の境界を揃えてください（`/init-agents-md` で生成可能）。
 > 詳細は `${CLAUDE_PLUGIN_ROOT}/docs-template/05-operations/deployment/ai-tools-integration.md` の「AIツール別設定概要」（初期セット外・必要ならコピーする）を参照してください。
 
 **例1: Reactプロジェクトの場合**
@@ -738,12 +737,12 @@ MASTER.mdの以下の観点でチェックしてください：
 
 ### 共有設定
 
-チームで Claude Code を使う場合、CLAUDE.md をリポジトリに含めることで設定を共有できます：
+チームで Claude Code を使う場合、`AGENTS.md` をリポジトリに含めることで設定を共有できます：
 
 ```bash
 # リポジトリに追加
-git add CLAUDE.md
-git commit -m "Add Claude Code configuration"
+git add AGENTS.md
+git commit -m "Add AGENTS.md project configuration"
 git push origin main
 ```
 
@@ -752,7 +751,7 @@ git push origin main
 新しいチームメンバーには以下を共有：
 
 1. **この SETUP_CLAUDE_CODE.md**
-2. **CLAUDE.md**（プロジェクト固有のルール）
+2. **AGENTS.md**（プロジェクト固有の共通ルール）
 3. **docs/MASTER.md**（プロジェクト全体のルール）
 
 ## まとめ
@@ -762,7 +761,7 @@ Claude Code のセットアップは以下の3ステップ：
 1. **アカウント取得**（5分）
    - Claude Pro 推奨（月額 $20）
 
-2. **CLAUDE.md 作成**（25分）
+2. **AGENTS.md 作成**（25分）
    - テンプレートをカスタマイズ
    - プロジェクト固有のルールを追加
 
@@ -787,4 +786,4 @@ Claude Code のセットアップは以下の3ステップ：
 - [Claude Code](https://claude.ai/code)
 - [Anthropic Documentation](https://docs.anthropic.com/)
 - [MASTER.md](./MASTER.md)
-- `AGENTS.md`（Codex 等の汎用エージェント向け設定。`/setup-ai-config` がプロジェクトルートへ生成）
+- `AGENTS.md`（Claude Code / Codex 等の全エージェント共通設定。`/init-agents-md` がプロジェクトルートへ生成）

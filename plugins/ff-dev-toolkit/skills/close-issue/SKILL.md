@@ -160,10 +160,10 @@ MCP: 取得値: MCPで全 comments id/body と report marker。形式: 全 page 
 **マージ直前に `finish.sh precheck` を再実行する**（[詳細](references/merge-gate.md)）:
 
 - **`FRESH_STATUS`**: 0 = 一致 / 1 = 不一致（取り込み＋ゲート再実行し手順 1 へ）/ 2 = 判定不能（止めないが `FRESH_REASON` と `FRESH_ACTION` の両方を報告。**2 で止めないのは意図的**）/ 3 = 検査不成立（停止）。
-- **`RERUN_FULL_GATE`**: `yes` は全件再実行し手順 1、`no` は checks 全成功または印が base 一致＋導入先判定で覆う（リリース前・実行基盤契約面除く）、`see-action` は `FRESH_ACTION` へ。
+- **`RERUN_FULL_GATE`**: `yes` は全件再実行し手順 1（別 checkout に有効な記録がある回は再実行せず `FRESH_ACTION` の `--gate-record` で照合してよい）、`no` は checks 全成功または印が base 一致＋導入先判定で覆う（リリース前・実行基盤契約面除く）、`see-action` は `FRESH_ACTION` へ。
 - **PR タイトル件名規約（必須）**: squash 件名はマージ後修正不可のため、規約外は `gh pr edit "${PR_NUMBER}" --title "<件名>"` で修正してから進む。
 
-<!--76dcdf137fab83c4-->
+<!--fe41bbc2c39c35f3-->
 MCP: 取得値: MCPでPR title/headRefOid。形式: title 原文の構造化引数。渡し先: update_pull_request.title → fresh後読 → precheck。不足時: MCP 必須不足は停止。
 
 gh 経路は `MERGE_COMMAND_BEGIN`〜`END` を**書き写さない**（2b は何も保証しなくなる）でそのまま**単独の Bash 呼び出しで実行**する（`cd`・リダイレクト・変数・終了コード受け・読み戻しを混ぜず、読み戻しは別呼び出しで行う）。MCP 経路は[6 引数契約](references/merge-gate.md#mcp-merge)、merge commit 規約時は全 precheck に `--merge-method merge`（[方式](references/merge-gate.md#merge-method)）、別 worktree 保持時のリモート head 削除はマージ後の `/merge-cleanup` で行う（[Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge)）。
@@ -187,5 +187,5 @@ merge / delete / cleanup を分けて報告し、マージ直後の `gh issue vi
 <!--ed448197b9c5c1f3-->
 MCP: 取得値: MCPでfresh PR merged/SHA と Issue state。形式: repo/number 固定 JSON。渡し先: Closes=CLOSED / Refs=OPEN を照合して報告（必要時 update_issue.state で復旧し再後読）。不足時: MCP 必須不足は停止。
 
-- Refs 運用は 1 行目に `/ post-merge 検証待ち 1）— **マージ後も open 維持**`、抵触検査に `✅ 2a 抵触なし（INSPECTED 7 行）/ 2b 抵触なし（INSPECTED 2 行）` を書く。
+- Refs 運用は 1 行目に `/ post-merge 検証待ち 1）— **マージ後も open 維持**`、抵触検査に `✅ 2a 抵触なし（INSPECTED 7 行）/ 2b 抵触なし（INSPECTED 2 行）` を書く。OPEN 維持の Issue は [merge-gate.md](references/merge-gate.md) に従いタイトル先頭 `【xxx待ち】`（日付 `YYYY-MM-DD`）と `blocked` ラベル（実在時のみ）を反映して要因を報告する。
 - `- CI checks: <手順 7 の CHECKS_REPORT をそのまま貼る>` と鮮度欄は判定不能でも省略しない。`AUTO_CLOSE_UNRELIABLE=1` は手動クローズ警告（[merge-gate.md](references/merge-gate.md)）を必ず添える。通常 PR では手動クローズせずマージ時の `Closes #N` に任せ、空 API を「閉じない」と読まない（PR なし close は [prless-close.md](references/prless-close.md)）。

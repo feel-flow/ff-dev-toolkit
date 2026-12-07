@@ -87,7 +87,7 @@ Claude（Web / デスクトップ）の管理画面にある「GitHubから同�
 | `/retrospective` | ワークフローチェーン末尾（既定: `/merge-cleanup` → `/retrospective`。B / C 知見がある PR だけ前に `/ace-curate`）のセッション振り返り。対応ホストでは UserPromptSubmit で応答前に注入し、Stop hook は実行漏れ時だけ継続する（`RETROSPECTIVE_MODE=ask\|off` で制御）。実測した手戻り・無駄時間・Keep・過剰動作を作業中リポジトリの観測台帳（無ければテンプレートから作成）へ記録し、閾値に到達した再発からプロセス/ツール改善を最大 3 件提案（該当なしなら 1 行報告）。起票は同一 private 確認済み repo では既定で自動実行する（`RETROSPECTIVE_FILING=ask` で承認待ち式）。外部・公開・未確認の送り先は完成本文・送信先・公開範囲の承認後に書き込む（外部公開の承認境界） |
 | `/knowledge-lookup` | ACE Playbook と観測台帳（`docs/08-knowledge/OBSERVATIONS.md`）を同じキーワードで 1 回引き、状態（ACE の active / deprecated / archived、台帳の active / promoted / mitigated / archived）で切り分けて返す読み出し器。着手前の参照と `/retrospective` の promoted × open 突き合わせ（`--promoted-open`）に使う。書き込みはしない |
 | `/observation-refine` | 観測台帳の定期整理（既存 Issue への紐付け・同じ主張の統合・stale の archive・定着済み Keep の `mitigated` 化）。dry-run → 承認 → 適用の 3 フェーズで、観測履歴は消さず状態移行として追記する |
-| `/setup-ai-config` | AI 開発ツール設定の初期化 |
+| `/init-agents-md` | 共通入口 `AGENTS.md` の作成・整備（必要時 Copilot / Multi-CLI 設定含む） |
 | `/multi-explore` | マルチAI CLI による並列探索 |
 | `/multi-implement` | マルチAI CLI による並列実装 |
 | `/multi-review` | マルチAI CLI による並列レビュー |
@@ -130,6 +130,7 @@ export FF_DEV_TOOLKIT_SKIP=update-check,wsl-notice
 
 | 鍵 | 止めるもの | 包含 |
 | --- | --- | --- |
+| `agents-md` | 共通入口 `AGENTS.md` 不在・`CLAUDE.md` 隠蔽の起動時案内（`hooks/check-agents-md.sh`） | - |
 | `auto-update` | マーケットプレイス自動更新（`hooks/auto-update-marketplace.sh`） | - |
 | `background-cwd` | cwd ガード（`hooks/guard-background-cwd.sh`） | - |
 | `branch-name` | ブランチ命名規約ガード（`hooks/guard-branch-name.sh`） | - |

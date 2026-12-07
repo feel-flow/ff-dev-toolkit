@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 記録なし・別ブランチ記録の ACTION 案内（別 checkout の --gate-record / --record-from-other-checkout 経路）。check-merge-freshness.sh の単独変異 2 種（drop-missing-record-hint で記録なし案内 2 件赤、drop-other-branch-hint で別ブランチ案内 2 件赤。SURVIVED 0、2026-12-06 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0、無変異 361 件緑）。
 # 空振り検出: 鮮度赤の --checks 分岐（--checks none / passed / 不正値）。check-merge-freshness.sh の単独変異 2 種（drop-checks-none で --checks none 案内が赤、drop-checks-allowlist で --checks invalid 拒否が赤。SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: verify-gate の fixture で不一致のホスト実体・symlink の scripts を渡すと pnpm 起動前に exit 2。fixture を空にしても完了マーカー不在で赤。
 # 空振り検出: record-gate-head.sh のsource不在は検査対象不在を名指ししてrc1（2026-10-23 macOS実測）。
@@ -96,6 +97,21 @@ out_has() { # <haystack> <needle> <label>
   case "$1" in
     *"$2"*) ok "$3" ;;
     *) bad "$3（不足: $2）" ;;
+  esac
+}
+
+# ACTION= 行だけを抽出して別 checkout 経路の非混入を確認する（$OUT 全体を見ると
+# 記録パスを含む REASON= の文字列［例: TMPDIR に --gate-record を含む場合］に誤反応する）。
+action_lacks_other_checkout() { # <output> <label>
+  local action_line
+  action_line="$(printf '%s\n' "$1" | sed -n 's/^ACTION=//p')"
+  if [[ -z "$action_line" ]]; then
+    bad "$2（ACTION= 行がありません）"
+    return
+  fi
+  case "$action_line" in
+    *--gate-record*|*--record-from-other-checkout*) bad "$2（混入: ${action_line}）" ;;
+    *) ok "$2" ;;
   esac
 }
 
@@ -215,7 +231,13 @@ out_has "$OUT" "FRESHNESS=UNDETERMINED" "別ブランチの記録は UNDETERMINE
 CROSS_REASON="$(printf '%s\n' "$OUT" | sed -n 's/^REASON=//p')"
 out_has "$CROSS_REASON" "別ブランチ" "REASON が別ブランチの記録であることを述べる"
 out_has "$CROSS_REASON" "$BRANCH_A" "REASON が記録側のブランチ名を述べる"
-out_has "$OUT" "ACTION=現在のブランチ" "復旧は相手の取り込みでなく現在のブランチでの再実測"
+CROSS_ACTION="$(printf '%s\n' "$OUT" | sed -n 's/^ACTION=//p')"
+out_has "$OUT" "ACTION=別の checkout で既にゲートを回している場合は、再実行せずに先に finish.sh precheck <PR番号> --gate-record <記録のパス>" \
+  "別ブランチの記録の案内が再実行より先に --gate-record で別 checkout の記録を渡す経路を名指しする"
+out_has "$CROSS_ACTION" "--record <パス> --record-from-other-checkout" \
+  "別ブランチの記録の案内が直接呼出しの別 checkout 経路を名指しする"
+out_has "$CROSS_ACTION" "現在のブランチでゲートを再実行して記録を更新すること" \
+  "復旧は相手の取り込みでなく現在のブランチでの再実測"
 case "$OUT" in
   *RELATION=*) bad "別ブランチの記録にコミット関係の分類を付けています: ${OUT}" ;;
   *) ok "別ブランチの記録を divergent などへ分類しない" ;;
@@ -271,21 +293,31 @@ RECORD_FILE="$(bash "$RECORD" --print-path)"
 rm -f "$RECORD_FILE"
 run_check --remote-head "$C1"
 [[ "$RC" -eq 2 ]] && ok "記録が無ければ判定不能（fail-open にしない）" || bad "記録なしで exit ${RC}（期待 2）"
-out_has "$OUT" "ACTION=実測対象を特定できないため、マージ前にゲートを再実行すること" \
-  "記録が無い場合の指示が「実測対象を特定できないためマージ前の再実行」である"
+NO_REC_ACTION="$(printf '%s\n' "$OUT" | sed -n 's/^ACTION=//p')"
+out_has "$OUT" "ACTION=別の checkout で既にゲートを回している場合は、再実行せずに先に finish.sh precheck <PR番号> --gate-record <記録のパス>" \
+  "記録が無い場合の案内が再実行より先に --gate-record で別 checkout の記録を渡す経路を名指しする"
+out_has "$NO_REC_ACTION" "--record <パス> --record-from-other-checkout" \
+  "記録が無い場合の案内が直接呼出しの別 checkout 経路を名指しする"
+out_has "$NO_REC_ACTION" "実測対象を特定できないため、マージ前にゲートを再実行すること" \
+  "記録が無い場合の指示に「実測対象を特定できないためマージ前の再実行」が含まれる"
 
 BROKEN="$WORK/broken-record"
 printf 'RECORD_VERSION=1\nCOMMIT=\nDIRTY=no\n' > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "記録のコミットが読めなければ判定不能" || bad "壊れた記録で exit ${RC}（期待 2）"
+out_has "$OUT" "ACTION=実測対象を特定できないため、マージ前にゲートを再実行すること" "コミット欠落の案内は従来のまま"
+action_lacks_other_checkout "$OUT" "コミット欠落の案内に別 checkout 経路を混ぜない"
 
 printf 'RECORD_VERSION=9\nCOMMIT=%s\nDIRTY=no\n' "$C1" > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "未知の記録形式は判定不能（解釈できる形だけを信じる）" || bad "未知形式で exit ${RC}（期待 2）"
+out_has "$OUT" "ACTION=実測対象を特定できないため、マージ前にゲートを再実行すること" "未知の記録形式の案内は従来のまま"
+action_lacks_other_checkout "$OUT" "未知の記録形式の案内に別 checkout 経路を混ぜない"
 
 printf 'RECORD_VERSION=1\nCOMMIT=zzzz\nDIRTY=no\n' > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "記録のコミットが SHA でなければ判定不能" || bad "非 SHA の記録で exit ${RC}（期待 2）"
+action_lacks_other_checkout "$OUT" "非 SHA の記録の案内に別 checkout 経路を混ぜない"
 
 # 汚れの判定は allowlist（`no` のみ通す）。「yes でなければ clean」だと、欠落・空・
 # 未知の値を持つ壊れた記録が一致として通り、未実測のコミットが緑になる。
@@ -298,6 +330,7 @@ printf 'RECORD_VERSION=1\nSTATUS=pass\nCOMMIT=%s\n' "$C1" > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "DIRTY 欠落の記録は判定不能（clean として通さない）" || bad "DIRTY 欠落で exit ${RC}（期待 2）"
 out_has "$OUT" "作業ツリー状態を解釈できません" "DIRTY 欠落は DIRTY の allowlist で落ちる（STATUS の *) ではない）"
+action_lacks_other_checkout "$OUT" "DIRTY 欠落の案内に別 checkout 経路を混ぜない"
 printf 'RECORD_VERSION=1\nSTATUS=pass\nCOMMIT=%s\nDIRTY=\n' "$C1" > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "DIRTY 空値の記録は判定不能" || bad "DIRTY 空値で exit ${RC}（期待 2）"
@@ -329,8 +362,10 @@ run_check --print-record --record "$WORK/fast-record"
 [[ "$RC" -eq 0 ]] && ok "--print-record は記録を読み出せる" || bad "--print-record で exit ${RC}（期待 0）"
 out_has "$OUT" "MODE=fast" "--print-record が実測モードを出す（報告が全件実行を騙らないための材料）"
 out_has "$OUT" "GATE=tests/run-all.sh" "--print-record が何を実測したかを出す"
-run_check --print-record --record "$WORK/does-not-exist"
+run_check --print-record --record "$WORK/ff-review--gate-record/does-not-exist"
 [[ "$RC" -eq 2 ]] && ok "記録が無ければ --print-record も判定不能" || bad "記録なしの --print-record で exit ${RC}（期待 2）"
+out_has "$OUT" "ACTION=実測対象を特定できないため、マージ前にゲートを再実行すること" "--print-record 記録なしの案内は従来のまま"
+action_lacks_other_checkout "$OUT" "--print-record 記録なしの案内に別 checkout 経路を混ぜない（パス名に --gate-record を含んでも誤検出しない）"
 
 # --- 部分実行の記録（STATUS=partial）: 一致しても全件緑へ昇格しない ---
 # 名指しした suite だけを回した記録は「pass 相当だが部分的」として受け、リモート先端と
@@ -392,6 +427,7 @@ printf 'RECORD_VERSION=1\nSTATUS=bogus\nCOMMIT=%s\nDIRTY=no\n' "$C1" > "$BROKEN"
 run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "未知の STATUS は判定不能（allowlist を緩めない）" || bad "未知 STATUS で exit ${RC}（期待 2）"
 out_has "$OUT" "記録のゲート結果を解釈できません" "未知の STATUS はその旨を理由に述べる"
+action_lacks_other_checkout "$OUT" "未知の STATUS の案内に別 checkout 経路を混ぜない"
 
 # --- 差分を覆う印と、環境起因の未確認。どちらも全件緑（exit 0）へ昇格しない ---
 if [[ "$C1" == "$C3" ]]; then

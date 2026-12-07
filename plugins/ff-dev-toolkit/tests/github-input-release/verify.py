@@ -115,6 +115,9 @@ elif args[:2]==['run','view']:sys.stdout.write(d['log'])
 elif args[:2]==['release','create']:
  title=args[args.index('-t')+1];notes=pathlib.Path(args[args.index('--notes-file')+1]).read_text()
  pathlib.Path(os.environ['TEST_CREATE']).write_text(json.dumps({'tag_name':args[2],'name':title,'body':notes,'draft':False}))
+elif args==['api','--help']:
+ # The release preflight capability check; the flag line is copied from gh 2.83.2.
+ print('      --slurp                 Use with "--paginate" to return an array of all pages of either JSON arrays or objects')
 elif args and args[0]=='api':
  endpoint=next((x for x in args[1:] if x.startswith('repos/')),'')
  if endpoint.endswith('/releases/latest'):

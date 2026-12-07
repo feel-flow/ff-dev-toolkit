@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 #
-# verify.sh — /setup-ai-config が生成する3ファイルの「標準への入口」パリティ検証
+# verify.sh — /init-agents-md が生成する入口ファイル（標準 AGENTS.md ＋任意 Copilot）の「標準への入口」パリティ検証
 #
-# 目的（Issue #84）: CLAUDE.md / AGENTS.md / copilot-instructions.md の
-# 3ツール生成物が、同じ意味の5境界を等価に含むことを機械的に検証する。
+# 目的（ADR-099）: AGENTS.md / .github/copilot-instructions.md の
+# 生成物が同じ意味の5境界を等価に含むこと、および標準生成物が AGENTS.md 単一であり
+# docs/ 未作成でも単体生成でき、既存 CLAUDE.md を自動削除しないことを機械的に検証する。
 #
 #   境界1: MASTER 先行参照            -> "Read MASTER.md First"
 #   境界2: 索引からの到達            -> "MASTER.md index"（※文言の存在チェック。
 #                                        意味的な到達可能性までは検証しない）
 #   境界3: 情報不足時の確認プロトコル -> "Information Verification Protocol"
 #   境界4: スコープ外発見の三分岐     -> "YAGNI → インライン修正 → Issue 化"
-#   境界5: Secrets 露出防止（#196）   -> "secret を stdout/stderr に出すコマンドを実行しない"
+#   境界5: Secrets 露出防止           -> "secret を stdout/stderr に出すコマンドを実行しない"
 #
 # 2種類の対象を検証する:
 #   (1) 期待生成物 fixture（fixtures/expected/）    … スナップショットの自己一貫性
 #   (2) Skill 定義のツール別テンプレート             … 生成器(テンプレ)が fixture から
-#       （skills/setup-ai-config/SKILL.md）           drift していないか（Issue #84 の本題）。
+#       （skills/init-agents-md/SKILL.md）            drift していないか（本 suite の本題）。
 #       説明文へアンカーを逃がしても通らないよう、各節の **コードフェンス内のみ** を検査する。
-#       境界4・5と実測の記録先は 3 テンプレ共通の「共通ブロック」節に 1 本だけ置かれ、各ツール節
+#       境界4・5と実測の記録先は 2 テンプレ共通の「共通ブロック」節に 1 本だけ置かれ、各ツール節
 #       には差し込み行が 1 行ある。照合先は SKILL.md の文字列ではなく、差し込み行を共通ブロックの
 #       フェンス本文で置き換えた「組み立て後の生成器出力」（assemble_tool_fence）である。
 #       ツール節・共通ブロック節はそれぞれコードフェンスをちょうど 1 本持つこと（別フェンスへ
@@ -25,12 +26,12 @@
 #       golden（fixtures/assembled/*.txt。共通ブロック化する前のテンプレ本文そのもの）と完全一致で
 #       照合する（アンカーの無い文の削除・改変も落とす）。
 #
-# 空振り検出: CLAUDE.md テンプレの差し込み行を消すと (2)「差し込み行が 0 行」と (4) の組み立て失敗で赤、共通ブロックのフェンスから Secrets の「隠さず即報告」行を消すと (2) が 3 テンプレすべてで「境界5 露出時は即報告」欠落として赤、共通ブロックの節見出しを変えると (2)「共通ブロックのコードフェンスが抽出できない」と (4) 3 件で赤、AGENTS.md テンプレの差し込み行を 2 行に増やすと (2)「2 行」で赤、CLAUDE.md テンプレの差し込み行を同じ節に新設した別フェンスへ移すと (2)「コードフェンスが 2 本」で赤、共通ブロックのアンカーの無い文（「不明なら付けない」）を消すと (2) が 3 テンプレすべてで golden 不一致として赤、golden（fixtures/assembled/CLAUDE.md.txt）を 1 文字変えると (2) の CLAUDE.md テンプレが golden 不一致として赤、golden を消すと (2)「golden が無い」で赤になる（いずれも rc=1。2026-09-24 実測）。
+# 空振り検出: AGENTS.md テンプレの差し込み行を消すと (2)「差し込み行が 0 行」と (4) の組み立て失敗で赤、共通ブロックのフェンスから Secrets の「隠さず即報告」行を消すと (2) が全テンプレで「境界5 露出時は即報告」欠落として赤、共通ブロックの節見出しを変えると (2)「共通ブロックのコードフェンスが抽出できない」と (4) で赤、AGENTS.md テンプレの差し込み行を 2 行に増やすと (2)「2 行」で赤、golden（fixtures/assembled/AGENTS.md.txt）を 1 文字変えると golden 不一致として赤、golden を消すと「golden が無い」で赤になる。
 #
 # 実装メモ: here-string(<<<) / heredoc は一時ファイルを要求し read-only 環境で失敗するため、
 # 標準入力へは `printf ... | cmd` を用いる（CI / レビューサンドボックスでも実行可能）。
 #
-# 使い方: bash plugins/ff-dev-toolkit/tests/setup-ai-config/verify.sh
+# 使い方: bash plugins/ff-dev-toolkit/tests/init-agents-md/verify.sh
 
 # 空振り検出: init-docs.test.mjs で手順の不在・空・改名・重複と、名前だけ残った空テンプレ・MASTER リンク欠落を赤にすることを実測（2026-10-22）。
 
@@ -43,11 +44,10 @@ node --test --test-reporter=spec "$SCRIPT_DIR/init-docs.test.mjs"
 
 EXPECTED="$SCRIPT_DIR/fixtures/expected"
 INPUT="$SCRIPT_DIR/fixtures/input/docs/MASTER.md"
-CMD="$SCRIPT_DIR/../../skills/setup-ai-config/SKILL.md"
+CMD="$SCRIPT_DIR/../../skills/init-agents-md/SKILL.md"
 
-# 検証対象の3生成物（相対パス）
+# 検証対象の2生成物（標準 AGENTS.md + 任意 Copilot）
 FILES=(
-  "CLAUDE.md"
   "AGENTS.md"
   ".github/copilot-instructions.md"
 )
@@ -79,14 +79,13 @@ RULE_ANCHORS=(
 # 節番号を変えたらここも追随させること（drift 検出の canary）。
 # golden は fixtures/assembled/ 配下。テンプレの文面を意図して変えたら golden も同時に更新する。
 BLOCKS=(
-  "CLAUDE.md テンプレ|^### 4. |^### 5. |CLAUDE.md.txt"
-  "copilot テンプレ|^### 5. |^### 6. |copilot-instructions.md.txt"
-  "AGENTS.md テンプレ|^### 6. |^### 7. |AGENTS.md.txt"
+  "AGENTS.md テンプレ|^### 4\. |^### 5\. |AGENTS.md.txt"
+  "copilot テンプレ|^### 5\. |^### 6\. |copilot-instructions.md.txt"
 )
 ASSEMBLED_GOLDEN_DIR="$SCRIPT_DIR/fixtures/assembled"
-# 3 テンプレ共通ブロックの節と、各ツール節に置く差し込み行（生成時に共通ブロック本文で置き換える）
-COMMON_BLOCK="3 ファイル共通ブロック|^### 3. |^### 4. "
-COMMON_MARKER='<!-- setup-ai-config:common-block -->'
+# 2 テンプレ共通ブロックの節と、各ツール節に置く差し込み行（生成時に共通ブロック本文で置き換える）
+COMMON_BLOCK="2 ファイル共通ブロック|^### 3\. |^### 4\. "
+COMMON_MARKER='<!-- init-agents-md:common-block -->'
 
 fail=0
 
@@ -133,7 +132,7 @@ assemble_tool_fence() {
   '
 }
 
-echo "== setup-ai-config パリティ検証 =="
+echo "== init-agents-md パリティ検証 =="
 echo "fixtures: $EXPECTED"
 echo "command : $CMD"
 echo
@@ -238,7 +237,7 @@ echo
 
 # --- (3) Skill 定義の規範テキストが境界数から drift していないか ---
 # section_fence() はコードフェンス内しか見ないため、「重要ルール」節のような
-# 散文のチェックリストが 4境界のまま取り残されても (2) では検出できない（#196）。
+# 散文のチェックリストが 4境界のまま取り残されても (2) では検出できない。
 # 生成エージェントが最後に読む要約なので、ここが古いと境界を落とした生成物が出る。
 echo "## Skill 定義の規範テキスト（コードフェンス外）"
 if [[ -f "$CMD" ]]; then
@@ -251,13 +250,25 @@ if [[ -f "$CMD" ]]; then
   else
     echo "  ✓ 散文に古い境界数の表記が無い"
   fi
+  for contract_line in \
+    "標準の生成物は \`AGENTS.md\` のみ" \
+    "\`docs/\` がまだ存在しないプロジェクトの場合" \
+    "自動で削除・置換しない" \
+    "\`@AGENTS.md\` の import"; do
+    if printf '%s\n' "$prose" | grep -F -- "$contract_line" >/dev/null; then
+      echo "  ✓ 単一入口契約あり: $contract_line"
+    else
+      echo "  ✗ 単一入口契約が欠落: $contract_line"
+      fail=1
+    fi
+  done
 else
   echo "  ✗ Skill 定義が見つからない: $CMD"
   fail=1
 fi
 echo
 
-# --- (4) 実測の記録先の規範（3ツール等価。正本は docs/MASTER.md §実測の記録先）---
+# --- (4) 実測の記録先の規範（2ツール等価。正本は docs/MASTER.md §実測の記録先）---
 # 5境界とは別枠だが、「正本へ実測を書き足さず証跡文書へ逃がす」規律はホストを問わず要る。
 # CLAUDE.md だけへ載せると Codex（AGENTS.md）/ Copilot では規定が存在しないのと同じになる。
 # 本文は複製せず正本を参照する薄い入口なので、置き場と正本参照の 2 点だけを固定する。
@@ -336,4 +347,4 @@ if [[ "$fail" -ne 0 ]]; then
   echo "結果: FAIL — 5境界のパリティ / 生成器テンプレ / 入力紐付けのいずれかに欠落あり"
   exit 1
 fi
-echo "結果: PASS — 3ツールが5境界を等価に含む（fixture + 生成器テンプレのコードフェンス）"
+echo "結果: PASS — 標準 AGENTS.md と任意 Copilot テンプレが5境界を等価に含み、単一入口契約を満たす"

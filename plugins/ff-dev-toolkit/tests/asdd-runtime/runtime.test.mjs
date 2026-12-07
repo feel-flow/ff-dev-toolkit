@@ -20,17 +20,18 @@ const temporary = t => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 };
-test('minimal project previews without writing; generates both hosts and is repeatable', t => {
+test('minimal project previews without writing; generates single AGENTS.md for claude+codex and is repeatable', t => {
   const root = temporary(t), selected = config();
-  assert.equal(plan(root, selected).changes.length, 4);
+  assert.equal(plan(root, selected).changes.length, 3);
   assert.deepEqual(fs.readdirSync(root), []);
-  assert.equal(apply(root, selected).changed.length, 4);
+  assert.equal(apply(root, selected).changed.length, 3);
   assert.equal(apply(root, selected).changed.length, 0);
   assert.deepEqual(loadConfig(root), selected);
   assert.equal(check(root).initialized, true);
   assert.equal(check(root).releaseReady, 'not-assessed');
   assert.equal(check(root).capabilities.ace, 'disabled');
   assert.match(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /docs\/MASTER.md/);
+  assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false);
 });
 test('generated MASTER common rules name the four methodology milestones', t => {
   const root = temporary(t);
@@ -226,15 +227,15 @@ test('foreign files and interrupted locks never get overwritten', t => {
 });
 test('reviewed legacy documents and AI settings migrate without rewriting; stale approval fails', t => {
   const root = temporary(t), selected = config(); selected.documents = Object.keys(DOCUMENTS);
-  const existing = [...Object.values(DOCUMENTS), 'CLAUDE.md', 'AGENTS.md'];
+  const existing = [...Object.values(DOCUMENTS), 'AGENTS.md'];
   const adopt = {};
   for (const file of existing) {
     const target = path.join(root, file), value = `Existing agreement in ${file}\n`;
     fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, value);
     adopt[file] = crypto.createHash('sha256').update(value).digest('hex');
   }
-  assert.equal(plan(root, selected).conflicts.length, 9);
-  assert.equal(plan(root, selected, { adopt }).adopted.length, 9);
+  assert.equal(plan(root, selected).conflicts.length, 8);
+  assert.equal(plan(root, selected, { adopt }).adopted.length, 8);
   assert.equal(fs.existsSync(path.join(root, '.asdd')), false);
   const agentFile = path.join(root, 'AGENTS.md'); fs.appendFileSync(agentFile, 'Later edit\n');
   assert.throws(() => apply(root, selected, { adopt }), /Reviewed migration file changed/);
@@ -243,7 +244,7 @@ test('reviewed legacy documents and AI settings migrate without rewriting; stale
   apply(root, selected, { adopt });
   selected.stage = 'ongoing'; apply(root, selected);
   assert.equal(check(root).initialized, true);
-  assert.equal(check(root).preserved.length, 9);
+  assert.equal(check(root).preserved.length, 8);
   assert.equal(fs.readFileSync(agentFile, 'utf8'), 'Existing agreement in AGENTS.md\nLater edit\n');
   fs.appendFileSync(agentFile, 'Unreviewed change\n');
   assert.equal(check(root).initialized, false);
@@ -428,4 +429,28 @@ test('the minimal agent-config example resolves every task like the bundled defa
     assert.ok(bundled.plan.every(Boolean), `${task}: ${bundled.plan}`);
     assert.deepEqual(override.plan, bundled.plan, task);
   }
+});
+test('asdd apply preserves legacy CLAUDE.md and check reports shadowing unless standalone @AGENTS.md import exists', t => {
+  const root = temporary(t), selected = config({ tools: ['claude'] });
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# Legacy rules\nKeep me intact.\n');
+  const applied = apply(root, selected);
+  assert.deepEqual(applied.shadowing, ['CLAUDE.md']);
+  assert.equal(fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8'), '# Legacy rules\nKeep me intact.\n');
+  const shadowed = check(root);
+  assert.equal(shadowed.initialized, false);
+  assert.ok(shadowed.errors.some(err => err.includes('CLAUDE.md') && err.includes('@AGENTS.md')), shadowed.errors.join('\n'));
+  // Fenced code block example must NOT count as an active @AGENTS.md import.
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# Legacy\n```markdown\n@AGENTS.md\n```\n');
+  assert.equal(check(root).initialized, false);
+  // Standalone @AGENTS.md import line outside code fences acts as a compatibility bridge.
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
+  const bridged = check(root);
+  assert.equal(bridged.initialized, true, bridged.errors.join('\n'));
+  // .claude/CLAUDE.md and CLAUDE.local.md still shadow AGENTS.md even with bridged root CLAUDE.md.
+  fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude/CLAUDE.md'), '# shadow\n');
+  assert.equal(check(root).initialized, false);
+  fs.rmSync(path.join(root, '.claude/CLAUDE.md'));
+  fs.writeFileSync(path.join(root, 'CLAUDE.local.md'), '# local shadow\n');
+  assert.equal(check(root).initialized, false);
 });

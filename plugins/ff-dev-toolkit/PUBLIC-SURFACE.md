@@ -55,6 +55,7 @@
 - `create-issue`
 - `gh-auth-doctor`
 - `harness-review`
+- `init-agents-md`
 - `init-docs`
 - `knowledge-lookup`
 - `merge-cleanup`
@@ -67,7 +68,6 @@
 - `refine-issue`
 - `removal-sweep`
 - `retrospective`
-- `setup-ai-config`
 - `setup-github-labels`
 - `spec-driven`
 - `sweep-orphan-transcripts`
@@ -114,6 +114,7 @@
 - `PreToolUse :: ^mcp__(github|plugin_github_github)__merge_pull_request$ :: hooks/guard-merge-wrapper.sh`
 - `PreToolUse :: ^mcp__(github|plugin_github_github)__sub_issue_write$ :: hooks/guard-sub-issue-id.sh`
 - `SessionStart :: * :: hooks/auto-update-marketplace.sh`
+- `SessionStart :: * :: hooks/check-agents-md.sh`
 - `SessionStart :: * :: hooks/check-review-roster-drift.sh`
 - `SessionStart :: * :: hooks/check-skill-drift.sh`
 - `SessionStart :: * :: hooks/check-update.sh`
@@ -154,6 +155,7 @@ Bash 専用の19実体は `hooks/run-bash-hooks.sh` が同一イベント内で�
 | `<解決済みPLAYBOOKの親>/PENDING_CANDIDATES.md` | `/ace-curate` が容量停止時に生成する | 採用前候補の永続store。通常ACEの件数へ混ぜず、lookupがpendingとして検索する。不在時は未作成のまま |
 | `scripts/.ff-dev-toolkit-root` | `scripts/setup-multi-agent.sh` が配置する | シムがオーケストレータを解決するためのサイドカー（Git 管理しない） |
 | `.claude/agent-config.yaml` | **利用者が任意で置く**（`scripts/setup-multi-agent.sh` はファイルを置かない。既定のままなら不要で、変えたいキーがあるときだけそのキーを書いた最小のファイルを置くよう案内する） | レビュー担当・CLI 構成のプロジェクト上書き。在れば同梱の既定より優先して読まれる |
+| `AGENTS.md` | `init-docs` / `init-agents-md` / `asdd-init` が生成する | 全AIエージェント共通のプロジェクト入口。`validate-docs` / `workflow-doctor` / `hooks/check-agents-md.sh` が参照する |
 | `docs/MASTER.md` | `init-docs` / `asdd-init` が生成する | 仕様文書の入口。`validate-docs` が名前で参照する |
 | `docs/01-context/PROJECT.md` | 同上 | コア文書 |
 | `docs/02-design/ARCHITECTURE.md` | 同上 | コア文書 |
@@ -494,6 +496,8 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_BASH_HOOKS_NOTICE_LOG`（集約入口 `hooks/run-bash-hooks.sh` が、`hooks/guard-zsh-glob.sh` がその呼び出しで作った通知の記録を受け取るファイル）
 - `FF_CHANGELOG_DIGEST_FILE`
 - `FF_CHANGELOG_DIGEST_WIDTH`
+- `FF_DEV_TOOLKIT_AGENTS_MD_HOME`
+- `FF_DEV_TOOLKIT_AGENTS_MD_REPO_ROOT`
 - `FF_DEV_TOOLKIT_AGY_AUTO_UPDATE_STAMP`
 - `FF_DEV_TOOLKIT_AGY_HOOK_EVENT`
 - `FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP`
@@ -569,6 +573,7 @@ L4 宣言をまとめる前の個別の名前（旧名）は、内部の別名�
 
 | 鍵 | 種別 | 担当する実体 | 包含 | 撤去した旧名 |
 | --- | --- | --- | --- | --- |
+| `agents-md` | 通知 | `hooks/check-agents-md.sh` | - | - |
 | `auto-update` | 自動更新 | `hooks/auto-update-marketplace.sh` / `scripts/antigravity/auto-update.sh` | - | `AUTO_UPDATE` |
 | `background-cwd` | ガード | `hooks/guard-background-cwd.sh` | - | `BACKGROUND_CWD_GUARD` |
 | `branch-name` | ガード | `hooks/guard-branch-name.sh` | - | - |

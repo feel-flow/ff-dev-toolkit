@@ -39,6 +39,7 @@ DOCS_TEMPLATE_MASTER="$DOCS_TEMPLATE/MASTER.md"
 # 部分一致ではなく完全行一致にすることで、「N/A は分母から除外しない」等の否定形 false-green を防ぐ。
 GENERATOR_RULES=(
   "必須3文書=MASTER/PROJECT/ARCHITECTURE|^### 1\. |^### 2\. |コア7文書のうち、**常に必須なのは MASTER・PROJECT・ARCHITECTURE の3文書**です。残る4文書（DOMAIN・PATTERNS・TESTING・DEPLOYMENT）は、判断マトリクス上必要になった時点で作成すればよく、**未作成の場合は N/A（未達ではない）として扱います**。"
+  "必須入口=AGENTS.md|^### 1\. |^### 2\. |- 必須入口: プロジェクトルートに \`AGENTS.md\` が存在し、\`docs/MASTER.md\` への導線を含むこと（不在または導線欠落時は ❌ とし、\`/init-agents-md\` の実行を案内する）"
   "条件付き文書は未作成ならN/A|^### 1\. |^### 2\. |コア7文書のうち、**常に必須なのは MASTER・PROJECT・ARCHITECTURE の3文書**です。残る4文書（DOMAIN・PATTERNS・TESTING・DEPLOYMENT）は、判断マトリクス上必要になった時点で作成すればよく、**未作成の場合は N/A（未達ではない）として扱います**。"
   "N/Aは不要な場合だけ|^### 1\. |^### 2\. |**N/A にできるのは、判断マトリクス上も不要な場合だけ**です。未作成の条件付き文書に次の**必要性の兆候**がある場合は、N/A ではなく ❌（不足）として報告し、作成を求めてください:"
   "DOMAIN兆候の検出|^### 1\. |^### 2\. |- DOMAIN 未作成なのに、ビジネスルール・エンティティ定義が他の文書やコードコメントに散在している"

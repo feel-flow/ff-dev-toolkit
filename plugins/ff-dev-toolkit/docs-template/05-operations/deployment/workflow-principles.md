@@ -14,13 +14,14 @@ AI駆動Git Workflowを効率的に運用するための基本原則を定義し
 
 ### 原則1: ノンストップフロー（フルオート）
 
-**ルール**: Issue作成から振り返りまで、不要な確認を挟まず一気通貫で進める（push / PR 作成 / merge / cleanup / `/retrospective` の実施を含む。`/ace-curate` は原則から推論で導けない知見［A〜D の B / C］がある PR だけ挟む）
+**ルール**: Issue作成から振り返り、および最終の簡潔な「作業のまとめ」出力まで、不要な確認を挟まず一気通貫で進める（push / PR 作成 / merge / cleanup / `/retrospective` の実施を含む。`/ace-curate` は原則から推論で導けない知見［A〜D の B / C］がある PR だけ挟む）
 
 ```
 Issue作成 → ブランチ作成 → 実装 → テスト → Commit/push → PR 作成
   → セルフレビュー（PR の head SHA を対象に 1 回。担当は self-review.md の正本）→ 1 fix commit → push
   → /close-issue（AC照合ゲート） → gh pr merge --squash
   → /merge-cleanup → /retrospective（セッション振り返り。B / C 知見がある PR だけ前に /ace-curate）
+  → 作業のまとめ（完了内容・Issue OPEN/CLOSED と要因・次アクション＋推奨選択肢）
                     ↑ この一連の流れを中断しない（フルオート） ↑
 ```
 

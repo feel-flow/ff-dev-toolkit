@@ -155,8 +155,7 @@
 # run-all-not-depends: /docs/06-reference/DECISIONS.md fixture の台帳本文の参照文字列
 # run-all-not-depends: /docs/08-knowledge/PENDING_CANDIDATES.md fixture の root の中のパス
 # run-all-not-depends: tests/knowledge-lookup-resident-acl/verify.sh 分割先 suite の説明
-# run-all-not-depends: tests/setup-ai-config/fixtures/expected/AGENTS.md fixture の root（*/AGENTS.md）の同名
-# run-all-not-depends: tests/setup-ai-config/fixtures/expected/CLAUDE.md fixture の root（*/CLAUDE.md）の同名
+# run-all-not-depends: tests/init-agents-md/fixtures/expected/AGENTS.md fixture の root（*/AGENTS.md）の同名
 
 set -euo pipefail
 

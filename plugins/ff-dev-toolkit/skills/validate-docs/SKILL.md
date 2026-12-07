@@ -51,6 +51,7 @@ fi
 コア7文書のうち、**常に必須なのは MASTER・PROJECT・ARCHITECTURE の3文書**です。残る4文書（DOMAIN・PATTERNS・TESTING・DEPLOYMENT）は、判断マトリクス上必要になった時点で作成すればよく、**未作成の場合は N/A（未達ではない）として扱います**。
 
 - 必須: `docs/MASTER.md`・`docs/01-context/PROJECT.md`（または `docs/01-business/PROJECT.md`）・`docs/02-design/ARCHITECTURE.md`
+- 必須入口: プロジェクトルートに `AGENTS.md` が存在し、`docs/MASTER.md` への導線を含むこと（不在または導線欠落時は ❌ とし、`/init-agents-md` の実行を案内する）
 - 条件付き（未作成なら N/A）: `docs/02-design/DOMAIN.md`（または `docs/01-context/DOMAIN.md`）・`docs/03-implementation/PATTERNS.md`・`docs/04-quality/TESTING.md`（または `docs/07-quality/TESTING.md`）・`docs/05-operations/DEPLOYMENT.md`（役割: `${FF_DEV_TOOLKIT_ROOT}/docs-template/MASTER.md`「コア7文書（起点）」）
 
 **N/A にできるのは、判断マトリクス上も不要な場合だけ**です。未作成の条件付き文書に次の**必要性の兆候**がある場合は、N/A ではなく ❌（不足）として報告し、作成を求めてください:

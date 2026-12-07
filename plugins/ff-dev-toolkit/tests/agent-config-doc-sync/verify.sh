@@ -4,7 +4,7 @@
 # 説明が単一正本であり、その内容が実装と連動していることの検査（Issue #244 / #1023）。
 #
 # 経緯: 元はこの説明文が 4 スキル（multi-review / multi-explore / multi-implement /
-# setup-ai-config）の SKILL.md へ**複製**されており、本 suite は複製同士の byte 一致を
+# init-agents-md）の SKILL.md へ**複製**されており、本 suite は複製同士の byte 一致を
 # 見張っていた（複製は「片方だけ訂正される」形で必ずドリフトする。実際に multi-review
 # だけが訂正され、残るスキルには「`agents:` を書き換えると挙動が変わる」と誤読させる
 # 旧文が残った）。Issue #1023 で複製そのものを畳み、正本を
@@ -46,7 +46,7 @@ MULTI_AGENT="$PLUGIN_ROOT/scripts/multi-agent.sh"
 . "$PLUGIN_ROOT/tests/lib/multi-agent-sources.sh"
 SSOT_DOC="$PLUGIN_ROOT/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md"
 
-SKILLS=(multi-review multi-explore multi-implement setup-ai-config)
+SKILLS=(multi-review multi-explore multi-implement init-agents-md)
 MARKER='- 設定のカスタマイズ:'
 # 消費側が持つべき正本へのリンク（アンカーは SSOT_HEADING から導かれる）
 SSOT_HEADING='### 実際に読まれるキー'

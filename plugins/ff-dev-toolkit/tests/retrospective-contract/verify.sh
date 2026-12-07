@@ -5,6 +5,7 @@
 # 空振り検出: 新チェーン表記の旧表記復元（SKILL/workflow-principles/README）と規則追加時の消す規則/強制仕組み義務の削除（promotion/filing/SKILL）の全6変異を mutation-harness.sh で実測し全件 detected（rc=1）、無変異対照は286件pass（2026-11-23 macOS実測）。
 # 空振り検出: 振り返り起票 AC 境界（writing.md の行削除・post-merge 拒否削除・完了照合担当変更・仕組み変更例外削除・/retrospective ブロック改名・経路ごとの適用見出し改名・* 箇条書き配下への移動・/retrospective ブロック重複・コードフェンス包囲、filing.md の writing 参照削除・台帳書き戻し除外句削除、promotion.md の対策所在併記行削除）の赤12変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害改変1変異は green-ok（rc=0）、無変異対照は295件pass（2026-11-26 macOS実測）。
 # 空振り検出: ハーネス・スリム化方針/許容範囲見送り/Keep 卒業提案（workflow-principles の 3 領域絞り・段階的削減削除、promotion.md の入口判定・Keep 卒業提案・許容範囲 mitigated 削除、SKILL.md の許容範囲 mitigated・Keep 卒業提案削除、filing.md の入口接続削除、ledger.md の Keep 卒業提案削除・旧 Keep 規定復元）の赤 10 変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害コメント追記 1 変異は green-ok（rc=0）、無変異対照は 306 件 pass（2026-11-29 macOS 実測）。
+# 空振り検出: 振り返り直後の「作業のまとめ」と待ち/ブロック Issue 表記（Section G: git-workflow.md 見出し変更・workflow-principles.md 作業のまとめ削除・writing.md タイトル先頭待ち表記削除・retrospective/references/filing.md 改行配置規定削除）の 4 変異を隔離コピーで実測し全件 rc=1、無変異対照は rc=0（314 件 pass、2026-12-06 macOS 実測）。
 #
 # /retrospective の規定と、ワークフローチェーン記載の相互整合を静的検査する（Issue #540）。
 #
@@ -1014,6 +1015,31 @@ contains "$REF_LEDGER" '既存の細部指示・過剰チェック・契約針�
   "Keep 卒業回路: ledger.md が Keep の卒業 Issue 提案を明記"
 not_contains "$REF_LEDGER" '`Kind: keep` の閾値到達は Issue ではなく**定着提案**' \
   "Keep 卒業回路: ledger.md に Issue 化を禁じる旧 Keep 規定が復元されていない"
+
+# ── G. 振り返り直後の「作業のまとめ」と待ち/ブロック Issue 表記 ────────────────
+section_contains "$GIT_WORKFLOW" '### 最終出力: 作業のまとめ（振り返りの直後に常時出力）' \
+  '振り返りブロック（上の 1 行報告または `## セッション振り返り`）の**さらに直後**へ改行し、毎回簡潔な `## 作業のまとめ` を出力する' \
+  "作業のまとめ: git-workflow.md が振り返り直後の常時出力を定義"
+section_contains "$GIT_WORKFLOW" '### 最終出力: 作業のまとめ（振り返りの直後に常時出力）' \
+  '**`blocked` ラベル付与およびタイトル先頭 `【xxx待ち】`（日付は `YYYY-MM-DD`）反映の有無**を必ず明記する' \
+  "作業のまとめ: git-workflow.md が OPEN 残存 Issue の要因・blocked/タイトル反映有無を要求"
+section_contains "$GIT_WORKFLOW" '### 最終出力: 作業のまとめ（振り返りの直後に常時出力）' \
+  '判断・選択が必要な場合は選択肢を列挙し、**推奨選択肢と理由**を明示する' \
+  "作業のまとめ: git-workflow.md が選択肢時の推奨案と理由の明示を要求"
+section_contains "$WORKFLOW_PRINCIPLES" '### 原則1: ノンストップフロー（フルオート）' \
+  '→ 作業のまとめ（完了内容・Issue OPEN/CLOSED と要因・次アクション＋推奨選択肢）' \
+  "作業のまとめ: workflow-principles.md 原則 1 のフロー図へ作業のまとめを記載"
+contains "$SKILL" '簡潔な `## 作業のまとめ`' \
+  "作業のまとめ: retrospective SKILL.md が振り返り直後の作業のまとめを参照"
+section_contains "$REF_FILING" '## 振り返り直後の「作業のまとめ」' \
+  '振り返りブロックの行頭検出を壊さないよう**振り返り出力の直後へ改行して** `## 作業のまとめ` を続ける' \
+  "作業のまとめ: filing.md が Stop hook 行頭検出を壊さない配置を明記"
+section_contains "$CREATE_ISSUE_WRITING" '### 作業を始められる日' \
+  '**タイトル先頭に待ち表記を置く**' \
+  "待ち表記: writing.md がタイトル先頭の【xxx待ち】表記を定義"
+section_contains "$CREATE_ISSUE_WRITING" '### 作業を始められる日' \
+  '**タイトル内の日付フォーマットは `YYYY-MM-DD` に統一する**' \
+  "待ち表記: writing.md がタイトル内日付の YYYY-MM-DD 統一を定義"
 
 echo
 if [[ "$FAIL" -gt 0 ]]; then

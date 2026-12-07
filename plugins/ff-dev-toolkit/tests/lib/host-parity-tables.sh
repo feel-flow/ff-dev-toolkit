@@ -6,7 +6,7 @@
 # sentinel で各表を切り出す。**この表形式を知っているコードを 2 箇所へ写さない** —
 # 写すと sentinel の形・列の並び・バッククォート囲みの扱いが片方だけ変わり、
 # 「同じ表を読んでいるはずの 2 つの検査が別のものを読む」形でドリフトする。
-# 現在の consumer は host-route-parity と root-instructions-parity の 2 suite。
+# 現在の consumer は host-route-parity。
 #
 # 依存は awk のみ。渡す正規表現は ASCII だけで、表の中身（日本語を含む）は
 # 文字列比較か固定文字列でしか扱わないのでロケールに依存しない。

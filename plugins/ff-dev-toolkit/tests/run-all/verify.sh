@@ -154,7 +154,6 @@
 # run-all-not-depends: /README.md suite 自身の README（tests/run-all/README.md）を指すコメント
 # run-all-not-depends: /docs/04-quality/TESTING.md ランナーの案内文に出るパスの文字列を照合するだけで文書は読まない
 # run-all-not-depends: /AGENTS.md 一時リポジトリに書く probe と名簿の文字列比較だけで実物は読まない
-# run-all-not-depends: /CLAUDE.md 文書契約面の名簿の文字列比較だけで実物は読まない
 # run-all-not-depends: mcp/package.json コメントと名簿の文字列。実物の起動ガードは既定一覧でしか読まず本 suite はその手前で戻る
 # run-all-not-depends: mcp/package-lock.json 名簿の文字列比較だけで実物は読まない
 

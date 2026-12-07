@@ -462,7 +462,7 @@ if [[ -z "$MEASURED" ]]; then
                     "リポジトリ内でゲートを再実行するか、--measured で実測対象を明示すること"
   [[ -f "$RECORD_PATH" ]] \
     || undetermined "実測対象の記録がありません: ${RECORD_PATH}" \
-                    "実測対象を特定できないため、マージ前にゲートを再実行すること（記録はゲートの通過時に書かれる）"
+                    "別の checkout で既にゲートを回している場合は、再実行せずに先に finish.sh precheck <PR番号> --gate-record <記録のパス>（直接呼ぶなら --record <パス> --record-from-other-checkout）で記録を渡して照合すること。使える記録が無い場合は実測対象を特定できないため、マージ前にゲートを再実行すること（記録はゲートの通過時に書かれる）"
 
   RECORD_VERSION="$(sed -n 's/^RECORD_VERSION=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   [[ "$RECORD_VERSION" == "1" ]] \
@@ -570,7 +570,7 @@ if [[ -z "$MEASURED" ]]; then
     && "$RECORD_BRANCH" != "HEAD" && "$RECORD_BRANCH" != "(unknown)" \
     && "$RECORD_BRANCH" != "$CURRENT_BRANCH" ]]; then
     undetermined "記録は別ブランチのものです（記録: ${RECORD_BRANCH} / 現在: ${CURRENT_BRANCH}）" \
-                 "現在のブランチでゲートを再実行して記録を更新すること。別ブランチの記録だけでは実測後の push を判定できないため、マージは止めないが判定不能として報告すること"
+                 "別の checkout で既にゲートを回している場合は、再実行せずに先に finish.sh precheck <PR番号> --gate-record <記録のパス>（直接呼ぶなら --record <パス> --record-from-other-checkout）で記録を渡して照合すること。使える記録が無い場合は現在のブランチでゲートを再実行して記録を更新すること。別ブランチの記録だけでは実測後の push を判定できないため、マージは止めないが判定不能として報告すること"
   fi
 fi
 

@@ -538,15 +538,14 @@ NEIGHBOR_CLAUSE="近傍の設定ファイルの小変更も含む"
 OLD_INLINE_CONTRACT="10 行以内・同一ファイル・仕様判断不要"
 # 対象ファイル数を明示して固定する。生成対象が減ったときにループが黙って縮み、検査して
 # いないのに全 pass に見えるのを防ぐ。
-EXPECTED_INLINE_CONSUMERS=6
+EXPECTED_INLINE_CONSUMERS=5
 INLINE_CONSUMERS_SEEN=0
 for file in \
-  "$PLUGIN_ROOT/skills/setup-ai-config/SKILL.md" \
+  "$PLUGIN_ROOT/skills/init-agents-md/SKILL.md" \
   "$PLUGIN_ROOT/docs-template/SETUP_CLAUDE_CODE.md" \
   "$PLUGIN_ROOT/docs-template/05-operations/deployment/workflow-principles.md" \
-  "$PLUGIN_ROOT/tests/setup-ai-config/fixtures/expected/CLAUDE.md" \
-  "$PLUGIN_ROOT/tests/setup-ai-config/fixtures/expected/AGENTS.md" \
-  "$PLUGIN_ROOT/tests/setup-ai-config/fixtures/expected/.github/copilot-instructions.md"; do
+  "$PLUGIN_ROOT/tests/init-agents-md/fixtures/expected/AGENTS.md" \
+  "$PLUGIN_ROOT/tests/init-agents-md/fixtures/expected/.github/copilot-instructions.md"; do
   contains "$file" "$INLINE_CONTRACT" "生成・公開コンシューマーが軽微判定の契約行を保持: ${file#$REPO_ROOT/}"
   contains "$file" "$NEIGHBOR_CLAUSE" "近傍ファイル許容句を保持: ${file#$REPO_ROOT/}"
   not_contains "$file" "$OLD_INLINE_CONTRACT" "旧契約行の残骸なし: ${file#$REPO_ROOT/}"

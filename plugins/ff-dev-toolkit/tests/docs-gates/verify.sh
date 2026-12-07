@@ -1534,21 +1534,21 @@ fi
 # 実在する `docs/` 系で書く（`docs-template/` は consumer には無い）。
 f="SETUP_CLAUDE_CODE.md"
 
-# CLAUDE.md テンプレートの heredoc 本文だけを stdout に出す。
+# AGENTS.md テンプレートの heredoc 本文だけを stdout に出す。
 setup_claude_code_template() {
   awk '
-    /^cat > CLAUDE\.md << .EOF.$/ { inside = 1; next }
+    /^cat > AGENTS\.md << .EOF.$/ { inside = 1; next }
     inside && /^EOF$/ { inside = 0; next }
     inside { print }
   ' "$DOCS/$f"
 }
 
 if [ ! -f "$DOCS/$f" ]; then
-  bad "CLAUDE.md テンプレートの実測記録先規範 — 対象ファイルがありません: $f"
+  bad "AGENTS.md テンプレートの実測記録先規範 — 対象ファイルがありません: $f"
 else
   scc_template="$(setup_claude_code_template)"
   if [ -z "$scc_template" ]; then
-    bad "CLAUDE.md テンプレートの heredoc を切り出せない（cat > CLAUDE.md << 'EOF' … EOF が壊れている）"
+    bad "AGENTS.md テンプレートの heredoc を切り出せない（cat > AGENTS.md << 'EOF' … EOF が壊れている）"
   else
     scc_section="$(printf '%s\n' "$scc_template" | awk '
       /^## 実測の記録先$/ { inside = 1; next }
@@ -1767,8 +1767,8 @@ else
       '未コミット差分 0 件（clean）を回収の根拠にせず' \
       '義務本文そのもの'
     # 作業ファイルの置き場（OBS-039 / OBS-149）。正本節の文言は contracts/delegation-scratchpad.tsv が
-    # 固定し、ここは入口（AGENTS.md / CLAUDE.md）の単一参照行に正本パス + 節名 + 3義務が揃うこととパスの実測を受け持つ。
-    for _wf_entry in AGENTS.md CLAUDE.md; do
+    # 固定し、ここは単一入口（AGENTS.md）の単一参照行に正本パス + 節名 + 3義務が揃うこととパスの実測を受け持つ。
+    for _wf_entry in AGENTS.md; do
       _wf_rules="$(section_scope_extract "$REPO_ROOT_DIR/$_wf_entry" "$DELEG_AGENTS_HEADING" 2>/dev/null)" || _wf_rules=""
       if [ -z "$_wf_rules" ]; then
         bad "${_wf_entry} の開発ルール節を切り出せません（作業ファイル置き場契約の到達点を測れません）"
@@ -1828,9 +1828,9 @@ deleg_must_contain_section_file "$PLUGIN_ROOT/skills/multi-implement/SKILL.md" '
 deleg_must_contain_section_file "$PLUGIN_ROOT/skills/multi-implement/SKILL.md" '## 重要ルール'   '実値へ置き換えて委譲プロンプトへ載せる。呼出形式の変更後も'   'multi-implement が隔離先コマンド定型文の転記を義務にする'
 deleg_must_contain_section_file "$PLUGIN_ROOT/skills/multi-implement/SKILL.md" '## 重要ルール'   '配下の固有作業ディレクトリを含む'   'multi-implement が隔離先コマンド定型文に永続作業ディレクトリの実値展開を含める'
 if [ ! -f "$REPO_AGENTS" ] && [ ! -f "$REPO_TESTING" ]; then
-  ok '隔離先コマンド契約のroot両入口検査は適用外（リポジトリ正本docsを持たない配布先）'
+  ok '隔離先コマンド契約のroot入口検査は適用外（リポジトリ正本docsを持たない配布先）'
 else
-  for command_form_entry in AGENTS.md CLAUDE.md; do
+  for command_form_entry in AGENTS.md; do
     deleg_must_contain_section_file "$REPO_ROOT_DIR/$command_form_entry" "$DELEG_AGENTS_HEADING"       "](plugins/ff-dev-toolkit/docs-template/05-operations/deployment/$command_form_anchor)"       "$command_form_entry が隔離先コマンド契約の正確な節を参照する"
     deleg_must_contain_section_file "$REPO_ROOT_DIR/$command_form_entry" "$DELEG_AGENTS_HEADING"       '実値へ置き換えて委譲プロンプトへ載せる**。呼出形式を変えても'       "$command_form_entry が隔離先コマンド定型文の転記を義務にする"
     deleg_must_contain_section_file "$REPO_ROOT_DIR/$command_form_entry" "$DELEG_AGENTS_HEADING"       '配下の固有作業ディレクトリを含む'       "$command_form_entry が隔離先コマンド定型文に永続作業ディレクトリの実値展開を含める"

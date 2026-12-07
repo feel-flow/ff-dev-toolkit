@@ -11,7 +11,7 @@ from pathlib import Path
 
 CONTROLS = set('ace-curate close-issue create-issue init-docs knowledge-lookup '
                'merge-cleanup multi-review out-of-scope-issue refine-issue '
-               'retrospective setup-ai-config setup-github-labels workflow-doctor'.split())
+               'retrospective init-agents-md setup-github-labels workflow-doctor'.split())
 GH = re.compile(r'(?<![\w/-])gh(?![\w/-])')
 MARKER = re.compile(r'^\s*<!--([0-9a-f]{16})-->$')
 NOTE = re.compile(r'^\s*(MCP|分類): (.+)$')

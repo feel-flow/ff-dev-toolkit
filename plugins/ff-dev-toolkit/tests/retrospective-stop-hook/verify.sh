@@ -699,6 +699,22 @@ assert_silent_success "stop_hook_active=true は再継続せず終了を許可"
 run_hook "$DONE_INPUT"
 assert_silent_success "最終応答に振り返り結果があれば secondary guard が終了を許可"
 
+DONE_WITH_SUMMARY_INPUT='{"hook_event_name":"Stop","session_id":"s1","turn_id":"t2","stop_hook_active":false,"last_assistant_message":"振り返り: 改善候補なし\n\n## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み\n- Issue の状態: 対象 Issue CLOSED\n- 次のアクション: なし"}'
+run_hook "$DONE_WITH_SUMMARY_INPUT"
+assert_silent_success "振り返り1行報告の直後に「## 作業のまとめ」が続いても終了を許可"
+
+DONE_SECTION_WITH_SUMMARY_INPUT='{"hook_event_name":"Stop","session_id":"s1","turn_id":"t2","stop_hook_active":false,"last_assistant_message":"## セッション振り返り\n\n1. 提案タイトル\n\n## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み"}'
+run_hook "$DONE_SECTION_WITH_SUMMARY_INPUT"
+assert_silent_success "「## セッション振り返り」の直後に「## 作業のまとめ」が続いても終了を許可"
+
+SUMMARY_ONLY_INPUT='{"hook_event_name":"Stop","session_id":"s1","turn_id":"t2","stop_hook_active":false,"last_assistant_message":"## 作業のまとめ\n- 完了したこと: 対象 PR マージ済み"}'
+run_hook "$SUMMARY_ONLY_INPUT"
+if [ "$RC" -eq 0 ] && [ -z "$ERR" ] && printf '%s' "$OUT" | jq -e '.decision == "block"' >/dev/null 2>&1; then
+  ok "「## 作業のまとめ」単独では振り返り完了とみなさず継続を要求"
+else
+  bad "「## 作業のまとめ」単独で継続を要求しなかった: exit=$RC output=[$OUT] stderr=[$ERR]"
+fi
+
 run_hook "$FIRST_INPUT" off
 assert_silent_success "RETROSPECTIVE_MODE=off は自動振り返りを無効化"
 

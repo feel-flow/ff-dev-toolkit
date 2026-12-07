@@ -70,7 +70,7 @@ fi
 #    Epic を照会して、該当領域だと確信できる場合に限り follow-up Issue 本文へ Epic 番号を
 #    記載する（Epic 側のチェックリストへ追記する場合は、既存 Issue 本文の全置換を伴う）。
 #    `bundle` も同様に挙動を変える（`create-issue --bundle` が付与し、`out-of-scope-issue` が
-#    open な bundle を統合先として先に探す）。残る 13 件は分類が増えるだけで、他スキルの分岐を
+#    open な bundle を統合先として先に探す）。残る 14 件は分類が増えるだけで、他スキルの分岐を
 #    開かない。この 2 件を作りたくない場合、本スクリプトには除外オプションが無く、この定義
 #    ブロックを編集すると github-setup.md との 3 箇所照合が赤になる。github-setup.md の手動
 #    セットアップ例から epic / bundle の行を除いて実行すること。
@@ -89,7 +89,8 @@ refactor|D4C5F9|リファクタリング（機能変更なし）
 chore|BFD4F2|保守タスク（依存更新・ビルド・CI・開発ツール）
 testing|C2E0C6|テスト整備（テストの追加・修正・検出力強化）
 epic|5319E7|親 Issue（複数の子 Issue を束ねる大枠）
-bundle|CFE8FF|着手単位（子 Issue を全件 1 ブランチ・1 PR で束ねて対応する。epic は入れ物、bundle は着手単位）'
+bundle|CFE8FF|着手単位（子 Issue を全件 1 ブランチ・1 PR で束ねて対応する。epic は入れ物、bundle は着手単位）
+blocked|B91C1C|外部待ち・前提条件待ち等で着手またはクローズがブロック中'
 # LABEL_DEFS_END
 
 # ---- 実在確認（信用できない一覧では作成しない） --------------------------------

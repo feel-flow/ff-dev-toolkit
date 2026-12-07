@@ -1,5 +1,5 @@
 {
-  "description": "ff-dev-toolkit の hook 定義。SessionStart（更新通知・自動更新・スキル/レビュアー名簿ドリフト検査）、UserPromptSubmit/Stop（自動振り返り・決定木ルーティングと葉の到達記録）、PreToolUse（Bash 18 ガードの並行集約入口 run-bash-hooks.sh、GitHub MCP 5 ガード、レビュー/全件ゲート走行中の作業ツリー凍結、.sh 保存時検査、工数・指示バイト記録）、PostToolUse（zsh 展開・ff-effort/知見検索通知）、SubagentStart/Stop・PermissionDenied（レビューレーン管理）を登録。各 hook の判定規則・抜け道・無効化（FF_DEV_TOOLKIT_SKIP）の詳細は各 hooks/*.sh のヘッダと README を参照。",
+  "description": "ff-dev-toolkit の hook 定義。SessionStart（更新通知・自動更新・AGENTS.md 検査・スキル/レビュアー名簿ドリフト検査）、UserPromptSubmit/Stop（自動振り返り・決定木ルーティングと葉の到達記録）、PreToolUse（Bash 18 ガードの並行集約入口 run-bash-hooks.sh、GitHub MCP 5 ガード、レビュー/全件ゲート走行中の作業ツリー凍結、.sh 保存時検査、工数・指示バイト記録）、PostToolUse（zsh 展開・ff-effort/知見検索通知）、SubagentStart/Stop・PermissionDenied（レビューレーン管理）を登録。各 hook の判定規則・抜け道・無効化（FF_DEV_TOOLKIT_SKIP）の詳細は各 hooks/*.sh のヘッダと README を参照。",
   "hooks": {
     "PreToolUse": [
       {
@@ -184,6 +184,12 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/check-review-roster-drift.sh\"",
             "timeout": 5,
             "statusMessage": "レビュー担当の登録と実体を照合"
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/check-agents-md.sh\"",
+            "timeout": 5,
+            "statusMessage": "共通入口 AGENTS.md の存在と隠蔽を確認"
           },
           {
             "type": "command",

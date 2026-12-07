@@ -15,7 +15,9 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CONSUMER="$PLUGIN_ROOT/tests/retrospective-stop-hook/verify.sh"
 # 同一 private と外部公開の承認境界を測る10件と、壁時計が戻る回の再現 4 件（Issue `#2020`）を含む。
 # 再現は bash 3.2 の時間切れ rc 1 を包みで正規化するので、/bin/bash の版に依らず件数は同じ（Issue `#2711`）。
-EXPECTED_CONSUMER_CHECKS=159
+# 振り返りの直後に置く「## 作業のまとめ」が完了検出を壊さないこと（まとめだけでは完了とみなさないことを含む）を測る 3 件（Issue `#3180`）を含む。
+# この selftest は既定（fast）の全件ゲートから除外されるので、consumer の検査を増減したら本値も同じ PR で直す（Issue `#3191`）。
+EXPECTED_CONSUMER_CHECKS=162
 
 command -v perl >/dev/null 2>&1 || { echo "○ skip: perl が無いため retrospective Stop hook self-test をスキップ"; exit 0; }
 # rc=0 でも -d を検査する — 2>&1 の合流は「成功 + stderr 警告」の環境で変数へ

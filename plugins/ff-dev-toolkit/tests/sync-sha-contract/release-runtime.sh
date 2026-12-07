@@ -105,9 +105,34 @@ write_stub() { # $1=path（中身は stdin）
 . "$SCRIPT_DIR/release-gate-mode-runtime.sh"
 
 # gh: Release 一覧・作成・最新・公開時刻と、同期提案 hook の PR 照会だけを受ける。想定外は大声で落ちる。
+# preflight の能力確認（gh api --help / gh --version。Issue `#3177`）も受ける。既定の help の行は実 gh 2.106.1 の
+# 出力（真偽値フラグを `--slurp[=true|false]` と書く）をそのまま写し、gh.plain-slurp は実 gh 2.83.2 の `--slurp` と
+# 空白の形を出す（どちらも対応あり。Issue `#3188`）。state ファイルで非対応（flag 行が無い・説明文と例にだけ出る・
+# `--slurp-pages` のように名前が続く別のフラグだけ）と判定不能（非 0・空出力）を作る。
 write_stub "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$RELEASE_RT_STATE/gh.log"
+if [[ "$*" == "api --help" ]]; then
+  [[ ! -f "$RELEASE_RT_STATE/gh.help-fail" ]] || { echo 'gh: help is unavailable' >&2; exit 1; }
+  [[ ! -f "$RELEASE_RT_STATE/gh.help-empty" ]] || exit 0
+  if [[ -f "$RELEASE_RT_STATE/gh.plain-slurp" ]]; then
+    printf '%s\n' 'FLAGS' '      --paginate              Make additional HTTP requests to fetch all pages of results'
+  else
+    printf '%s\n' 'FLAGS' '      --paginate[=true|false]                 Make additional HTTP requests to fetch all pages of results'
+  fi
+  if [[ -f "$RELEASE_RT_STATE/gh.prose-slurp" ]]; then
+    printf '%s\n' 'JSON array or object. Pass `--slurp` to wrap all pages of JSON arrays or objects' \
+      "  \$ gh api graphql --paginate --slurp -f query='"
+  elif [[ -f "$RELEASE_RT_STATE/gh.slurp-prefix" ]]; then
+    printf '%s\n' '      --slurp-pages[=true|false]              Fixture: a different flag whose name only begins with --slurp'
+  elif [[ -f "$RELEASE_RT_STATE/gh.plain-slurp" ]]; then
+    printf '%s\n' '      --slurp                 Use with "--paginate" to return an array of all pages of either JSON arrays or objects'
+  elif [[ ! -f "$RELEASE_RT_STATE/gh.no-slurp" ]]; then
+    printf '%s\n' '      --slurp[=true|false]                    Use with "--paginate" to return an array of all pages of either JSON arrays or objects'
+  fi
+  exit 0
+fi
+if [[ "$*" == --version ]]; then printf '%s\n' 'gh version 2.45.0 (fixture)'; exit 0; fi
 case "$1 $2" in
   "api --paginate") cat "$RELEASE_RT_STATE/releases" 2>/dev/null; exit 0 ;;
   "release create")

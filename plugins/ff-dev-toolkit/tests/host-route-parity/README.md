@@ -11,7 +11,7 @@
 
 | 経路 | 書き漏らすとどうなるか |
 |---|---|
-| ルート指示文書（`AGENTS.md` と `CLAUDE.md`） | Claude Code は `CLAUDE.md` しか自動で読まず、他 2 ホストは `AGENTS.md` を読むので、片方だけに書いた規定はもう片方のホストへ 1 行も届かない。逆にここで宣言していないホスト固有名の指示文書を新設すると、そのホストだけに届く規定を作れる |
+| ルート指示文書（`AGENTS.md`） | Claude Code v2.1.277 以降を含め全 4 ホストが `AGENTS.md` を読む（ADR-099）。宣言していないホスト固有名の指示文書（`CLAUDE.md` / `GEMINI.md` 等）を新設すると、そのホストだけに届く規定や Claude Code のフォールバック隠蔽を生む |
 | repo-local スキル入口（`.claude/skills` と `.agents/skills`） | 片側だけに置いたスキルは、もう一方のホストから**見えない**（Codex は `.claude/skills` を探索しない） |
 | 配布スキル（`skills/*/SKILL.md`） | marketplace 経由の全ホストに届く正本。ここだけに書いた規定は、同梱ドキュメントの読者には届かない |
 | 配布ドキュメント（`docs-template/05-operations/deployment/`） | 利用者と委譲先エージェントが読む正本節。ここから消えた契約は、委譲プロンプトへ常置されなくなる |
@@ -29,7 +29,7 @@
 5. 対象ホストはいずれも**最低 1 経路から届く**こと
 6. `routes` の `root-instructions` が、リポジトリ直下に実在するホスト指示文書と**一致**する（両方向）。
    候補名簿はファイル形とディレクトリ形の両方を持ち（Cursor の現行 Project Rules は `.cursor/rules/`、
-   `.cursorrules` は後方互換）、実在判定は `-e` で行う
+   `.cursorrules` は後方互換）、実在判定は `-e` で行う。あわせて `AGENTS.md` が通常ファイル（非 symlink）であること・廃止済み `host-specific` マーカーが残っていないこと・単体および `@[label](relpath)` 展開後 24,000 bytes 未満であること（Google Antigravity 切り詰め対策、ADR-091 / ADR-099）を検査する
 7. repo-local スキルの集合が正本側と Codex 入口で**一致**し、Codex 入口が正本への相対 symlink で、
    同一の `SKILL.md` を指すこと。**壊れた symlink も列挙に残す**（`-e` はリンク先を追うので、
    `-L` を or で足さないと宙に浮いた入口が集合照合からも symlink 検査からも消えて緑になる）
@@ -62,10 +62,7 @@
 （届け先が入れ子のとき）は、余った側が「対応づかない」形でしか現れず原因が読めないので
 名指しで赤にする。
 
-1 経路 1 ファイルで固定していた頃は、`root-instructions` のように届け先が 2 つある経路で
-**片方に書いてあれば緑**になった。2026-09-15 の実測では、5 契約の検出語をどれも含まない
-スタブ `CLAUDE.md` を置いた状態で全 33 件 pass している。2 文書の**記載一致**そのものは
-`root-instructions-parity` suite が別に見る（契約表に行の無い規定はあちらが受ける）。
+1 経路 1 ファイルで固定していた頃は、複数届け先を持つ経路で**片方に書いてあれば緑**になる問題があった。届け先ごとの 1:1 検証により、すべての届け先に検出語が実在することを担保する（旧 2 入口同期 `root-instructions-parity` は `CLAUDE.md` 廃止に伴い本 suite へ統合した。ADR-099）。
 
 経路配下の hit を合算しない理由: 合算すると**正本節を消しても、同じ経路の別ファイルに残った
 参照文で緑になる**。実測でも `deployment-docs` 経路の正本節は 1 ファイルの見出しだが、同じ経路の
@@ -115,8 +112,7 @@ needle を足したら、対応する変異を手で当てて red を確認す�
 | `docs/` があるのに正本表を消す | 「正本表が見つかりません」で exit 1（skip ではない） |
 | `contracts` の正本ファイルから検出語だけを落とす（同じ経路の別ファイルには残す） | 「正本ファイル … にありません」で red |
 | `contracts` の正本ファイルを、宣言した経路のどの届け先配下でもないパスへ差し替える | 抜けた届け先の「正本ファイルがありません」+ 差し替えたファイルの「宣言した経路の届け先配下にありません」の **`✗` 2 行**で red |
-| `contracts` の正本ファイルから 2 届け先のうち片方（`CLAUDE.md`）を落とす | 「届け先と正本ファイルの件数が違います」で red |
-| 2 届け先のうち片方（`CLAUDE.md`）からだけ契約の検出語を落とす | 「`root-instructions` の届け先 `CLAUDE.md` から消えています」で red（`root-instructions-parity` は host-specific 区間内の差を見ないので green のまま = この赤は本 suite 固有） |
+| `AGENTS.md` を 24,000 bytes 以上にする、または `CLAUDE.md` を再作成する | 上限超過または `root-instructions` 集合不一致で red |
 | `contracts` の正本ファイルへ同じ届け先のファイルを 2 件書く（もう片方の届け先を潰す） | 「届け先 … 配下に正本ファイルが 2 件あります」+ 潰した届け先の「正本ファイルがありません」の **`✗` 2 行**で red。配下にあるファイルを「配下にありません」とは報告しない |
 | Codex 入口の symlink の向き先を実在しないパスへ（壊れた symlink にする） | 「正本と同一の `SKILL.md` を参照していません」で red |
 | 入口検査スクリプトを改名し、`asymmetries` 表の一次情報はそのままにする | 「入口検査スクリプトが実在しません」+ 一次情報の不在で red（skip しない） |
@@ -141,9 +137,7 @@ needle を足したら、対応する変異を手で当てて red を確認す�
 - `tests/lib/cli-registry-parser.sh`: `hosts` 表と `ALL_CLIS` の集合一致に使う CLI レジストリの
   静的パーサ。`cli-registry-completeness` / `adapter-sandbox-contract` も使う
 - `tests/lib/host-parity-tables.sh`: `HOST-PARITY.md` の 4 表のリーダー（sentinel の切り出し・
-  行と列の分解・経路 ID からの引き当て）。`root-instructions-parity` と共有する。表形式を知って
-  いるコードを 2 箇所へ写さないためのもので、写すと「同じ表を読んでいるはずの 2 つの検査が
-  別のものを読む」形でドリフトする
+  行と列の分解・経路 ID からの引き当て）
 
 正本表・repo-local スキル入口・入口検査スクリプトはいずれも**開発元リポジトリにしか無い**。
 配布先 checkout（repository 直下に `docs/` が無い）では行頭 `○ skip` + exit 0 で

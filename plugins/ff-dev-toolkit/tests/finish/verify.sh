@@ -44,7 +44,7 @@
 #               ルールによる拒否の切り分け）は bare origin と pre-receive hook で実測する
 #   SKILL 本線バイト上限 — 本線を 20,000 バイト以下へ畳んだスキルの名簿（尾の 4 本 close-issue /
 #               merge-cleanup / ace-curate / retrospective と、先行して畳んだ validate-docs /
-#               out-of-scope-issue / spec-driven / setup-ai-config / create-issue / refine-issue）の
+#               out-of-scope-issue / spec-driven / init-agents-md / create-issue / refine-issue）の
 #               SKILL.md が上限内であること。
 #               汎用の検査は本 suite の 1 箇所だけが持つ（各 suite へ複製しない。個別の検査が残る
 #               suite はそのまま）
@@ -928,6 +928,12 @@ if [ "$RC" -eq 2 ] && has_line "$OUT" "FRESH_STATUS=2" && has_line "$OUT" "RERUN
   ok "C1: 実測の記録が無い回は rc 2・RERUN_FULL_GATE=yes で判定不能を名指しし、MERGE_COMMAND も出す"
 else
   bad "C1: 記録不在の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+if has_text "$OUT" "FRESH_ACTION=別の checkout で既にゲートを回している場合は、再実行せずに先に finish.sh precheck <PR番号> --gate-record <記録のパス>" \
+  && has_text "$ERR" "別の checkout に有効な記録がある場合は再実行せずに先に上の FRESH_ACTION（--gate-record）で照合する"; then
+  ok "C1b: 記録不在の FRESH_ACTION と stderr 復帰案内が再実行より先に --gate-record 照合を案内する"
+else
+  bad "C1b: 記録不在の別 checkout 案内が違う: ${OUT} / ${ERR}"
 fi
 if has_line "$OUT" "CLOSES=owner/repo#7" && ! has_line "$OUT" "REFS=" && has_line "$OUT" "AUTO_CLOSE_UNRELIABLE=0" \
   && has_line "$OUT" "KEYWORD_GATE=none" && has_line "$OUT" "MERGE_MESSAGE_GATE=not-required"; then
@@ -1857,20 +1863,23 @@ write_pr_json "Closes #${PRN}" '[]'
 record partial --suites alpha --covers-diff "$BASE_OID"
 sed 's/^DIRTY=no$/DIRTY=yes/' "$WORK_REC" >"$TMP/rec-dirty" && cp "$TMP/rec-dirty" "$WORK_REC"
 run_finish "$WORK" precheck 7
+d3i_recovery="$(printf '%s\n' "$ERR" | grep '^  復帰:' || true)"
 if [ "$RC" -eq 2 ] && has_line "$OUT" "RERUN_FULL_GATE=yes" && has_text "$OUT" "汚れていました" \
-  && ! has_text "$OUT" "導入先の判定で差分を覆っている" && ! has_text "$OUT" "DIFF_COVERED=yes"; then
-  ok "D3i: 汚れた木の印付き部分実行は回し直す（被覆にしない）"
+  && ! has_text "$OUT" "導入先の判定で差分を覆っている" && ! has_text "$OUT" "DIFF_COVERED=yes" \
+  && [ -n "$d3i_recovery" ] && ! has_text "$d3i_recovery" "--gate-record"; then
+  ok "D3i: 汚れた木の印付き部分実行は回し直す（被覆にせず --gate-record 案内も混ぜない）"
 else
-  bad "D3i: 汚れた木 × 印の扱いが違う（rc=${RC}）: ${OUT}"
+  bad "D3i: 汚れた木 × 印の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 record partial --suites alpha --covers-diff "$BASE_OID"
 sed -e 's/^DIRTY=.*/DIRTY=no/' -e 's/^BRANCH=.*/BRANCH=wt-elsewhere/' "$WORK_REC" >"$TMP/rec-other" && cp "$TMP/rec-other" "$WORK_REC"
 run_finish "$WORK" precheck 7
 if [ "$RC" -eq 2 ] && has_line "$OUT" "RERUN_FULL_GATE=see-action" && has_text "$OUT" "記録は別ブランチのものです" \
-  && ! has_text "$OUT" "導入先の判定で差分を覆っている" && ! has_text "$OUT" "DIFF_COVERED=yes"; then
-  ok "D3j: 別ブランチの印付き部分実行は被覆にせず see-action"
+  && ! has_text "$OUT" "導入先の判定で差分を覆っている" && ! has_text "$OUT" "DIFF_COVERED=yes" \
+  && has_text "$ERR" "別の checkout に有効な記録がある場合は再実行せずに先に上の FRESH_ACTION（--gate-record）で照合する"; then
+  ok "D3j: 別ブランチの印付き部分実行は被覆にせず see-action で --gate-record 優先案内を出す"
 else
-  bad "D3j: 別ブランチ × 印の扱いが違う（rc=${RC}）: ${OUT}"
+  bad "D3j: 別ブランチ × 印の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 record unverified --unverified-steps "test:review-cli-config"
 sed 's/^DIRTY=no$/DIRTY=yes/' "$WORK_REC" >"$TMP/rec-unv-dirty" && cp "$TMP/rec-unv-dirty" "$WORK_REC"
@@ -3203,7 +3212,7 @@ cp "$TMP/idf-s.bak" "$ROOT/scripts/lib/commit-identity-functions.sh"
 echo
 echo "== L. SKILL.md 本線のバイト上限 =="
 SKILL_BYTE_LIMIT=20000
-SKILL_ROSTER="close-issue merge-cleanup ace-curate retrospective validate-docs out-of-scope-issue spec-driven setup-ai-config create-issue refine-issue"
+SKILL_ROSTER="close-issue merge-cleanup ace-curate retrospective validate-docs out-of-scope-issue spec-driven init-agents-md create-issue refine-issue"
 check_skill_bytes() { # <skills dir> → 違反があれば 1
   local name bytes rc=0
   for name in $SKILL_ROSTER; do
