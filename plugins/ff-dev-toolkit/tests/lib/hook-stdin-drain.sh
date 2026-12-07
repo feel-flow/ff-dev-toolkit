@@ -87,7 +87,7 @@ ff_hook_stdin_drain_scan() { # <plugin root>
         gsub(/["\047]/, " ", line)
         n = split(line, w, /[[:space:]]+/)
         for (i = 1; i <= n; i++) {
-          if (w[i] ~ /\.sh$/) { print w[i]; exit }
+          if (!done && w[i] ~ /\.sh$/) { print w[i]; done = 1; break }
         }
       }')"
     if [ -z "$base" ]; then
@@ -106,15 +106,16 @@ ff_hook_stdin_drain_scan() { # <plugin root>
 
     eff="$(_ff_hook_effective_lines "$file")"
     local gate_line drain_line cat_line
-    gate_line="$(printf '%s\n' "$eff" | awk -F'\t' '$2 ~ /asdd-hook-gate\.sh/ { print $1; exit }')"
+    gate_line="$(printf '%s\n' "$eff" | awk -F'\t' '!done && $2 ~ /asdd-hook-gate\.sh/ { print $1; done = 1 }')"
     # `-d ''` / `-d ""`（空の区切り）だけを drain と認める。リダイレクト付きの read は
     # stdin ではなく別の入力を読んでいるので数えない。
     drain_line="$(printf '%s\n' "$eff" | awk -F'\t' '
+      !done &&
       $2 ~ /(^|[[:space:]])read([[:space:]]+-[A-Za-z]+)*[[:space:]]/ &&
       $2 ~ /-[A-Za-z]*d[[:space:]]*(\047\047|"")([[:space:]]|$)/ &&
-      $2 !~ /<[[:space:]]*[(<]/ && $2 !~ /done[[:space:]]*</ && $2 !~ /[[:space:]]<[[:space:]]/ { print $1; exit }
+      $2 !~ /<[[:space:]]*[(<]/ && $2 !~ /done[[:space:]]*</ && $2 !~ /[[:space:]]<[[:space:]]/ { print $1; done = 1 }
     ')"
-    cat_line="$(printf '%s\n' "$eff" | awk -F'\t' '$2 ~ /^[[:space:]]*[A-Za-z_][A-Za-z_0-9]*=.*\$\(cat([[:space:]]|\))/ { print $1; exit }')"
+    cat_line="$(printf '%s\n' "$eff" | awk -F'\t' '!done && $2 ~ /^[[:space:]]*[A-Za-z_][A-Za-z_0-9]*=.*\$\(cat([[:space:]]|\))/ { print $1; done = 1 }')"
 
     if [ -z "$gate_line" ]; then
       echo "VIOLATION: $base — ASDD ゲートへの言及がありません（契約の適用位置を判定できないため緑にしません）"

@@ -390,7 +390,7 @@ grep -n "return " src/render.ts
 1. staged された `*.sh` に対する mbcs-guard / exit-code-guard の単体チェック
 2. staged ファイルの**種別**（配布 Markdown / 公開同期対象 / shell / docs 仕様文書）から**固定表**で決まる静的 suite のプリフライト。本テンプレートのソースリポジトリでは `docs-gates` / `plugin-root-contract` / `skill-references-existence` / `sync-forbidden-patterns` / `skill-count-consistency` / `run-all` / `shellcheck` / `docs-version-changelog` / `docs-frontmatter-repo` を単体で回す。断片をstageした回だけ `changelog-fragments` も回す。名簿のSKILL本線は既存suiteの上限/名簿定義を読む軽量検査でindexのバイト数を測り、上限超過・判定不能ではcommitへ進まない。あわせて version claim の再生成漏れと、公開対象を変えたのに `changelog.d/` 断片が無い状態を見る
 
-3. staged の `tests/<名>/verify.sh` に対する `<名>-selftest/verify.sh` の単体実行。高速モードと同じ接尾辞・consumer の実在から導出し、名簿や `tests/lib` の依存推測は持たない。selftest 名・単体コマンド・緑/赤の結果を報告に残すまで違反なしとしない。対が無い回は対象なし、未実行・SKIP・取得失敗・内容不一致は未検査として commit へ進まない。実行手順は `/pre-commit-check` の「変更 suite の対の selftest」を参照する。
+3. staged の `tests/<名>/verify.sh` に対する `<名>-selftest/verify.sh` の単体実行（手順 8 の判定器 `precommit_suites_scan` があわせて導出・実行する）。高速モードと同じ接尾辞・consumer の実在から導出し、名簿や `tests/lib` の依存推測は持たない。selftest 名・単体コマンド・緑/赤の結果を報告に残すまで違反なしとしない。対が無い回は対象なし、未実行・SKIP・取得失敗・内容不一致は未検査として commit へ進まない。詳細は `/pre-commit-check` の「変更 suite の対の selftest」を参照する。
 
 これを飛ばすと、同じ違反が全件ゲート（`run-all.sh` の 1 周、約 10 分）まで到達して初めて赤になる。**プリフライトは全件ゲートを置き換えない** — 全件ゲートは従来どおり全件で回し、プリフライトはその手前へ追加で置く安い先行検査である（回す suite を絞り込む仕組みではない）。なお、定期全件の安全網を持つプロジェクトで Tier 1 局所変更の全件ゲートを代替するのはプリフライトではなく、変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）と定期全件の組である（[workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
 

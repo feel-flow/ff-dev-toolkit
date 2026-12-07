@@ -251,6 +251,25 @@ fixture
    out=run('finish.sh',['knowledge-commit','probe','--github-input',index([entry('knowledge.repo',{},f/'repo.json','probe'),cl,ru])],cwd=root)
    check(('protection='+want+' ').encode() in out,'central probe '+kind)
   # Real Git push is to an isolated bare repository; CI comes only after it.
+  # Protected default branch via file probe must stop before git push (rc 3, bare unchanged).
+  (root/'seed').write_text('knowledge-protected\n');g('add','seed');g('commit','-m','knowledge: protected fixture')
+  bare_before=subprocess.check_output([str(b/'git'),'-C',str(t/'finish-probe.git'),'rev-parse','develop'],env=env,text=True).strip()
+  prot_classic=put('classic-protected.json',{'required_pull_request_reviews':{'required_approving_review_count':1},'required_status_checks':None,'restrictions':None,'required_signatures':{'enabled':False},'lock_branch':{'enabled':False}})
+  ix_prot=index([entry('knowledge.repo',{},f/'repo.json','probe'),entry('knowledge.classic-protection',{'branch':'develop'},prot_classic,'probe',http_status=200),entry('knowledge.rulesets',{'branch':'develop'},f/'rules.json','probe')])
+  out=run('finish.sh',['knowledge-commit','push','--github-input',ix_prot],cwd=root,expected=3)
+  bare_after=subprocess.check_output([str(b/'git'),'-C',str(t/'finish-probe.git'),'rev-parse','develop'],env=env,text=True).strip()
+  check(b'KNOWLEDGE_PUSH=protected' in out and bare_before==bare_after,'finish file-probed protected push stops before git push')
+  # When push destination is rewritten to a different repository (pushInsteadOf), do not apply origin's protected data.
+  fake_ssh=t/'fake-ssh.sh'
+  fake_ssh.write_text('#!/bin/bash\nfor arg in "$@"; do case "$arg" in *git-upload-pack*) exec '+shlex.quote(str(b/'git'))+' upload-pack '+shlex.quote(str(t/'finish-probe.git'))+' ;; *git-receive-pack*) exec '+shlex.quote(str(b/'git'))+' receive-pack '+shlex.quote(str(t/'finish-probe.git'))+' ;; esac; done\nexit 99\n')
+  fake_ssh.chmod(0o755)
+  g('config','url.git@github.com:fork/repo.git.pushInsteadOf','https://github.com/example/repo')
+  env['GIT_SSH_COMMAND']=str(fake_ssh)
+  out=run('finish.sh',['knowledge-commit','push','--github-input',ix_prot],cwd=root,expected=0)
+  env.pop('GIT_SSH_COMMAND')
+  g('config','--unset-all','url.git@github.com:fork/repo.git.pushInsteadOf')
+  bare_rewritten=subprocess.check_output([str(b/'git'),'-C',str(t/'finish-probe.git'),'rev-parse','develop'],env=env,text=True).strip()
+  check(b'KNOWLEDGE_PUSH=ok' in out and bare_rewritten!=bare_before,'finish file-probed push skips mismatched pushInsteadOf protection')
   (root/'seed').write_text('knowledge\n');g('add','seed');g('commit','-m','knowledge: fixture');sha=g('rev-parse','HEAD')
   ci=put('ci.json',[{'status':'completed','conclusion':'success','workflowName':'gate','headSha':'0'*40}]);ix=index([entry('knowledge.ci',{'branch':'develop','limit':5,'pushed_sha':sha},ci,'after-push')]);out=run('finish.sh',['knowledge-commit','push','--github-input',ix],cwd=root);check(b'KNOWLEDGE_PUSH=ok' in out and b'\tother' in out and b'this-push' not in out,'finish delivered push does not claim other SHA CI')
   (root/'seed').write_text('knowledge2\n');g('add','seed');g('commit','-m','knowledge: next');out=run('finish.sh',['knowledge-commit','push','--github-input',index([])],cwd=root);check(b'KNOWLEDGE_PUSH=ok' in out and b'KNOWLEDGE_CI=(unavailable)' in out,'finish delivered push survives optional missing CI')
@@ -267,11 +286,16 @@ fixture
   (root/'seed').write_text('knowledge3\n');g('add','seed');g('commit','-m','knowledge: PR');sha=g('rev-parse','HEAD');title='knowledge: exact title';body='line1\nline2';branch='chore/knowledge-fixture'
   out=run('finish.sh',['knowledge-commit','pr','--github-input',index([]),'--branch',branch,'--title',title,'--body',body],cwd=root,expected=2)
   plans=[json.loads(x[5:]) for x in out.decode().splitlines() if x.startswith('PLAN:')];check(len(plans)==1 and plans[0]['arguments']=={'head':branch,'base':'develop','title':title,'body':body,'head_sha':sha} and b'KNOWLEDGE_PR=' not in out,'finish exact PLAN with no completion marker before readback')
-  # Retry on the pushed PR branch; mismatch must remain pending.
+  # Retry on the pushed PR branch; mismatch must remain pending, and already-synced HEAD must not re-run pre-push hook.
+  prepush_log=t/'pr-retry-prepush.log'
+  prepush_hook=root/'.git/hooks/pre-push'
+  prepush_hook.write_text('#!/bin/bash\nprintf "fired\\n" >> '+shlex.quote(str(prepush_log))+'\nexit 1\n')
+  prepush_hook.chmod(0o755)
   pr=put('pr.json',{'number':30,'url':'https://github.com/example/repo/pull/30','state':'OPEN','headRefName':branch,'baseRefName':'develop','title':title,'body':body,'headRefOid':sha})
   mismatch=put('pr-mismatch.json',{**json.loads(pr.read_text()),'headRefOid':'f'*40})
-  out=run('finish.sh',['knowledge-commit','pr','--github-input',index([entry('knowledge.pr-create',{},mismatch,'after-write')]),'--branch',branch,'--title',title,'--body',body],cwd=root,expected=2);check(b'PLAN:' in out and b'KNOWLEDGE_PR=' not in out,'finish mismatched PR head remains pending')
-  ix=index([entry('knowledge.pr-create',{},pr,'after-write')]);out=run('finish.sh',['knowledge-commit','pr','--github-input',ix,'--branch',branch,'--title',title,'--body',body],cwd=root);check(b'KNOWLEDGE_PR=https://github.com/example/repo/pull/30' in out,'finish matching raw PR readback permits existing completion marker')
+  out=run('finish.sh',['knowledge-commit','pr','--github-input',index([entry('knowledge.pr-create',{},mismatch,'after-write')]),'--branch',branch,'--title',title,'--body',body],cwd=root,expected=2,diagnostic='push を省略');check(b'PLAN:' in out and b'KNOWLEDGE_PR=' not in out and 'push を省略'.encode() not in out and not prepush_log.exists(),'finish mismatched PR head remains pending without re-running pre-push')
+  ix=index([entry('knowledge.pr-create',{},pr,'after-write')]);out=run('finish.sh',['knowledge-commit','pr','--github-input',ix,'--branch',branch,'--title',title,'--body',body],cwd=root,diagnostic='push を省略');check(b'KNOWLEDGE_PR=https://github.com/example/repo/pull/30' in out and 'push を省略'.encode() not in out and not prepush_log.exists(),'finish matching raw PR readback permits existing completion marker without re-running pre-push')
+  prepush_hook.unlink()
   nested,g=repo('finish-nested','ace-from-pr-7-#9');hook=nested/'.git/hooks/commit-msg';hook.write_text('#!/bin/bash\ngrep -qE \'#[0-9]+\' \"$1\"\n');hook.chmod(0o755);doc=nested/'docs/08-knowledge/OBSERVATIONS.md';doc.parent.mkdir(parents=True);doc.write_text('nested\n')
   ix=index([entry('knowledge.subject-issue',{'pr':7},f/'subject.json','subject')]);out=run('finish.sh',['knowledge-commit','add','--github-input',ix,'--source','obs','--id','OBS-001','--summary','nested','--',doc],cwd=nested);check((b'#'+b'42 ') in out,'finish forwards explicit index to nested knowledge add before pathspec')
  if not args.consumer_only:

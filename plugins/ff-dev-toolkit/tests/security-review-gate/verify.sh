@@ -65,7 +65,7 @@ run_gate() { # [VAR=値 ...] -- <review-route.sh の引数...>
     -u WORKFLOW_TIER_BASE ${envs[@]+"${envs[@]}"} \
     bash "$REVIEW_ROUTE_SH" "$@" 2>"$TEST_TMP/stderr")" || RC=$?
 }
-kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'; }
+kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '!done && $1 == k { sub(/^[^=]*=/, ""); print; done = 1 }'; }
 all() { printf '%s\n' "$OUT" | awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1) }'; }
 assert_gate() { # <label> <sensitive> <gate>
   if [ "$(kv REVIEW_SECURITY_SENSITIVE)" = "$2" ] && [ "$(kv REVIEW_SECURITY_GATE)" = "$3" ]; then

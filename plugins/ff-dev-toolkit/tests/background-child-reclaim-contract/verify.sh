@@ -308,7 +308,7 @@ CMD_TMP="$(mktemp)"
 trap 'rm -f "$CMD_TMP"' EXIT
 printf '%s\n' "$SECTION" | awk '
   /^```bash$/ { n++; if (n == 1) { inb = 1; next } }
-  inb && /^```$/ { exit }
+  inb && /^```$/ { inb = 0; next }
   inb { print }
 ' > "$CMD_TMP"
 

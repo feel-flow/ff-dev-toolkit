@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: kv() の入力読み切りと先頭 1 件抽出（Issue `#3203`、対照 177/0）。kv() の awk を一致で exit する形へ戻す変異および !done ガードを外す変異の双方で 1MiB 超（70,000 行 + 重複キー、約 1.20MiB）針が赤（いずれも 176/1、rc=1）、exit 変異でパディングを 10 行（<64KiB）へ縮めた対照は緑のまま（177/0、rc=0）でパイプ容量超が針の成立条件（2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 #
 # 決定木 v0（scripts/decision-tree/tree.tsv + route.sh、hooks/decision-tree.sh、
 # scripts/effort-report.sh --unreached-leaves）の到達性と契約検査。
@@ -155,7 +156,17 @@ run_router() { # [NAME=VALUE ...] -- <route.sh の引数...>
   fi
   ERR="$(cat "$TEST_TMP/router.err" 2>/dev/null || true)"
 }
-kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'; }
+# 一致の後も入力を読み切る。bash の printf は行ごとに write するため、一致で exit すると
+# 書き手が SIGPIPE (141) になり、pipefail + set -e 下で suite ごと途中終了する（Issue `#3203`）
+kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '!done && $1 == k { sub(/^[^=]*=/, ""); print; done = 1 }'; }
+# 一致の後に重複キーとパイプの既定容量（通常 64KiB、ARM64 64KiB ページ Linux で 1MiB）を超える行を続け、早期 exit での SIGPIPE と !done 欠落での 2 件目混入の両方を確かめる
+OUT="$(printf '%s\n' 'KV_PROBE=first' 'KV_PROBE=second'; awk 'BEGIN { for (i = 0; i < 70000; i++) print "KV_PAD=0123456789" }')"
+if _dt_kv_probe="$(kv KV_PROBE)" && [ "$_dt_kv_probe" = "first" ]; then
+  ok "kv: 一致の後も入力を読み切り先頭 1 件のみ抽出し、書き手を SIGPIPE で止めない（1MiB 超）"
+else
+  bad "kv: SIGPIPE で止まるか先頭 1 件抽出に失敗（値=${_dt_kv_probe:-空}）"
+fi
+OUT=""
 assert_route() { # <label> <route> <reason-prefix> <source>
   local label="$1" route="$2" reason="$3" source="$4" got_reason
   got_reason="$(kv DT_REASON)"
@@ -914,7 +925,7 @@ else
     SANDBOX_OUT="$("${DT2417_BWRAP[@]}" --chdir "$chdir" -- "$@" 2>"$TEST_TMP/dt2417.err")" || SANDBOX_RC=$?
     SANDBOX_ERR="$(cat "$TEST_TMP/dt2417.err" 2>/dev/null || true)"
   }
-  dt2417_kv() { printf '%s\n' "$SANDBOX_OUT" | awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'; }
+  dt2417_kv() { printf '%s\n' "$SANDBOX_OUT" | awk -F= -v k="$1" '!done && $1 == k { sub(/^[^=]*=/, ""); print; done = 1 }'; }
   probe_rc=0
   probe_err="$("${DT2417_BWRAP[@]}" --chdir "$REPO_ROOT" -- bash -c 'cat <<EOF
 probe
@@ -922,7 +933,7 @@ EOF
 ' 2>&1)" || probe_rc=$?
   if [ "${probe_err#*"bwrap:"}" != "$probe_err" ] \
     && [ "${probe_err#*"cannot create temp file for here-document"}" = "$probe_err" ]; then
-    _probe_head="$(printf '%s\n' "$probe_err" | awk 'NF { print; exit }')"
+    _probe_head="$(printf '%s\n' "$probe_err" | awk '!done && NF { print; done = 1 }')"
     echo "  ○ skip: bwrap を起動できない（${_probe_head}）。sandbox 上の経路判定は未検査"
   elif [ "${probe_err#*"cannot create temp file for here-document"}" = "$probe_err" ]; then
     bad "J-probe here-document の一時ファイル失敗を再現できない（検査が空振りする）: [${probe_err}]"

@@ -176,7 +176,7 @@ git diff --name-only -- <1) で得た staged パス>
 
 #### プリフライトの実行手順
 
-種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 9 種別へ振り分ける。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B と C に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>` で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
+種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 9 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B と C に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
 
 ```bash
 # 一覧だけ（suite は回さない）
@@ -370,24 +370,11 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 
 #### 変更 suite の対の selftest
 
-staged（ACMRT）の `plugins/ff-dev-toolkit/tests/<名>/verify.sh` に対し、同じ階層の `<名>-selftest/verify.sh` が実在すれば単体で実行する。対の判定は `run-all.sh` の高速モードと同じ接尾辞と consumer の実在確認から導出し、名簿を持たない。`tests/lib` や fixture からの依存推測は行わない。selftest 自身の変更も、その先の対が実在すれば同じ規約で扱う。
+対の selftest の導出と実行は、上の判定器 `precommit_suites_scan`（一覧・`--run`）が含む。判定器と別に呼び出す手順は持たない（Issue `#3194` / OBS-207）。
 
-手順 6 の一致確認を先に済ませる。helper はコマンドを shell 引用付きで名指しし、各 selftest を foreground で回して結果を残す。対自身も index と一致していることを確かめ、未 stage の修正や未追跡の対を成功にしない。1 分を超える selftest も foreground で完了を待つ。tool の timeout を明示し、途中で待機が切れた場合は「未検査」として完了を追う。種別 C の suite を background で分ける手順は上の実行手順に書き、ここでは selftest を foreground のまま待つ。
-
-```bash
-bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-selftest-pairs.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "selftest-pairs: none"; exit 0; fi; [ -s "$f" ] || { echo "selftest 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; declare -F selftest_pairs_scan >/dev/null || exit 2; selftest_pairs_scan "$r"'
-```
-
-tests を持たない消費側プロジェクトでは「対象なし」。tests はあるのに helper が無い・空・関数不在なら未検査（rc=2）とする。
-
-この commit 前検査ではインデント付きの部分 SKIP も未検査として止め、出力に残る未実施項目を確認する。`run-all.sh` が部分 SKIP を別集計し suite を pass 扱いする既存契約は変更しない。selftest を回せた範囲と、まだ検証できていない範囲を混ぜて「違反なし」にしないための、このプリフライトの判定である。
-
-| 終了コード | 出力 | 報告 |
-|---|---|---|
-| 0 | 各 `selftest result: PASS <path>` と `selftest-pairs: ok N` | 名指ししたコマンド・selftest 名・成功結果を記録してから違反なし |
-| 0 | `selftest-pairs: none` | 対象なし。何も止めない |
-| 1 | `selftest result: FAIL rc=N <path>` | 赤の結果を記録し、修正するまで commit へ進まない |
-| 2 / 実行中断 | `selftest 未検査: <理由>` または結果欠落 | 一覧取得失敗・書式不正・内容不一致・SKIP・未実行は緑とも違反なしとも報告せず、commit へ進まない |
+- **導出規則**: staged（ACMRTU）の `plugins/ff-dev-toolkit/tests/<名>/verify.sh` に対し、同じ階層の `<名>-selftest/verify.sh` が実在すれば `precommit-suite: selftest plugins/ff-dev-toolkit/tests/<名>-selftest/verify.sh` として一覧と `--run` の対象に入る。導出は `tests/lib/precommit-selftest-pairs.sh`（`selftest_pairs_list`）が `run-all.sh` の高速除外と同じ `-selftest` 接尾辞と consumer の実在確認から行い、名簿や `tests/lib` からの依存推測は持たない（selftest 自身の変更も、その先の対が実在すれば同じ規約で扱う）。
+- **判定と fail-closed**: 他の suite と同じ `PASS` / `FAIL` / `NOT-RUN` 書式と終了コード（0 / 1 / 2）で報告する。対の selftest についてはインデント付きの部分 SKIP も未検査（`NOT-RUN` / rc=2）として止め、対の未追跡・未 stage 編集・未 stage 削除・一覧取得失敗・書式不正・未解決の衝突も「対象なし」へ倒さず未検査（rc=2）とする。対が無い回は `selftest-pairs: none` で、既存の種別 A〜I の判定は変わらない。
+- **待機方針**: 単体で回す場合も 1 分を超える selftest も foreground で完了を待つ（種別 C を含む判定器全体の `--run` は上の実行手順に従い、親が background で直列に回し完了を待つ）。
 
 ### 9. 結果の出力
 
@@ -484,10 +471,10 @@ tests を持たない消費側プロジェクトでは「対象なし」。tests
 - ❌ 実行ビット未検査（`git diff --cached --raw` を取得できない・読めない。「違反なし」とは書かない、commit へ進まない）
 
 ### 変更 suite の対の selftest
-- ✅ 違反なし（名指しした selftest 名・単体コマンド・各 PASS と `selftest-pairs: ok N`）
+- ✅ 違反なし（判定器 `precommit_suites_scan` が出力した `precommit-suite: selftest ...`［固定表と重なるときは `G,selftest` 等］の各 `PASS`）
 - ○ 対象なし（`selftest-pairs: none`）
-- ❌ 赤（selftest 名・単体コマンド・FAIL と rc、commit へ進まない）
-- ❌ 未検査（未実行 / SKIP / 結果欠落 / 取得失敗 / 内容不一致。「違反なし」とは書かず、完了を確認するまで commit へ進まない）
+- ❌ 赤（`precommit-suite result: FAIL` の selftest 名と rc、commit へ進まない）
+- ❌ 未検査（`precommit-suite result: NOT-RUN` / `selftest 未検査` / SKIP / 取得失敗 / 内容不一致。「違反なし」とは書かず、commit へ進まない）
 
 ### サマリー
 - チェック項目: X/Y ✅

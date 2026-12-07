@@ -781,7 +781,7 @@ _chg_git clean -qfd >/dev/null 2>&1
 _chg_step "47-T: alpha を変える" "printf 'alpha-t\\n' > plugins/ff/docs/alpha.md"
 _chg_run FF_RUN_ALL_CHANGED="$_chg_base" CHG_FORCE_STALE=1
 expect_rc nz "47-T: 鮮度だけの赤で終わった変更ベースの実行が非 0"
-_chg_t_full="$(printf '%s\n' "$RUN_OUT" | awk 'f { sub(/^    /, ""); print; exit } /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
+_chg_t_full="$(printf '%s\n' "$RUN_OUT" | awk '!done && f { sub(/^    /, ""); print; done = 1; f = 0 } !done && /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
 # base を SHA で固定した指定（ここでは fixture の base コミット）は、取り込んだ後も古い base を測るので、
 # 取り込む先（origin/HEAD）と同じ `1` へ戻して案内する。ref 名の指定はそのまま写す（下の 47-T2）。
 case "$_chg_t_full" in
@@ -791,7 +791,7 @@ esac
 expect_lacks '^    FF_RUN_ALL_FULL=1 bash ' "47-T: 変更ベースの回の通し・名指しの回し直しに全件の前置を出さない"
 _chg_git branch -f chg-t-base "$_chg_base" >/dev/null 2>&1 || bad "case 47: 47-T2 の base ブランチを作れない"
 _chg_run FF_RUN_ALL_CHANGED=chg-t-base CHG_FORCE_STALE=1
-_chg_t2_full="$(printf '%s\n' "$RUN_OUT" | awk 'f { sub(/^    /, ""); print; exit } /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
+_chg_t2_full="$(printf '%s\n' "$RUN_OUT" | awk '!done && f { sub(/^    /, ""); print; done = 1; f = 0 } !done && /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
 case "$_chg_t2_full" in
   "FF_RUN_ALL_CHANGED=chg-t-base bash /"*"/tests/run-all.sh") ok "47-T2: ref 名で渡した base は通しの案内へそのまま写す（実行時に解決し直すため）" ;;
   *) bad "47-T2: ref 名の base が通しの案内へ写っていない: '${_chg_t2_full:-空}'" ;;

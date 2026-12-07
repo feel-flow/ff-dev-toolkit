@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: MSYS/Cygwin 遅延照会ケース（Issue `#3196`、delay_win=1.1s / delay_linux=1.5s、対照 500/0）。hook 本体の msys/cygwin MC_GH_ALARM を 1 秒へ戻す変異は 497/3（MSYS・Cygwin 1.1 秒ケースと時間枠通知が赤、rc=1）、他 OS の MC_GH_ALARM を 3 秒へ緩める変異は 499/1（linux-gnu 1.5 秒打ち切りのみ赤、rc=1）、delay_win へ +1.5 秒の負荷遅延を足した 2.6 秒入力は 500/0（rc=0）で通過（2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: R2 wrapper subsetは79/0、修正前hookは37/42。cwdの外部実行条件を単独反転すると47/32、lookup非実行判定を除くと69/10、option引数を消費しないと76/3、実行位置indexを失うと75/4で赤。wrapper対象集合空は46/1、hook同名空は1/1（2026-10-22 macOS実測、全変異構文rc0。2repo極性・非実行/外部wrapperの後続を明示repoで救済しない陰性を含む）。
 # 空振り検出: prefix保全追加後のcontext/供給源subsetは78/0。先頭prefixの未確定保全条件を単独反転すると66/12、実行語未確定の保全だけを除くと75/3、追加前hookは66/12で赤。遷移集合空は29/1、同名case関数空は0/1（2026-10-22 macOS実測、全変異構文rc0。確定prefix・無関係export・echoと明示repoの隣接陰性も含む）。
 # 空振り検出: round1のcontext/供給源subsetは54/0。遷移集合を空にすると17/1、case helper不在/空/同名空関数は各0/1。旧hookは18/36、cwd先行保全除去41/13、環境walk除去33/21、環境gate無効35/19、明示repo条件反転34/20、供給源filter除去52/2、表示失敗でdenyを落とすと53/1で赤（2026-10-22 macOS実測、全変異構文rc0）。

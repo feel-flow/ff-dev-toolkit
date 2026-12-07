@@ -265,7 +265,15 @@ wait_release_hook_result() {
 
 release_issue_cases() {
   echo "-- release: private Issue handoff and fixed HEAD --"
-  local issue_db="$STATE/release-issues.json" approved version before pub_before saved first second private_repo dry_plan forged pinned other tail_before notice_order crlf_dry_rc
+  local issue_db="$STATE/release-issues.json" approved version before pub_before saved first second private_repo dry_plan forged pinned other tail_before notice_order crlf_dry_rc lock_ref lock_before lock_after push_before push_after mode c resolved
+  lock_ref="refs/heads/ff-release/issue-transaction"
+  lock_push_count() {
+    if [[ -f "$STATE/lock-push.log" ]]; then
+      awk 'END { print NR + 0 }' "$STATE/lock-push.log"
+    else
+      echo 0
+    fi
+  }
   cp "$REPO_ROOT/scripts/lib/release-issue-functions.sh" "$SSOT/scripts/lib/"
   mv "$STUB_BIN/gh" "$STUB_BIN/gh-legacy"
   cp "$SCRIPT_DIR/fixtures/release-issue-gh.py" "$STUB_BIN/gh.py"
@@ -281,7 +289,12 @@ STUB
 case "$*" in
   "config --local --get-all remote.origin.url"|"remote get-url --push --all origin")
     printf '%s/%s/%s%s\n' 'https://github.com' 'feel-flow' 'feelflow-' 'plugins.git' ;;
-  *) exec "$RELEASE_RT_GIT" "$@" ;;
+  *)
+    case " $* " in
+      *" push "*":refs/heads/ff-release/issue-transaction "*)
+        printf '%s\n' "$*" >>"$RELEASE_RT_STATE/lock-push.log" ;;
+    esac
+    exec "$RELEASE_RT_GIT" "$@" ;;
 esac
 STUB
   # An older gh rejects --slurp when the actual issue_begin reads the release Issue list. The
@@ -311,12 +324,46 @@ STUB
       {operation:"release.issue-list",scope:{repository:$repo},phase:"queue",body:($path+"/issue-list.json"),last:true},
       {operation:"release.latest-due",scope:{repository:"https://github.com/feel-flow/ff-dev-toolkit"},phase:"due",body:($path+"/issue-due.json")}
     ]}' >"$STATE/issue-index.json"
+  rm -f "$STATE/gh-leaks.log"
   : >"$STATE/issue-denied"
+  : >"$STATE/gh.reject"
+  : >"$STATE/gh.no-slurp"
   run_orch --update-release-issue --dry-run --github-input "$STATE/issue-index.json"
-  rm "$STATE/issue-denied"
-  if [[ "$RC" -eq 0 && "$OUT" == "$dry_plan" && ! -e "$issue_db" ]]; then
-    ok "raw-file と gh は受付 dry-run の判定・出力が同じ"
-  else bad "raw-file と gh の受付 dry-run の判定が違う"; dump; fi
+  rm -f "$STATE/issue-denied" "$STATE/gh.reject" "$STATE/gh.no-slurp"
+  if [[ "$RC" -eq 0 && "$OUT" == "$dry_plan" && ! -e "$issue_db" && ! -e "$STATE/gh-leaks.log" ]]; then
+    ok "raw-file と gh は受付 dry-run の判定・出力が同じ（--github-input の受付 dry-run は gh を 1 回も呼ばない）"
+  else bad "raw-file と gh の受付 dry-run の判定が違う、または gh が呼ばれた (rc=$RC)"; dump; fi
+  # --update-release-issue skips preflight, so live/dry-run gh and live --github-input runs must
+  # check gh presence/capability before touching the lock ref or Issue list (Issue `#3184`).
+  : >"$STATE/gh.no-slurp"
+  for mode in queue-live queue-dry-run queue-file-live; do
+    lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+    push_before="$(lock_push_count)"
+    case "$mode" in
+      queue-live) run_orch --update-release-issue ;;
+      queue-dry-run) run_orch --update-release-issue --dry-run ;;
+      queue-file-live) run_orch --update-release-issue --github-input "$STATE/issue-index.json" ;;
+    esac
+    if [[ "$RC" -eq 1 ]] && has 'NG: [init] gh が gh api --slurp に対応していない' && has "path=$STUB_BIN/gh" \
+      && has 'gh version 2.45.0' && has 'gh を新しくしてから再実行する' \
+      && ! has 'release Issue 一覧を読み取れない' && ! has 'unknown flag: --slurp' \
+      && [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+      && "$(lock_push_count)" == "$push_before" && ! -e "$issue_db" ]]; then
+      ok "古い gh の受付更新（${mode}）は lock ref を push せず、NG 行で gh の能力不足を名指しして止まる"
+    else bad "古い gh の受付更新（${mode}）が gh を名指しして止まらない (rc=$RC)"; dump; fi
+  done
+  rm -f "$STATE/gh.no-slurp"
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+  push_before="$(lock_push_count)"
+  : >"$STATE/gh.help-fail"
+  run_orch --update-release-issue
+  rm -f "$STATE/gh.help-fail"
+  if [[ "$RC" -eq 1 ]] && has 'NG: [init] gh api --slurp の対応を判定不能' && has 'rc=1・先頭行: gh: help is unavailable' \
+    && has 'gh を新しくしてから再実行する' \
+    && [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+    && "$(lock_push_count)" == "$push_before" && ! -e "$issue_db" ]]; then
+    ok "gh api --help が失敗する受付更新も lock ref を push せず判定不能を名指しして止まる"
+  else bad "判定不能な gh の受付更新の診断が違う (rc=$RC)"; dump; fi
   git clone -q -b develop "$SSOT_ORIGIN" "$TMP/other-releaser"
   release_case_init_clone "$TMP/other-releaser"
   : >"$STATE/issue-race"
@@ -419,6 +466,68 @@ STUB
     ok "件名と Issue 番号を似せた未承認コミットは checkout と検査より前に停止"
   else bad "件名と Issue 番号だけで未承認コミットを受け入れた"; dump; fi
   git -C "$SSOT_ORIGIN" update-ref refs/heads/develop "$approved" "$forged"
+  # Live --github-input release runs read the private Issue via live gh, so an older gh must stop
+  # in preflight before acquiring the in-flight marker or pushing the lock ref (Issue `#3184`).
+  saved="$(cat "$issue_db")"
+  : >"$STATE/gh.no-slurp"
+  for mode in file-live-full file-live-only-release; do
+    lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+    push_before="$(lock_push_count)"
+    case "$mode" in
+      file-live-full) run_orch --github-input "$STATE/issue-index.json" --executor first --expect-version "$version" --approved-head "$approved" ;;
+      file-live-only-release) run_orch --only release --github-input "$STATE/issue-index.json" --executor first --expect-version "$version" --approved-head "$approved" ;;
+    esac
+    if [[ "$RC" -eq 1 ]] && has 'NG: [preflight] gh が gh api --slurp に対応していない' && has "path=$STUB_BIN/gh" \
+      && has 'gh version 2.45.0' && has 'gh を新しくしてから再実行する' \
+      && ! has 'release Issue 一覧を読み取れない' && ! has 'unknown flag: --slurp' && ! has 'RELEASE_STAGE=prepare' \
+      && [[ ! -d "$SSOT/.git/ff-release-in-flight" && "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+      && "$(lock_push_count)" == "$push_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+      ok "古い gh の --github-input 本実行（${mode}）は lock ref を push する前に gh の path・版・復旧方法を名指しして止まる"
+    else bad "古い gh の --github-input 本実行（${mode}）が lock 前に gh を名指しして止まらない (rc=$RC)"; dump; fi
+  done
+  rm -f "$STATE/gh.no-slurp"
+  # Missing gh keeps unavailable (rc=2) before lock/marker on both live --github-input and --update-release-issue.
+  mkdir -p "$TMP/no-gh-bin"
+  for c in bash jq awk cat sed rm rmdir mkdir mktemp dirname basename date hostname tr grep sort head tail wc cp mv; do
+    resolved="$(command -v "$c")" || resolved=""
+    [[ -n "$resolved" ]] || { bad "no-gh fixture: missing $c"; continue; }
+    ln -sf "$resolved" "$TMP/no-gh-bin/$c"
+  done
+  for c in git python3 npm node; do ln -sf "$STUB_BIN/$c" "$TMP/no-gh-bin/$c"; done
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+  push_before="$(lock_push_count)"
+  PATH="$TMP/no-gh-bin" run_orch --github-input "$STATE/issue-index.json" --executor first --expect-version "$version" --approved-head "$approved"
+  if [[ "$RC" -eq 2 ]] && has 'PLAN: private release Issue の live 更新と fresh GET を同じ実行で行う' \
+    && has 'release Issue の更新には排他区間内で live read/write できる gh が必要' \
+    && [[ ! -d "$SSOT/.git/ff-release-in-flight" && "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+    && "$(lock_push_count)" == "$push_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "gh 不在の --github-input 本実行は lock ref を push する前に PLAN と unavailable で止まる"
+  else bad "gh 不在の --github-input 本実行の止まり方が違う (rc=$RC)"; dump; fi
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+  push_before="$(lock_push_count)"
+  PATH="$TMP/no-gh-bin" run_orch --update-release-issue
+  if [[ "$RC" -eq 2 ]] && has 'RELEASE_RESULT=unavailable' && has 'gh が PATH に無い' \
+    && [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+    && "$(lock_push_count)" == "$push_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "gh 不在の受付更新（--update-release-issue）は他モードと同じ unavailable（rc=2）で lock ref を push せず止まる"
+  else bad "gh 不在の受付更新の終了コードまたは診断が違う (rc=$RC)"; dump; fi
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+  push_before="$(lock_push_count)"
+  PATH="$TMP/no-gh-bin" run_orch --update-release-issue --github-input "$STATE/issue-index.json"
+  if [[ "$RC" -eq 2 ]] && has 'PLAN: private release Issue の live 更新と fresh GET を同じ実行で行う' \
+    && has 'release Issue の更新には排他区間内で live read/write できる gh が必要' \
+    && [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)" == "$lock_before" \
+    && "$(lock_push_count)" == "$push_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "gh 不在の受付更新（--github-input 本実行）は lock ref を push する前に PLAN と unavailable で止まる"
+  else bad "gh 不在の受付更新（--github-input 本実行）の止まり方が違う (rc=$RC)"; dump; fi
+  # Full --dry-run --github-input passes preflight and real issue_begin without ever calling gh.
+  rm -f "$STATE/gh-leaks.log"
+  : >"$STATE/gh.reject"
+  run_orch --dry-run --github-input "$STATE/issue-index.json"
+  rm -f "$STATE/gh.reject"
+  if [[ "$RC" -eq 2 ]] && has 'PLAN: release Issue の担当を取得し' && has 'RELEASE_STAGE=preflight STATUS=plan' && ! has 'NG: [preflight]' && [[ ! -e "$STATE/gh-leaks.log" ]]; then
+    ok "全段 --dry-run --github-input は本物の issue_begin を通っても gh を 1 回も呼ばない"
+  else bad "全段 --dry-run --github-input が preflight で止まった、または gh を呼んだ (rc=$RC)"; dump; fi
   : >"$STATE/issue-denied"
   run_orch --executor first --expect-version "$version" --approved-head "$approved"
   rm "$STATE/issue-denied"
@@ -447,6 +556,12 @@ STUB
     jq -e '.[0] | (.state == "open") and (.body | contains("\"owner\":null")) and (.comments | any(contains("stopped (gate)")))' "$issue_db" >/dev/null; then
     ok "固定後の停止は担当欄を空にし、走行中 Issue に停止段と再開方法を記録"
   else bad "固定後の停止を再開できる形で記録できない"; dump; fi
+  # The public-layout red of the fixed tree is a tree red too (Issue `#3195`).
+  if jq -e '.fixed_head != null and .gate_red == .fixed_head' <<<"$(release_issue_state 0)" >/dev/null &&
+    [[ "$(stop_tail 3)" == "次の一手: "*"同じ引数で再実行する。"*"--withdraw-pinned $(release_issue_state 0 | jq -r .fixed_head)"* ]] &&
+    [[ "$(jq -r '.[0].comments[-1]' "$issue_db")" == "stopped (gate): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version ${version} --approved-head ${approved}。"*"--withdraw-pinned $(release_issue_state 0 | jq -r .fixed_head)"* ]]; then
+    ok "固定した木の公開配置の赤も gate の赤を記録し、停止文と「再開:」行が同じ引数の再実行に続けて取り下げを案内する"
+  else bad "固定した木の公開配置の赤を gate の赤として記録・案内しない"; dump; fi
   if [[ "$(release_issue_tail 0)" == "$tail_before" ]] && release_notice_once 0; then
     ok "担当の取得・固定・停止の書き込みも末尾の告知欄をそのまま保つ"
   else bad "担当情報の更新が末尾の告知欄を変えた"; dump; fi
@@ -461,9 +576,10 @@ STUB
   RC=0
   OUT="$(RELEASE_RT_MEDIA="$(cd "$other/plugins/ff-media-toolkit" && pwd -P)" \
     bash "$other/scripts/release-dev-toolkit.sh" --public "$PUB" --dry-run 2>&1)" || RC=$?
-  if [[ "$RC" -eq 0 && "$(release_head)" == "$pinned" && "$(cat "$issue_db")" == "$saved" ]] && has "RELEASE_RESULT=dry-run"; then
-    ok "別 clone で固定 SHA の dry-run ができる"
-  else bad "別 clone で固定 SHA の承認を取り直せない"; dump; fi
+  if [[ "$RC" -eq 0 && "$(release_head)" == "$pinned" && "$(cat "$issue_db")" == "$saved" ]] && has "RELEASE_RESULT=dry-run" &&
+    has "⚠ 走行中の release Issue の固定した木（${pinned}）は gate の最後の判定で赤だった — " && has "--withdraw-pinned $pinned --dry-run"; then
+    ok "別 clone で固定 SHA の dry-run ができ、その木が gate の最後の判定で赤だったことと取り下げの経路を警告する"
+  else bad "別 clone で固定 SHA の承認を取り直せない、または固定した木の gate の赤を警告しない"; dump; fi
   printf '%s\n' pinned >"$STATE/runall.advance"
   run_orch --public ../public --executor second --expect-version "$version" --approved-head "$approved"
   if [[ "$RC" -eq 0 ]] && has "RELEASE_RESULT=released" &&
@@ -473,6 +589,10 @@ STUB
     jq -e 'length == 2 and .[0].state == "closed" and .[1].state == "open" and (.[0].comments | any(contains("から引き継ぎ"))) and (.[0].comments | any(contains("released:")))' "$issue_db" >/dev/null; then
     ok "別 clone の前進は次の Issue へ回し、固定した版だけ公開して走行中 Issue を閉じる"
   else bad "固定リリースの公開・比較リンク・次の受付の分離に失敗 (rc=$RC)"; dump; fi
+  if jq -e 'has("gate_red") | not' <<<"$(release_issue_state 0)" >/dev/null &&
+    jq -e '.[0].body | contains("固定した木の gate") | not' "$issue_db" >/dev/null; then
+    ok "gate が赤でないと判定して公開まで進んだ回は、前回の gate の赤の記録を残さず閉じる"
+  else bad "公開まで進んだ release Issue に前回の gate の赤の記録が残った"; dump; fi
   # Closing means publication is done; the X announcement is still open work.
   notice_order="$(printf '%s\n' "$OUT" | awk '/^RELEASE_NOTICE=/ { n = NR } /^RELEASE_RESULT=/ { r = NR } END { print (n && r && n < r) ? "before" : "other" }')"
   if [[ "$notice_order" == before ]] && has "RELEASE_NOTICE=pending https://github.com/$private_repo/issues/1" &&
@@ -500,5 +620,258 @@ STUB
     OUT="$(bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" <<<"$merge_event" 2>&1)"
     if has "最新の未同期件数を確かめられない" && ! has "しますか"; then ok "PostToolUse は前回の受付失敗の理由だけ通知"; else bad "前回の受付失敗の通知"; dump; fi
     wait_release_hook_result || bad "PostToolUse の再更新が完了しない"
+    # An older gh during hook-triggered queue update must surface gh capability shortage in the hook message.
+    lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+    push_before="$(lock_push_count)"
+    : >"$STATE/gh.no-slurp"
+    OUT="$(bash "$SSOT/.claude/hooks/session-start-sync-drift.sh" </dev/null 2>&1)"
+    if ! wait_release_hook_result; then
+      rm -f "$STATE/gh.no-slurp"
+      bad "SessionStart の古い gh による受付失敗が記録されない"; dump; return
+    fi
+    lock_after="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+    push_after="$(lock_push_count)"
+    rm -f "$STATE/gh.no-slurp"
+    OUT="$(bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" <<<"$merge_event" 2>&1)"
+    if has "ff-dev-toolkit の受付を更新できません（NG: [init] gh が gh api --slurp に対応していない" \
+      && has "path=$STUB_BIN/gh" && has "gh version 2.45.0" \
+      && ! has "release Issue 一覧を読み取れない" && ! has "しますか" \
+      && [[ "$lock_after" == "$lock_before" && "$push_after" == "$push_before" ]]; then
+      ok "古い gh の受付更新失敗は lock ref を push せず、hook の通知文に gh の能力不足が載る"
+    else bad "古い gh の受付更新失敗が hook の通知文に載らない、または lock ref が動いた"; dump; fi
+    wait_release_hook_result || bad "PostToolUse の古い gh 確認後の再更新が完了しない"
   fi
+  release_withdraw_cases
+}
+# $1=Issue index: the state JSON on the first line of the body
+release_issue_state() {
+  jq -c --argjson i "$1" '.[$i].body | split("\n")[0] | rtrimstr("\r") | ltrimstr("<!-- ff-release-state ") | rtrimstr(" -->") | fromjson' \
+    "$STATE/release-issues.json"
+}
+release_out_value() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '$1 == k { v = $2 } END { print v }'; }
+# The fixed tree itself is red at the gate (Issue `#3195`): unless the red comes from
+# the environment, a rerun with the same arguments stops at the same red, so the stop
+# and the 再開: line follow the rerun with the withdrawal, which closes the running
+# Issue with a record. The record follows the gate's last verdict: a stop before the
+# gate keeps it, a stale-only red clears it and is not withdrawable, and stops that
+# reach no verdict on the tree (run-all's policy stop, suites that only failed to
+# start) do not record it. After the withdrawal, the dry-run prepares the late fix as
+# a new version and leaves the prepared untagged version as an intermediate one.
+release_withdraw_cases() {
+  echo "-- release: withdraw a running Issue whose fixed tree is red at the gate --"
+  local issue_db="$STATE/release-issues.json" v2 h2 fixed saved queued tip state last two
+  two="$(printf '#%s' 2)"
+  # The hook cases copy hooks into the checkout; record them with the change so the tree is clean.
+  git -C "$SSOT" fetch -q origin
+  git -C "$SSOT" checkout -q -B develop refs/remotes/origin/develop
+  printf '%s\n' '- 固定した木の gate が赤のリリース' >"$SSOT/changelog.d/3195.fixed.pinned-red.md"
+  commit_push "fix: pinned red fixture"
+  run_orch --update-release-issue
+  run_orch --dry-run
+  v2="$(release_out_value RELEASE_VERSION)"
+  h2="$(release_head)"
+  if [[ "$RC" -ne 0 || -z "$v2" || -z "$h2" ]] || ! jq -e '.[1].state == "open"' "$issue_db" >/dev/null; then
+    bad "取り下げの前提（受付中の Issue と承認値）を作れない (rc=$RC)"; dump; return
+  fi
+
+  # The fixed tree's own suite is red: the stop and the 再開: line keep the rerun and add the withdrawal.
+  printf '%s\n' tree >"$STATE/runall.red"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/runall.red"
+  state="$(release_issue_state 1)"
+  fixed="$(jq -r '.fixed_head // ""' <<<"$state")"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 && "$fixed" =~ ^[0-9a-f]{40}$ ]] && has "NG: [gate] run-all が失敗した" &&
+    [[ "$(stop_tail 3)" == "次の一手: 赤が環境由来で同じ木で再現しないなら同じ引数で再実行する。"*"--withdraw-pinned $fixed --dry-run"* ]] &&
+    jq -e --arg sha "$fixed" '.owner == null and .gate_red == $sha' <<<"$state" >/dev/null &&
+    jq -e '.[1].body | contains("固定した木の gate: 赤")' "$issue_db" >/dev/null &&
+    [[ "$last" == "stopped (gate): run-all が失敗した — 同期しない。再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version ${v2} --approved-head ${h2}。"*"--withdraw-pinned $fixed --dry-run"* ]]; then
+    ok "固定した木の suite の赤は gate の赤を記録し、停止文と「再開:」行が同じ引数の再実行に続けて取り下げを案内する"
+  else bad "固定した木の赤の停止・記録・「再開:」行が再実行と取り下げを案内しない (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; return; fi
+
+  # A rerun that stops before the gate (an untracked file in the checkout) reaches no verdict on
+  # the tree: the record stays, the 再開: line still adds the withdrawal, and it still plans.
+  : >"$SSOT/untracked-before-gate"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$SSOT/untracked-before-gate"
+  state="$(release_issue_state 1)"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 ]] && has "NG: [preflight] SSOT の作業ツリーに未コミット・未追跡の変更がある" &&
+    jq -e --arg sha "$fixed" '.owner == null and .gate_red == $sha' <<<"$state" >/dev/null &&
+    [[ "$last" == "stopped (preflight): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version ${v2} --approved-head ${h2}。"*"--withdraw-pinned $fixed --dry-run"* ]]; then
+    ok "gate へ届く前に止まった再実行は gate の赤の記録を保ち、「再開:」行も同じ引数の再実行に続けて取り下げを案内する"
+  else bad "gate へ届く前の停止が gate の赤の記録を消した、または「再開:」行が再実行と取り下げを案内しない (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; return; fi
+  saved="$(cat "$issue_db")"
+  run_orch --withdraw-pinned "$fixed" --dry-run
+  if [[ "$RC" -eq 0 ]] && has "PLAN: release Issue ${two} に取り下げの理由と固定した HEAD ${fixed}（v${v2}）を記録し、not planned で閉じる" &&
+    [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "gate へ届く前の停止の後も、取り下げの dry-run は PLAN: を出す"
+  else bad "gate へ届く前の停止の後に取り下げの dry-run が PLAN: を出さない (rc=$RC)"; dump; fi
+
+  # A rerun that reaches the gate's verdict clears the earlier red: a stale-only red keeps the
+  # usual rerun and is not withdrawable.
+  printf '%s\n' stale >"$STATE/runall.red"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/runall.red"
+  state="$(release_issue_state 1)"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 ]] && has "NG: [gate] 固定した HEAD で走らせたゲートが鮮度赤になった" &&
+    jq -e --arg sha "$fixed" '.owner == null and .fixed_head == $sha and (has("gate_red") | not)' <<<"$state" >/dev/null &&
+    [[ "$last" == "stopped (gate): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version $v2 --approved-head $h2" && "$last" != *--withdraw-pinned* ]]; then
+    ok "gate が木を赤でないと判定した再実行（鮮度だけの赤）は前回の gate の赤の記録を外し、従来どおり同じ引数の再実行を案内する"
+  else bad "gate の判定で前回の gate の赤の記録を外さない、または鮮度の赤の停止と記録が違う (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; return; fi
+  saved="$(cat "$issue_db")"
+  run_orch --executor third --withdraw-pinned "$fixed"
+  if [[ "$RC" -eq 1 ]] && has "固定した木を gate が最後に赤と判定した記録が無い" && ! has "RELEASE_WITHDRAWN=" && [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "鮮度の赤だけで止まった走行中 Issue は取り下げない"
+  else bad "鮮度の赤だけで止まった走行中 Issue を取り下げた (rc=$RC)"; dump; fi
+  # Stops that reach no verdict on the tree do not record a red even with the fixed HEAD:
+  # run-all's policy stop (a required suite skipped; run-all ends with its 3 lines even when
+  # another suite failed too) and a red where a suite only failed to start.
+  printf '%s\n' failed >"$STATE/runall.required-skip"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/runall.required-skip"
+  state="$(release_issue_state 1)"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 ]] && has "NG: [gate] run-all が失敗した — 同期しない" && [[ "$(stop_tail 1)" == '止めた層: 方針' ]] &&
+    jq -e '.owner == null and (has("gate_red") | not)' <<<"$state" >/dev/null &&
+    [[ "$last" == "stopped (gate): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version $v2 --approved-head $h2" ]]; then
+    ok "固定した HEAD でも run-all の方針の停止（必須 suite の skip。別の suite の赤が混じる回も）は木の赤として記録せず、停止文の 3 行と同じ引数の再開を残す"
+  else bad "run-all の方針の停止を固定した木の赤として記録した、または停止文・再開が違う (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; fi
+  printf '%s\n' notrun >"$STATE/runall.red"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/runall.red"
+  state="$(release_issue_state 1)"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 ]] && has "NG: [gate] run-all が失敗した — 同期しない" && [[ "$(stop_tail 3)" != *--withdraw-pinned* ]] &&
+    jq -e '.owner == null and (has("gate_red") | not)' <<<"$state" >/dev/null &&
+    [[ "$last" == "stopped (gate): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version $v2 --approved-head $h2" ]]; then
+    ok "起動できなかった suite だけの赤（failed=0）は固定した木の赤として記録せず、取り下げを案内しない"
+  else bad "起動できなかった suite だけの赤を固定した木の赤として記録した、または取り下げを案内した (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; fi
+  # A public-layout that could not decide (rc 2, e.g. a concurrent full gate) is no verdict on the tree either.
+  printf '%s\n' undetermined >"$STATE/public-layout.red"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/public-layout.red"
+  state="$(release_issue_state 1)"
+  last="$(jq -r '.[1].comments[-1]' "$issue_db")"
+  if [[ "$RC" -eq 1 ]] && has "NG: [gate] 公開 checkout の配置で公開 suite セットが赤" && [[ "$(stop_tail 3)" != *--withdraw-pinned* ]] &&
+    jq -e '.owner == null and (has("gate_red") | not)' <<<"$state" >/dev/null &&
+    [[ "$last" == "stopped (gate): "*"再開: scripts/release-dev-toolkit.sh --executor <担当名> --expect-version $v2 --approved-head $h2" ]]; then
+    ok "公開配置が判定できなかった回（rc 2）は固定した木の赤として記録せず、取り下げを案内しない"
+  else bad "公開配置の判定不能を固定した木の赤として記録した、または取り下げを案内した (rc=$RC)"; dump; printf '    | %s\n' "$state" "$last" >&2; fi
+  printf '%s\n' tree >"$STATE/runall.red"
+  run_orch --executor third --expect-version "$v2" --approved-head "$h2"
+  rm -f "$STATE/runall.red"
+  if [[ "$RC" -eq 1 ]] && jq -e --arg sha "$fixed" '.owner == null and .gate_red == $sha' <<<"$(release_issue_state 1)" >/dev/null; then
+    ok "同じ固定で木の赤が再現すると gate の赤を記録し直す"
+  else bad "木の赤の再現で gate の赤を記録し直さない (rc=$RC)"; dump; return; fi
+
+  # A run that holds the Issue (its owner is set) is still running: the withdrawal does not close it.
+  saved="$(cat "$issue_db")"
+  jq -c --arg v "$v2" --arg h "$h2" \
+    '.[1].body |= sub("\"owner\":null"; "\"owner\":{\"executor\":\"busy\",\"host\":\"elsewhere\",\"token\":\"busy-token\",\"started\":1,\"expect_version\":\"\($v)\",\"approved_head\":\"\($h)\"}")' \
+    <<<"$saved" >"$STATE/release-issues.owned"
+  cp "$STATE/release-issues.owned" "$issue_db"
+  run_orch --executor third --withdraw-pinned "$fixed"
+  if [[ "$RC" -eq 1 ]] && has "は busy が走行中 — 取り下げない" && ! has "RELEASE_WITHDRAWN=" &&
+    [[ "$(cat "$issue_db")" == "$(cat "$STATE/release-issues.owned")" ]]; then
+    ok "担当が走行中の release Issue は取り下げない"
+  else bad "担当が走行中の release Issue を取り下げた、または止まり方が違う (rc=$RC)"; dump; fi
+  printf '%s\n' "$saved" >"$issue_db"
+
+  saved="$(cat "$issue_db")"
+  run_orch --executor third --withdraw-pinned "$h2"
+  if [[ "$RC" -eq 1 ]] && has "が --withdraw-pinned の $h2 と違う" && [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "承認した SHA が固定した HEAD と違う取り下げは閉じずに止まる"
+  else bad "固定した HEAD と違う SHA で取り下げた (rc=$RC)"; dump; fi
+  # A clone whose origin is not the public repository cannot tell whether the version is public:
+  # here the public repository has the tag, and the decoy's origin has none.
+  local decoy="$STATE/decoy-public.git"
+  git init -q --bare "$STATE/decoy-origin.git"
+  git init -q --bare "$decoy"
+  git -C "$decoy" remote add origin "$STATE/decoy-origin.git"
+  git -C "$PUB_ORIGIN" tag "v$v2" main
+  run_orch --executor third --withdraw-pinned "$fixed" --public "$decoy"
+  git -C "$PUB_ORIGIN" tag -d "v$v2" >/dev/null
+  if [[ "$RC" -eq 1 ]] && has "の origin が feel-flow/ff-dev-toolkit ではない" && ! has "RELEASE_WITHDRAWN=" &&
+    [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "origin が公開リポジトリでない clone では、公開側のタグを確かめられないので取り下げない"
+  else bad "origin が公開リポジトリでない clone のタグの照会で取り下げた、または止まり方が違う (rc=$RC)"; dump; fi
+  printf '%s\n' "$saved" >"$issue_db"
+  # A version whose tag is already public has started publishing: finish it with the same pin instead.
+  git -C "$PUB_ORIGIN" tag "v$v2" main
+  run_orch --executor third --withdraw-pinned "$fixed"
+  git -C "$PUB_ORIGIN" tag -d "v$v2" >/dev/null
+  if [[ "$RC" -eq 1 ]] && has "固定した版 v$v2 のタグが公開側にある" && [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "固定した版のタグが公開側にある走行中 Issue は取り下げない"
+  else bad "公開を始めた版の走行中 Issue を取り下げた (rc=$RC)"; dump; fi
+  # A jq that ends the version with CR must not hide the tag: the lookup would ask for
+  # "v<version><CR>" and find nothing. Only the version read of the withdrawal gets the CR.
+  mkdir -p "$STATE/crlf-version-jq"
+  cat >"$STATE/crlf-version-jq/jq" <<'JQ'
+#!/usr/bin/env bash
+self="${0%/*}"
+rest="${PATH#"$self:"}"
+if [[ "$rest" == "$PATH" ]]; then
+  echo "jq shim: own directory is not the PATH head, so the real jq is unreachable: $self" >&2
+  exit 97
+fi
+PATH="$rest"
+for a in "$@"; do
+  if [[ "$a" == '.version | strings | select(length > 0)' ]]; then
+    out="$(jq "$@")" || exit
+    printf '%s\r\n' "$out"
+    exit 0
+  fi
+done
+exec jq "$@"
+JQ
+  chmod +x "$STATE/crlf-version-jq/jq"
+  git -C "$PUB_ORIGIN" tag "v$v2" main
+  PATH="$STATE/crlf-version-jq:$PATH" run_orch --executor third --withdraw-pinned "$fixed"
+  git -C "$PUB_ORIGIN" tag -d "v$v2" >/dev/null
+  if [[ "$RC" -eq 1 ]] && has "固定した版 v$v2 のタグが公開側にある" && [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "jq が版の値の行末に CR を付けるホストでも、公開側のタグを見落として取り下げない"
+  else bad "版の値の行末の CR で公開側のタグを見落とした (rc=$RC)"; dump; fi
+  run_orch --withdraw-pinned "$fixed" --expect-version "$v2"
+  local mixed_rc="$RC"
+  run_orch --withdraw-pinned "$fixed"
+  if [[ "$mixed_rc" -eq 64 && "$RC" -eq 64 && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "取り下げは準備・公開の引数と組み合わせず、本実行は --executor が要る"
+  else bad "取り下げの引数の検査が違う (mixed rc=$mixed_rc / no executor rc=$RC)"; dump; fi
+
+  # A later fix lands on develop and the queue takes it.
+  git -C "$SSOT" fetch -q origin
+  git -C "$SSOT" checkout -q -B develop refs/remotes/origin/develop
+  printf '%s\n' '- 固定した木の赤を直す後着の修正' >"$SSOT/changelog.d/3195.fixed.late-fix.md"
+  commit_push "fix: late fix after pinned red"
+  run_orch --update-release-issue
+  tip="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+  if [[ "$RC" -ne 0 ]] || ! jq -e 'length == 3 and .[2].state == "open"' "$issue_db" >/dev/null; then
+    bad "後着の修正を受付中の Issue へ載せられない (rc=$RC)"; dump; return
+  fi
+  queued="$(jq -c '.[2]' "$issue_db")"
+  run_orch --dry-run
+  if [[ "$RC" -eq 1 ]] && has "その木は gate の最後の判定で赤だった" &&
+    [[ "$(stop_tail 3)" == "次の一手: "*"detach して dry-run をやり直す。"*"--withdraw-pinned $fixed --dry-run"* ]]; then
+    ok "最新の develop の dry-run は、固定した木が赤の走行中 Issue の取り下げを案内する"
+  else bad "最新の develop の dry-run が取り下げを案内しない (rc=$RC)"; dump; fi
+  saved="$(cat "$issue_db")"
+  run_orch --withdraw-pinned "$fixed" --dry-run
+  if [[ "$RC" -eq 0 ]] && has "PLAN: release Issue ${two} に取り下げの理由と固定した HEAD ${fixed}（v${v2}）を記録し、not planned で閉じる" &&
+    has "RELEASE_RESULT=dry-run" && [[ "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "取り下げの dry-run は PLAN: だけを出し、Issue を書き換えない"
+  else bad "取り下げの dry-run が PLAN: を出さない、または書き込んだ (rc=$RC)"; dump; fi
+  run_orch --executor third --withdraw-pinned "$fixed"
+  if [[ "$RC" -eq 0 ]] && has "RELEASE_RESULT=withdrawn" && has "RELEASE_WITHDRAWN=$fixed" &&
+    jq -e --arg sha "$fixed" '.[1].state == "closed" and .[1].state_reason == "not_planned"
+      and (.[1].comments[-1] | startswith("withdrawn: ") and contains($sha) and contains("gate で赤") and contains("X 告知は不要"))' "$issue_db" >/dev/null &&
+    [[ "$(jq -c '.[2]' "$issue_db")" == "$queued" ]]; then
+    ok "取り下げは理由と固定 SHA を記録して走行中 Issue を not planned で閉じ、受付中の Issue には触れない"
+  else bad "取り下げの記録・close・受付中の Issue の扱いが違う (rc=$RC)"; dump; return; fi
+  run_orch --dry-run
+  if [[ "$RC" -eq 0 ]] && has "RELEASE_RESULT=dry-run" && has "LATE_FRAGMENTS=new-version" && ! has "RELEASE_VERSION=$v2" &&
+    [[ "$(release_head)" == "$tip" ]]; then
+    ok "取り下げの後の dry-run は最新の develop から後着の修正を新しい版として準備する"
+  else bad "取り下げの後の dry-run が後着の修正を新しい版として準備しない (rc=$RC)"; dump; fi
 }

@@ -324,7 +324,7 @@ if ! ROUTING_SECTION="$(section_scope_extract_prose "$SKILL" "$ROUTING_HEADING")
   bad "振り分け表: 節を切り出せる（不足: ${ROUTING_SECTION}）"
 else
   ok "振り分け表: 節を切り出せる"
-  ROUTING_ROWS="$(strip_html_comments <<<"$ROUTING_SECTION" | awk '/^\|/ { t = 1; print; next } t { exit }')"
+  ROUTING_ROWS="$(strip_html_comments <<<"$ROUTING_SECTION" | awk '!done && /^\|/ { t = 1; print; next } t { t = 0; done = 1 }')"
   for route in "${REF_ROUTES[@]}"; do
     n="$(FF_NEEDLE="${route#*|}" awk 'index($0, ENVIRON["FF_NEEDLE"]) == 1 { c++ } END { print c + 0 }' <<<"$ROUTING_ROWS")"
     once_verdict "$n" "${route#*|}" "振り分け表: ${route%%|*} を読む条件とリンク（表の行として）"

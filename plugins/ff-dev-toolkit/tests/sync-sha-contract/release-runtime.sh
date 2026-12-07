@@ -365,13 +365,35 @@ if [[ -f "$RELEASE_RT_STATE/runall.advance" ]]; then
 fi
 [[ ! -f "$RELEASE_RT_STATE/runall.empty" ]] || exit 0
 # 必須 suite の skip で止まる回: 本物の run-all と同じく、出力の最後を停止文の 3 行（方針 / required-suite-skipped）で終える
+# 中身が failed の回は、本物の run-all と同じく別の suite の赤（failed=1）が混じっても最後を停止文の 3 行で終える（Issue `#3195`）
 if [[ -f "$RELEASE_RT_STATE/runall.required-skip" ]]; then
-  echo "suites: total=3 run=3 passed=2 failed=0 skipped=1 not-run=0"
+  if [[ "$(cat "$RELEASE_RT_STATE/runall.required-skip")" == failed ]]; then
+    echo "suites: total=3 run=3 passed=1 failed=1 skipped=1 not-run=0"
+    echo "✗ failed: changelog-fragments" >&2
+  else
+    echo "suites: total=3 run=3 passed=2 failed=0 skipped=1 not-run=0"
+  fi
   echo "checks-skipped: total=0 suites=0"
   echo "✗ 環境都合で必須名簿の suite が skip した: stub-suite（再現: FF_RUN_ALL_ALLOW_SKIP=stub-suite bash tests/run-all.sh）" >&2
   printf '%s\n' '止めた層: 方針' \
     '止めた規則: required-suite-skipped（tests/run-all.sh）— 必須名簿の suite が環境都合で skip した: stub-suite' \
     '次の一手: 回せる環境で再実行する。回せない環境なら理由を承知のうえで FF_RUN_ALL_ALLOW_SKIP=stub-suite bash tests/run-all.sh' >&2
+  exit 1
+fi
+# 検査した木そのものの suite が赤の回（鮮度の分類も停止文の 3 行も無い。Issue `#3195`）。消すまで毎回赤になる。
+# 中身が stale の回は、同じ suite が鮮度（base の先行）だけで赤になった出力にする（develop は動かさない）。
+# 中身が notrun の回は、suite を起動できなかっただけの赤（会計行の failed=0・not-run=1）にする
+if [[ -f "$RELEASE_RT_STATE/runall.red" ]]; then
+  if [[ "$(cat "$RELEASE_RT_STATE/runall.red")" == notrun ]]; then
+    echo "suites: total=3 run=2 passed=2 failed=0 skipped=0 not-run=1"
+    echo "checks-skipped: total=0 suites=0"
+    echo "✗ not run (suite を起動できなかった): changelog-fragments (process gone)" >&2
+    exit 1
+  fi
+  echo "suites: total=3 run=3 passed=2 failed=1 skipped=0 not-run=0"
+  echo "checks-skipped: total=0 suites=0"
+  echo "✗ failed: changelog-fragments" >&2
+  [[ "$(cat "$RELEASE_RT_STATE/runall.red")" != stale ]] || echo "✗ stale (base が先行しているための赤を含む): changelog-fragments" >&2
   exit 1
 fi
 m="$(git -C "$(dirname "$0")" rev-parse --absolute-git-dir)/ff-release-in-flight/info"
@@ -400,7 +422,11 @@ STUB
 #!/usr/bin/env bash
 echo public-layout >>"$RELEASE_RT_STATE/suites.log"
 echo "public-layout ${FF_RUN_PUBLIC_LAYOUT:-0}" >>"$RELEASE_RT_STATE/public-layout.log"
-[[ ! -f "$RELEASE_RT_STATE/public-layout.red" ]] || { echo "✗ public-layout: stub red" >&2; exit 1; }
+# 中身が undetermined の回は、本物の判定不能（並走中の全件ゲートなど）と同じく rc 2 で返す（Issue `#3195`）
+if [[ -f "$RELEASE_RT_STATE/public-layout.red" ]]; then
+  [[ "$(cat "$RELEASE_RT_STATE/public-layout.red")" != undetermined ]] || { echo "✗ 判定不能: public-layout stub" >&2; exit 2; }
+  echo "✗ public-layout: stub red" >&2; exit 1
+fi
 echo "✓ public-layout: stub"
 exit 0
 STUB
@@ -529,7 +555,12 @@ git -C "$PUB_ORIGIN" config --local maintenance.auto false
 git -C "$PUB_SEED" remote add origin "$PUB_ORIGIN"
 git -C "$PUB_SEED" push -q origin main v0.31.0
 ff_git_fixture_init "$PUB" "$ID_NAME" "$ID_MAIL"
-git -C "$PUB" remote add origin "$PUB_ORIGIN"
+# 取り下げは公開側 clone の origin の設定値が公開リポジトリかを確かめる（Issue `#3195`）。設定値は公開リポジトリの
+# URL にし、fetch・push・ls-remote は insteadOf で疑似 origin へ向ける（ネットワークへ出ない）
+git -C "$PUB" config --local "url.${PUB_ORIGIN}.insteadOf" "https://github.com/feel-flow/ff-dev-toolkit.git"
+git -C "$PUB" remote add origin "https://github.com/feel-flow/ff-dev-toolkit.git"
+[[ "$(git -C "$PUB" remote get-url origin)" == "$PUB_ORIGIN" ]] \
+  || { echo "✗ fixture: 疑似公開 clone の origin が insteadOf で疑似 origin へ向かない（公開リポジトリへ出るので打ち切る）" >&2; exit 2; }
 git -C "$PUB" fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main"
 git -C "$PUB" checkout -q -b main origin/main
 printf '%s\n' v0.31.0 >"$STATE/releases"

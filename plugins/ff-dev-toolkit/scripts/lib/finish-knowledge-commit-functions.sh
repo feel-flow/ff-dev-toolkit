@@ -161,6 +161,178 @@ kc_probe() {
   # ff-ace-protection-probe:end
 }
 
+# 認証付き gh api --hostname の送信先として信頼できる GitHub ホストだけを許可する。
+# 未登録の外部 Git ホスト（例: GitLab）へ GH_ENTERPRISE_TOKEN 等を送らないため、
+# github.com / *.ghe.com / 明示 GH_HOST / gh の hosts.yml 登録ホスト以外は拒否する。
+_kc_is_trusted_gh_host() { # <host>
+  local host_lc gh_host_lc cfg_dir hosts_file=""
+  host_lc="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  [[ -n "$host_lc" ]] || return 1
+  case "$host_lc" in
+    github.com) return 0 ;;
+    *..*|.*|*.|*-.*|*.-*) return 1 ;;
+    [a-z0-9]*.ghe.com) return 0 ;;
+  esac
+  if [[ -n "${GH_HOST:-}" ]]; then
+    gh_host_lc="$(printf '%s' "${GH_HOST%$'\r'}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [[ "$host_lc" == "$gh_host_lc" ]] && return 0
+  fi
+  if [[ -n "${GH_CONFIG_DIR:-}" ]]; then
+    cfg_dir="$GH_CONFIG_DIR"
+  elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    cfg_dir="${XDG_CONFIG_HOME}/gh"
+  elif [[ -n "${AppData:-}" && -f "${AppData}/GitHub CLI/hosts.yml" ]]; then
+    cfg_dir="${AppData}/GitHub CLI"
+  elif [[ -n "${HOME:-}" ]]; then
+    cfg_dir="${HOME}/.config/gh"
+  else
+    cfg_dir=""
+  fi
+  [[ -n "$cfg_dir" ]] && hosts_file="${cfg_dir}/hosts.yml"
+  if [[ -n "$hosts_file" && -f "$hosts_file" && -r "$hosts_file" ]]; then
+    awk -v target="$host_lc" '
+      BEGIN { sq = sprintf("%c", 39) }
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      /^[^[:space:]#]/ {
+        line = $0
+        sub(/\r$/, "", line)
+        sub(/[[:space:]]*#.*$/, "", line)
+        if (index(line, ":") == 0) next
+        key = substr(line, 1, index(line, ":") - 1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+        if ((substr(key, 1, 1) == "\"" && substr(key, length(key), 1) == "\"") ||
+            (substr(key, 1, 1) == sq && substr(key, length(key), 1) == sq)) {
+          key = substr(key, 2, length(key) - 2)
+        }
+        if (tolower(key) == target) { found = 1; exit 0 }
+      }
+      END { exit found ? 0 : 1 }
+    ' "$hosts_file" && return 0
+  fi
+  return 1
+}
+
+_kc_same_repo_spec() { # <url1> <url2>
+  local h1 r1 h2 r2
+  declare -F ff_gh_parse_repo_spec >/dev/null || return 1
+  ff_gh_parse_repo_spec "$1" || return 1
+  [[ "${_ff_gh_host_explicit:-0}" -eq 1 && -n "${_ff_gh_resolved_repo:-}" ]] || return 1
+  h1="$(printf '%s' "${_ff_gh_resolved_host:-github.com}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  r1="$(printf '%s' "$_ff_gh_resolved_repo" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  ff_gh_parse_repo_spec "$2" || return 1
+  [[ "${_ff_gh_host_explicit:-0}" -eq 1 && -n "${_ff_gh_resolved_repo:-}" ]] || return 1
+  h2="$(printf '%s' "${_ff_gh_resolved_host:-github.com}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  r2="$(printf '%s' "$_ff_gh_resolved_repo" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  [[ "$h1" == "$h2" && "$r1" == "$r2" ]]
+}
+
+# push 先（origin）の保護判定。kc_probe の gh repo view は GH_REPO / gh repo set-default で
+# 別リポジトリを指しうるため、Git が解決した実際の push 先（git remote get-url --push --all origin。
+# pushurl・insteadOf・pushInsteadOf を反映）からホストと owner/repo を特定し、信頼済み GitHub
+# ホスト（github.com / *.ghe.com / GH_HOST / gh hosts.yml）に限って --hostname 付きで照会する。
+# 複数 push 先・非 GitHub URL・未信頼ホスト・解析不能・gh 不在時は protection=unknown を返し、
+# 認証トークンを送らず従来どおり git push を試して拒否メッセージで分岐する。
+kc_push_probe_origin() { # <default_branch>
+  local default_branch="$1" resolved_urls="" resolved_url="" fetch_resolved="" configured_pushurls=""
+  local origin_host="" origin_repo=""
+  local classic="unknown" classic_out="" classic_rc=0 rulesets="unknown" rules_pr_required="" rules_rc=0 protection="unknown"
+  local url_lines=0
+  resolved_urls="$(git remote get-url --push --all origin 2>/dev/null || true)"
+  if [[ -z "$resolved_urls" ]]; then
+    echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+    return 0
+  fi
+  url_lines="$(printf '%s\n' "$resolved_urls" | awk 'END { print NR }')"
+  if [[ "$url_lines" -ne 1 ]]; then
+    echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+    return 0
+  fi
+  resolved_url="${resolved_urls%$'\r'}"
+  if [[ -n "$github_input" ]]; then
+    # --github-input 時は github_repository（remote.origin.url 由来）と実際の push 先が一致するときだけ
+    # 保護データを適用する。fetch にも共通で掛かるローカル転送リライト（url.file://...insteadOf）は許容し、
+    # pushurl / pushInsteadOf / 別 GitHub リポジトリへの insteadOf 乖離は unknown へ倒す。
+    configured_pushurls="$(git config --get-all remote.origin.pushurl 2>/dev/null || true)"
+    if [[ -n "$configured_pushurls" ]]; then
+      url_lines="$(printf '%s\n' "$configured_pushurls" | awk 'END { print NR }')"
+      if [[ "$url_lines" -ne 1 ]] || ! _kc_same_repo_spec "${configured_pushurls%$'\r'}" "$github_repository"; then
+        echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+        return 0
+      fi
+    fi
+    case "$resolved_url" in
+      https://*/*|http://*/*|ssh://*/*|git@*:*)
+        if ! _kc_same_repo_spec "$resolved_url" "$github_repository"; then
+          echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+          return 0
+        fi
+        ;;
+      *)
+        fetch_resolved="$(git remote get-url --all origin 2>/dev/null || true)"
+        fetch_resolved="${fetch_resolved%$'\r'}"
+        if [[ "$resolved_url" != "$fetch_resolved" ]]; then
+          echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+          return 0
+        fi
+        ;;
+    esac
+    kc_file_probe
+    return $?
+  fi
+  command -v gh >/dev/null 2>&1 || {
+    echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+    return 0
+  }
+  case "$resolved_url" in
+    https://*/*|http://*/*|ssh://*/*|git@*:*) ;;
+    *)
+      echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+      return 0
+      ;;
+  esac
+  if ! declare -F ff_gh_parse_repo_spec >/dev/null \
+    || ! ff_gh_parse_repo_spec "$resolved_url" \
+    || [[ "${_ff_gh_host_explicit:-0}" -ne 1 ]] \
+    || [[ -z "${_ff_gh_resolved_repo:-}" ]]; then
+    echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+    return 0
+  fi
+  origin_repo="$_ff_gh_resolved_repo"
+  origin_host="${_ff_gh_resolved_host:-github.com}"
+  if ! _kc_is_trusted_gh_host "$origin_host"; then
+    echo "protection=unknown (default_branch=${default_branch}, classic=unknown, rulesets=unknown)"
+    return 0
+  fi
+  classic_out="$(gh api --hostname "$origin_host" "repos/${origin_repo}/branches/${default_branch}/protection" --jq '([.required_pull_request_reviews, .required_status_checks, .restrictions] | any(. != null)) or (.required_signatures.enabled // false) or (.lock_branch.enabled // false)' 2>&1)" && classic_rc=0 || classic_rc=$?
+  classic_out="${classic_out%$'\r'}"
+  if [[ "$classic_rc" -eq 0 ]]; then
+    if [[ "$classic_out" == "true" ]]; then
+      classic="protected"
+    elif [[ "$classic_out" == "false" ]]; then
+      classic="protected-no-pr"
+    fi
+  elif [[ "$classic_out" == *404* ]]; then
+    classic="none"
+  fi
+  if [[ "$classic" != "protected" ]]; then
+    rules_pr_required="$(gh api --hostname "$origin_host" "repos/${origin_repo}/rules/branches/${default_branch}" --jq 'any(.[]; .type == "pull_request")' 2>/dev/null)" && rules_rc=0 || rules_rc=$?
+    rules_pr_required="${rules_pr_required%$'\r'}"
+    if [[ "$rules_rc" -eq 0 ]]; then
+      if [[ "$rules_pr_required" == "true" ]]; then
+        rulesets="protected"
+      else
+        rulesets="none"
+      fi
+    fi
+  fi
+  if [[ "$classic" == "protected" || "$rulesets" == "protected" ]]; then
+    protection="protected"
+  elif [[ ( "$classic" == "none" || "$classic" == "protected-no-pr" ) && "$rulesets" == "none" ]]; then
+    protection="unprotected"
+  fi
+  echo "protection=${protection} (default_branch=${default_branch}, classic=${classic}, rulesets=${rulesets})"
+}
+
 # 送信範囲の実測（直 push / PR 経由の共通）: default branch に無関係な未 push コミットがあると、
 # 同じ push（PR 経由なら同じ PR ブランチ）で一緒に送られる。fetch 後に origin/<default>..HEAD が
 # knowledge コミット 1 つだけであることを、ブランチ作成・push より前に確かめる。直 push は
@@ -184,7 +356,7 @@ kc_assert_scope() { # <default branch> <出力キー> <fast-forward 必須: 1|0>
 }
 
 kc_push() {
-  local default_branch current_branch push_refspec push_log pushed_sha state_rc=0
+  local default_branch current_branch push_refspec push_log pushed_sha probe_out="" state_rc=0
   kc_load_batch
   ff_kd_state_read "$repo_root" || state_rc=$?
   case "$state_rc" in
@@ -208,6 +380,16 @@ kc_push() {
   kc_assert_scope "${default_branch}" KNOWLEDGE_PUSH 1
   # 設定がまとめるモードなら base へ直接 push しない（kc_assert_scope が origin/<default> を取得済み）
   kc_batch_guard "${default_branch}" "push"
+  # default branch へ push する前に origin の送信先に対する保護判定を行う。protected なら
+  # 手元の pre-push hook やリモートへ push を試さずに rc 3 で PR 経路へ案内する。
+  # 保護を判定できない（unknown・origin 特定不能・API 失敗・gh 不在）ときは、これまでどおり
+  # push を試し拒否メッセージで分岐する。
+  probe_out="$(kc_push_probe_origin "${default_branch}" 2>/dev/null)" || probe_out=""
+  if [[ "$probe_out" == "protection=protected "* || "$probe_out" == "protection=protected" ]]; then
+    echo "KNOWLEDGE_PUSH=protected"
+    echo "✗ default branch（${default_branch}）が保護されているため直 push を試みません。finish.sh knowledge-commit pr --branch <名> --title <件名> で PR 経由へ切り替える（commit は残っている）" >&2
+    exit 3
+  fi
   # push 出力を実測する: 終了コードと出力の両方を見る。パイプで tee へ流すと push の終了コードが
   # 失われ、non-fast-forward の rejected 出力（`-> branch` を含む）を成功と誤読するため、
   # ファイルへ落としてから照合する。「Everything up-to-date」は失敗の兆候（何も送っていない）
@@ -227,6 +409,9 @@ kc_push() {
     fi
     rm -f "${push_log}"
     echo "KNOWLEDGE_PUSH=rejected"
+    if [[ "$probe_out" == "protection=unknown"* || -z "$probe_out" ]]; then
+      echo "ℹ️  push 前の保護判定は unknown のため直 push を試しました（default branch が保護されている場合は finish.sh knowledge-commit pr で PR 経由へ切り替える）" >&2
+    fi
     echo "✗ push が失敗しました（non-fast-forward なら取り込んで記録内容を作り直し、再度 add → commit → push する）" >&2
     exit 1
   fi
@@ -280,8 +465,91 @@ kc_restore_default() { # <default branch> <開始 branch> → 0 / 1
   return 1
 }
 
+# リモート（origin）の refs/heads/<branch> が現在の HEAD と一致するかを照合する。
+# fetch 先と実効 push 先（pushurl / pushInsteadOf / 複数 push 先）が異なる場合は
+# fetch 側だけの照合で push を省略できないため 1 を返して従来どおり push させる。
+# 戻り値: 0 = 一致（push 省略可）/ 1 = 不在・SHA 不一致・push 先乖離（従来どおり push）/
+#         2 = ls-remote 失敗・出力不正（照合失敗を stderr へ出力し、従来どおり push）
+_kc_pr_remote_matches_head() { # <branch>
+  local branch="$1" ref="refs/heads/$1" head_sha="" push_urls="" fetch_urls="" ls_out="" ls_rc=0 remote_sha="" parse_rc=0
+  push_urls="$(git remote get-url --push --all origin 2>/dev/null)" || push_urls=""
+  fetch_urls="$(git remote get-url --all origin 2>/dev/null)" || fetch_urls=""
+  if [[ -z "$push_urls" || -z "$fetch_urls" ]] \
+    || [[ "$(printf '%s\n' "$push_urls" | awk 'END { print NR }')" -ne 1 ]] \
+    || [[ "$(printf '%s\n' "$fetch_urls" | awk 'END { print NR }')" -ne 1 ]] \
+    || [[ "${push_urls%$'\r'}" != "${fetch_urls%$'\r'}" ]]; then
+    return 1
+  fi
+  head_sha="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || head_sha=""
+  head_sha="$(printf '%s' "$head_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -d '\r')"
+  if [[ -z "$head_sha" ]]; then
+    echo "⚠️ HEAD の SHA を取得できないためリモート照合を省略し、従来どおり push を実行します" >&2
+    return 2
+  fi
+  # ls-remote の生 stderr には URL クエリや Authorization 等の認証情報が含まれ得るため
+  # 転記せず、操作名と終了コードだけを stderr へ出力する（通信エラーの詳細は直後の push 側に出る）。
+  ls_out="$(LC_ALL=C git ls-remote --heads -- origin "$ref" 2>/dev/null)" || ls_rc=$?
+  if [[ "$ls_rc" -ne 0 ]]; then
+    echo "⚠️ リモートの ${branch} との SHA 照合（git ls-remote）に失敗しました（rc=${ls_rc}）。従来どおり push を実行します" >&2
+    return 2
+  fi
+  remote_sha="$(printf '%s\n' "$ls_out" | ref_target="$ref" LC_ALL=C awk -F'\t' '
+    {
+      sub(/\r$/, "")
+      if ($0 == "") next
+      if (NF != 2 || $2 !~ /^refs\/heads\/[^[:space:][:cntrl:]]+$/) { bad = 1; next }
+      sha = tolower($1)
+      if ((length(sha) != 40 && length(sha) != 64) || sha !~ /^[0-9a-f]+$/) { bad = 1; next }
+      if ($2 == ENVIRON["ref_target"]) { n++; o = sha }
+    }
+    END {
+      if (bad) exit 11
+      if (n == 0) exit 10
+      if (n == 1) { print o; exit 0 }
+      exit 11
+    }
+  ')" || parse_rc=$?
+  case "$parse_rc" in
+    0)
+      if [[ "$remote_sha" == "$head_sha" ]]; then
+        echo "ℹ️  origin/${branch} は既に HEAD（${head_sha}）と一致しているため push を省略し、upstream のみ設定します" >&2
+        return 0
+      fi
+      return 1
+      ;;
+    10) return 1 ;;
+    *)
+      echo "⚠️ リモートの ${branch} との SHA 照合（git ls-remote）の出力を解釈できません。従来どおり push を実行します" >&2
+      return 2
+      ;;
+  esac
+}
+
+# push を省略した場合に、追跡 ref（refs/remotes/origin/<branch>）を揃えたうえで
+# 現在ブランチの upstream を origin/<branch> に設定する（pre-push フックは起動しない）。
+_kc_pr_set_upstream() { # <branch>
+  local branch="$1" head_sha="" tracking_sha="" fetch_rc=0
+  head_sha="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || return 1
+  head_sha="$(printf '%s' "$head_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -d '\r')"
+  [[ -n "$head_sha" ]] || return 1
+  tracking_sha="$(git rev-parse --verify --quiet "refs/remotes/origin/${branch}" 2>/dev/null)" || tracking_sha=""
+  tracking_sha="$(printf '%s' "$tracking_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -d '\r')"
+  if [[ "$tracking_sha" != "$head_sha" ]]; then
+    # fetch の生 stderr に認証情報が含まれ得るため転記せず、操作名と rc のみ出す。
+    git fetch -q origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>/dev/null || fetch_rc=$?
+    if [[ "$fetch_rc" -ne 0 ]]; then
+      echo "⚠️ リモートの追跡 ref 補完（git fetch）に失敗しました（rc=${fetch_rc}）" >&2
+      return 1
+    fi
+    tracking_sha="$(git rev-parse --verify --quiet "refs/remotes/origin/${branch}" 2>/dev/null)" || return 1
+    tracking_sha="$(printf '%s' "$tracking_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -d '\r')"
+    [[ "$tracking_sha" == "$head_sha" ]] || return 1
+  fi
+  git branch -q --set-upstream-to="refs/remotes/origin/${branch}" -- "${branch}" || return 1
+}
+
 kc_pr() {
-  local branch="" title="" body="" default_branch current_branch upstream
+  local branch="" title="" body="" default_branch current_branch upstream remote_match_rc=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --branch) [[ $# -ge 2 ]] || usage; branch="$2"; shift 2 ;;
@@ -311,7 +579,7 @@ kc_pr() {
     kc_assert_scope "${default_branch}" KNOWLEDGE_PR 0
   fi
   if [[ "$current_branch" == "$default_branch" ]]; then
-    # default branch 上に knowledge commit ができている（直 push が保護で拒否された回）。
+    # default branch 上に knowledge commit ができている（事前保護判定または保護拒否で PR 経由へ切り替わった回）。
     # git switch -c が失敗した場合はまだ default branch 上にいるため、branch -f は行わない
     git switch -c "$branch" || die_env "PR 経由ブランチの作成に失敗しました（commit は ${default_branch} 上のまま残っています）" "ブランチ名 ${branch} が既に無いか確かめて再実行する"
   elif [[ "$current_branch" != "$branch" ]]; then
@@ -319,9 +587,24 @@ kc_pr() {
   fi
   # ここから下は失敗時も commit が PR ブランチに残る。
   # default 開始時だけ復帰させる。判定には switch 前の current_branch を使う。
-  if ! git push -u origin HEAD; then
-    kc_restore_default "${default_branch}" "${current_branch}"
-    die_env "PR 経由ブランチの push に失敗しました（commit は ${branch} に残っています）" "認証・通信を確かめて finish.sh knowledge-commit pr を再実行する"
+  # 既に同じ SHA が origin/<branch> へ push 済みなら送るコミットが無いため push を省く
+  # （空の push でも導入先の pre-push フックが起動して全体ゲートを走らせる事故を防ぐ）。
+  # 不在・SHA 不一致・ls-remote 失敗時は一致とみなさず従来どおり git push -u origin HEAD を実行する。
+  remote_match_rc=0
+  _kc_pr_remote_matches_head "$branch" || remote_match_rc=$?
+  if [[ "$remote_match_rc" -eq 0 ]]; then
+    if ! _kc_pr_set_upstream "$branch"; then
+      if ! kc_restore_default "${default_branch}" "${current_branch}"; then
+        echo "KNOWLEDGE_DEFAULT_RESTORE=failed"
+        exit 1
+      fi
+      die_env "push 省略後の upstream 設定に失敗しました（origin/${branch}）" "$(ff_shell_argv git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}") && $(ff_shell_argv git branch --set-upstream-to="refs/remotes/origin/${branch}") および remote.origin.fetch の対象範囲を確認して再実行する"
+    fi
+  else
+    if ! git push -u origin HEAD; then
+      kc_restore_default "${default_branch}" "${current_branch}"
+      die_env "PR 経由ブランチの push に失敗しました（commit は ${branch} に残っています）" "認証・通信を確かめて finish.sh knowledge-commit pr を再実行する"
+    fi
   fi
   upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" || upstream=""
   if [[ "$upstream" != "origin/${branch}" ]]; then

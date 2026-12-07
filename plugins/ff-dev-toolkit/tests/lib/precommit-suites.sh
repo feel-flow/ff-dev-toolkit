@@ -7,7 +7,7 @@
 # 固定表の正本は skills/pre-commit-check/SKILL.md の「種別 → 単体で回す静的 suite（固定表）」。下の
 # precommit_suites_table はその写しで、tests/skill-frontmatter が表と双方向に照合する（表に行を足したのに
 # ここが拾わない回を赤にする）。種別ごとの条件は _precommit_kind_hit_<種別> が持つ。
-# 判定器（種別 F・H と SKILL 本線の容量）は各 lib を subshell で読んで呼ぶ（判定を複製しない）。
+# 判定器（種別 F・H・対の selftest・SKILL 本線の容量）は各 lib を subshell で読んで呼ぶ（判定を複製しない）。
 # 種別 I（公開配置）は staged の tests/<suite>/ のうちコメント以外の行が変わり、公開 workflow の
 # EXCLUDED_SSOT_SUITES に載っていない suite を public-layout へ渡す。public-layout は HEAD を展開するので、
 # --run は index を一時 commit（ref は動かさない）に固め、その detached worktree から回す。
@@ -102,6 +102,36 @@ _precommit_judge_verdict() {
   ' "$1/$2.out"
 }
 
+# _precommit_collect_selftest_pairs TMP: P.rc / P.out（selftest_pairs_list の出力）を検証し、
+# 対の suite 名を TMP/P.suites（1 行 1 名）へ書く。0=対あり、1=対なし、2=判定不能・出力不正
+_precommit_collect_selftest_pairs() {
+  local tmp="$1" rc
+  : >"$tmp/P.suites"
+  rc="$(cat "$tmp/P.rc" 2>/dev/null)" || return 2
+  [ "$rc" = 0 ] || return 2
+  awk '
+    $0 == "selftest-pairs: none" { none_seen++; next }
+    /^selftest-pairs: run [0-9]+$/ {
+      run_seen++
+      run_n = substr($0, 21) + 0
+      next
+    }
+    index($0, "selftest-pair: ") == 1 {
+      name = substr($0, 16)
+      if (name == "" || name == "." || name == ".." || index(name, "/") > 0 || index(name, "\t") > 0) bad = 1
+      else { print name; pairs++ }
+      next
+    }
+    { bad = 1 }
+    END {
+      if (bad) exit 2
+      if (none_seen == 1 && run_seen == 0 && pairs == 0) exit 1
+      if (run_seen == 1 && none_seen == 0 && run_n >= 1 && pairs == run_n) exit 0
+      exit 2
+    }
+  ' "$tmp/P.out" >"$tmp/P.suites"
+}
+
 # _precommit_run_judge REPO TMP KEY LIB FUNC: 判定器を subshell で呼び、KEY.out / KEY.err / KEY.rc へ残す
 _precommit_run_judge() {
   local repo="$1" tmp="$2" key="$3" lib="$4" fn="$5" rc=0
@@ -125,7 +155,7 @@ _precommit_collect() {
   local repo="$1" tmp="$2" status path rc=0 tab nl
   tab="$(printf '\t')"; nl='
 '
-  : >"$tmp/all"; : >"$tmp/acmr"; : >"$tmp/acdmr"; : >"$tmp/added"
+  : >"$tmp/all"; : >"$tmp/acmr"; : >"$tmp/acmrt"; : >"$tmp/acdmr"; : >"$tmp/added"
   # pathspec を渡さない（GIT_GLOB_PATHSPECS / GIT_LITERAL_PATHSPECS で 0 件になり「対象なし」へ倒れる）
   git -C "$repo" diff --cached --name-status -z --no-renames --no-relative \
     --diff-filter=ACDMRTU >"$tmp/ns" 2>"$tmp/ns.err" || rc=$?
@@ -147,10 +177,22 @@ _precommit_collect() {
     esac
     printf '%s\t%s\n' "$status" "$path" >>"$tmp/all"
     case "$status" in A | C | M | R) printf '%s\n' "$path" >>"$tmp/acmr" ;; esac
+    case "$status" in A | C | M | R | T) printf '%s\n' "$path" >>"$tmp/acmrt" ;; esac
     case "$status" in A | C | D | M | R) printf '%s\n' "$path" >>"$tmp/acdmr" ;; esac
     case "$status" in A) printf '%s\n' "$path" >>"$tmp/added" ;; esac
   done <"$tmp/ns"
   return 0
+}
+
+# _precommit_check_worktree_quiet REPO TMP [LIST_NAME]: staged（既定 acmr、対の selftest は acmrt）のうち
+# 作業ツリーと index が食い違うパスがあるかを静かに検査する。0=一致、1=不一致あり、2=取得・照合失敗
+_precommit_check_worktree_quiet() {
+  local repo="$1" tmp="$2" list_name="${3:-acmr}" rc=0
+  [ -s "$tmp/$list_name" ] || return 0
+  git -C "$repo" diff --name-only -z --no-relative >"$tmp/wt.chk" 2>/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  tr '\0' '\n' <"$tmp/wt.chk" >"$tmp/wt.chk.lines" || return 2
+  awk 'NR == FNR { s[$0] = 1; next } ($0 in s) { f = 1 } END { exit f ? 1 : 0 }' "$tmp/$list_name" "$tmp/wt.chk.lines"
 }
 
 # _precommit_check_worktree REPO TMP: staged（ACMR）のうち作業ツリーと index が食い違うパスを名指しする（手順 6）。
@@ -313,12 +355,12 @@ _precommit_prepare_I() {
 }
 
 # ---- --run --------------------------------------------------------------------
-# _precommit_log_has_skip LOG MSYS: suite 全体の skip（行頭の ○ skip。MSYS では字下げも）があれば 0
+# _precommit_log_has_skip LOG MSYS: suite 全体の skip（行頭の ○ skip。MSYS・selftest では字下げも）があれば 0
 _precommit_log_has_skip() {
   local circle
   circle="$(printf '\342\227\213')"
   LC_ALL=C awk -v c="$circle" -v msys="$2" '
-    { l = $0; if (msys == 1) sub(/^[ \t]+/, "", l)
+    { l = $0; sub(/\r$/, "", l); if (msys == 1) sub(/^[ \t]+/, "", l)
       if (index(l, c) == 1) { rest = substr(l, length(c) + 1); if (rest ~ /^[ \t]+skip([ \t:]|$)/) f = 1 } }
     END { exit f ? 0 : 1 }
   ' "$1"
@@ -421,6 +463,7 @@ _precommit_list_summary() {
 precommit_suites_scan() {
   local repo="${1:-.}" mode="${2:-}" tmp kind suite last_kind='' hit_rc result=0 total=0 failed=0 notrun=0
   local kinds path rc verdict logdir='' wsl_lib pl_suites start_tree='' end_tree=''
+  local is_selftest=0 skip_msys=0 skip_rc=0 skip_err_rc=0 wt_rc=0 has_selftest=0
   case "$mode" in '' | --run) ;; *) printf 'precommit-suites: 不明な引数: %s（--run だけを受ける）\n' "$mode" >&2; return 2 ;; esac
   repo="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || {
     echo 'precommit-suites 未検査: リポジトリルートを取得できません' >&2; return 2;
@@ -436,11 +479,12 @@ precommit_suites_scan() {
   if ! _precommit_collect "$repo" "$tmp"; then rm -rf "$tmp"; return 2; fi
   _precommit_check_worktree "$repo" "$tmp" || result=2
 
-  # 判定器（削除だけの回にも回すもの）。stdout はそのまま並べ、stderr も残す
+  # 判定器（削除だけの回にも回すもの + 対の selftest 導出）。stdout はそのまま並べ、stderr も残す
   _precommit_run_judge "$repo" "$tmp" S "${_PRECOMMIT_TESTS_REL}/lib/skill-byte-guard.sh" skill_byte_scan
   _precommit_run_judge "$repo" "$tmp" F "${_PRECOMMIT_TESTS_REL}/lib/precommit-git-fixture.sh" git_fixture_consumer_scan
   _precommit_run_judge "$repo" "$tmp" H "${_PRECOMMIT_TESTS_REL}/lib/precommit-skip-line.sh" skip_line_precommit_scan
-  for kind in S F H; do
+  _precommit_run_judge "$repo" "$tmp" P "${_PRECOMMIT_TESTS_REL}/lib/precommit-selftest-pairs.sh" selftest_pairs_list
+  for kind in S F H P; do
     cat "$tmp/$kind.out"; cat "$tmp/$kind.err" >&2
   done
   case "$(cat "$tmp/S.rc")" in
@@ -462,14 +506,26 @@ precommit_suites_scan() {
     fi
     hit_rc=0; "_precommit_kind_hit_${kind}" "$tmp" || hit_rc=$?
     case "$hit_rc" in
-      0) printf '%s %s\n' "$suite" "$kind" >>"$tmp/sel.raw" ;;
+      0) printf '%s\t%s\n' "$suite" "$kind" >>"$tmp/sel.raw" ;;
       1) ;;
       *) [ "$kind" = "$last_kind" ] || printf 'precommit-suites 未検査: 種別 %s を判定できません\n' "$kind" >&2
          [ "$result" -eq 1 ] || result=2 ;;
     esac
     last_kind="$kind"
   done <"$tmp/table"
-  awk '
+  # 対の selftest（導出規則は precommit-selftest-pairs.sh の selftest_pairs_list をそのまま使う）
+  hit_rc=0; _precommit_collect_selftest_pairs "$tmp" || hit_rc=$?
+  case "$hit_rc" in
+    0)
+      while IFS= read -r suite || [ -n "$suite" ]; do
+        [ -n "$suite" ] || continue
+        printf '%s\tselftest\n' "$suite" >>"$tmp/sel.raw"
+      done <"$tmp/P.suites" ;;
+    1) ;;
+    *) echo 'precommit-suites 未検査: 対の selftest を判定できません' >&2
+       [ "$result" -eq 1 ] || result=2 ;;
+  esac
+  awk -F'\t' '
     { if (!($1 in k)) { order[++n] = $1; k[$1] = $2 } else if (index("," k[$1] ",", "," $2 ",") == 0) k[$1] = k[$1] "," $2 }
     END { for (i = 1; i <= n; i++) print k[order[i]] "\t" order[i] }
   ' "$tmp/sel.raw" >"$tmp/selected"
@@ -505,25 +561,56 @@ precommit_suites_scan() {
   if ( . "$wsl_lib" && ff_host_is_msys "${OSTYPE:-}" ); then PRECOMMIT_MSYS=1; fi
   logdir="$(mktemp -d)" || { echo 'precommit-suites 未検査: ログの置き場を作れません' >&2; rm -rf "$tmp"; return 2; }
   while IFS="$(printf '\t')" read -r kinds suite || [ -n "$suite" ]; do
+    is_selftest=0; skip_msys="$PRECOMMIT_MSYS"
+    case ",$kinds," in *,selftest,*) is_selftest=1; skip_msys=1; has_selftest=1 ;; esac
     path="${_PRECOMMIT_TESTS_REL}/${suite}/verify.sh"
     if [ "$suite" = public-layout ]; then
       _precommit_run_public_layout "$repo" "$tmp" "$logdir" "$pl_suites" "$start_tree"
       verdict="$(cat "$tmp/pl.result")"
     else
-      printf 'precommit-suite command: bash %s\n' "$path"
+      printf 'precommit-suite command: bash %q\n' "$path"
       if [ ! -f "$repo/$path" ]; then
         verdict='NOT-RUN suite がありません'
+      elif [ "$is_selftest" -eq 1 ] && { ! git --literal-pathspecs -C "$repo" diff --quiet -- "$path" || ! _precommit_check_worktree_quiet "$repo" "$tmp" acmrt; }; then
+        verdict='NOT-RUN 実行前に対または staged 対象が作業ツリーで変更された'
       else
         rc=0
-        ( cd "$repo" && bash "$repo/$path" ) >"$logdir/${suite}.log" 2>&1 </dev/null || rc=$?
+        if [ "$is_selftest" -eq 1 ]; then
+          # 対の selftest は stdout 末尾改行なし + stderr SKIP の連結で見落とさないよう別ストリームで検査する
+          ( cd "$repo" && bash "$repo/$path" ) >"$logdir/${suite}.out" 2>"$logdir/${suite}.err" </dev/null || rc=$?
+          cat "$logdir/${suite}.out" "$logdir/${suite}.err" >"$logdir/${suite}.log" 2>/dev/null || : >"$logdir/${suite}.log"
+        else
+          ( cd "$repo" && bash "$repo/$path" ) >"$logdir/${suite}.log" 2>&1 </dev/null || rc=$?
+        fi
         if [ "$rc" -eq 2 ] && [ "$suite" = run-all ]; then
           verdict='NOT-RUN 観測を隔離できない（rc=2。ログの「復帰:」行に従う）'
         elif [ "$rc" -ne 0 ]; then
           verdict="FAIL rc=${rc}"
-        elif _precommit_log_has_skip "$logdir/${suite}.log" "$PRECOMMIT_MSYS"; then
-          verdict='NOT-RUN suite 全体の skip'
         else
-          verdict=PASS
+          skip_rc=0
+          if [ "$is_selftest" -eq 1 ]; then
+            _precommit_log_has_skip "$logdir/${suite}.out" 1 || skip_rc=$?
+            if [ "$skip_rc" -eq 1 ]; then
+              skip_err_rc=0
+              _precommit_log_has_skip "$logdir/${suite}.err" 1 || skip_err_rc=$?
+              skip_rc="$skip_err_rc"
+            fi
+          else
+            _precommit_log_has_skip "$logdir/${suite}.log" "$skip_msys" || skip_rc=$?
+          fi
+          if [ "$skip_rc" -eq 0 ]; then
+            if [ "$is_selftest" -eq 1 ]; then
+              verdict='NOT-RUN selftest に skip が含まれる'
+            else
+              verdict='NOT-RUN suite 全体の skip'
+            fi
+          elif [ "$skip_rc" -ne 1 ]; then
+            verdict="NOT-RUN ログの skip 判定に失敗（rc=${skip_rc}）"
+          elif [ "$is_selftest" -eq 1 ] && { ! git --literal-pathspecs -C "$repo" diff --quiet -- "$path" || ! _precommit_check_worktree_quiet "$repo" "$tmp" acmrt; }; then
+            verdict='NOT-RUN 実行中に対または staged 対象が変更された'
+          else
+            verdict=PASS
+          fi
         fi
       fi
     fi
@@ -535,10 +622,20 @@ precommit_suites_scan() {
          _precommit_report_tail "$logdir/${suite}.log" ;;
     esac
   done <"$tmp/selected"
+  wt_rc=0
+  if [ "$has_selftest" -eq 1 ]; then
+    _precommit_check_worktree_quiet "$repo" "$tmp" acmrt || wt_rc=$?
+  else
+    _precommit_check_worktree_quiet "$repo" "$tmp" acmr || wt_rc=$?
+  fi
   rm -rf "$tmp"
   end_tree="$(git -C "$repo" write-tree 2>/dev/null)" || end_tree=''
   if [ -z "$start_tree" ] || [ "$start_tree" != "$end_tree" ]; then
     echo 'precommit-suites 未検査: 実行中に index が変わったか tree に固められない（一覧・回した内容と commit される内容が一致しない。stage し直したら --run を回し直す）' >&2
+    [ "$result" -eq 1 ] || result=2
+  fi
+  if [ "$wt_rc" -ne 0 ]; then
+    echo 'precommit-suites 未検査: 実行中に staged 対象の作業ツリーが変わった（一覧・回した内容と commit される内容が一致しない。stage し直したら --run を回し直す）' >&2
     [ "$result" -eq 1 ] || result=2
   fi
   if [ "$failed" -eq 0 ] && [ "$notrun" -eq 0 ]; then

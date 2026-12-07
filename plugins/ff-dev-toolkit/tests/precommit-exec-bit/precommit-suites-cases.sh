@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Sourced by verify.sh; isolated git fixtures exercise precommit-suites.sh (precommit_suites_scan).
 # 判定器（種別 F・H・SKILL 容量）と固定表の suite は制御ファイルで振る舞いを変える stub に差し替え、
-# 判定器の組み立て（種別の振り分け・判定器の結果の取り込み・--run の集計・種別 I の一時 commit）だけを測る。
+# 対の selftest 導出（tests/lib/precommit-selftest-pairs.sh）は実物を複写して、
+# 判定器の組み立て（種別の振り分け・判定器の結果の取り込み・対の selftest 統合・--run の集計・種別 I の一時 commit）を測る。
 run_precommit_suites_cases() {
   local rel='plugins/ff-dev-toolkit/tests' ctl r r2 k n saved_xdg had_xdg=0 refs_before refs_after wt_count
   # shellcheck source=../lib/precommit-suites.sh
   . "$TESTS_DIR/lib/precommit-suites.sh"
+  # shellcheck source=../lib/precommit-selftest-pairs.sh
+  . "$TESTS_DIR/lib/precommit-selftest-pairs.sh"
   ctl="$TMP/ps-ctl"
   mkdir -p "$ctl" "$TMP/ps-xdg"
   if [ -n "${XDG_CACHE_HOME+x}" ]; then had_xdg=1; saved_xdg="$XDG_CACHE_HOME"; fi
@@ -121,6 +124,7 @@ EOF
     mkdir -p "$repo/$rel/lib" "$repo/plugins/ff-dev-toolkit/scripts/lib" "$repo/plugins/ff-dev-toolkit/mcp/node_modules" \
       "$repo/plugins/ff-dev-toolkit/hooks" "$repo/plugins/ff-dev-toolkit/skills/x" "$repo/changelog.d"
     cp "$TESTS_DIR/../scripts/lib/wsl-notice.sh" "$repo/plugins/ff-dev-toolkit/scripts/lib/"
+    cp "$TESTS_DIR/lib/precommit-selftest-pairs.sh" "$repo/$rel/lib/"
     ps_stub_judges "$repo"
     while read -r k n; do
       if [ "$n" = public-layout ]; then ps_stub_public_layout "$repo"; else ps_stub_suite "$repo" "$n"; fi
@@ -537,6 +541,258 @@ EOF
   git -C "$r" merge -q side >/dev/null 2>&1 || true
   ps_run "$r"
   ps_check '8e. 未解決の衝突は rc=2' eval '[ "$RC" -eq 2 ] && has_text "$ERR" "未解決の衝突があります: plugins/ff-dev-toolkit/skills/x/c.md"'
+
+  # ---- PS9（Issue `#3194`）: 対の selftest を precommit_suites_scan の一覧・--run へ統合 ----
+  ps_reset
+  r="$(ps_new selftest-pair)"
+  # consumer（実件数を出力）と対の selftest（期待件数を照合）を commit 済みの状態から consumer だけを変更・stage
+  # 実在 suite と衝突しない合成名（rsh-fixture / rsh-fixture-selftest）を使う
+  mkdir -p "$r/$rel/rsh-fixture" "$r/$rel/rsh-fixture-selftest"
+  cat >"$r/$rel/rsh-fixture/verify.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "checks=159"
+exit 0
+EOF
+  cat >"$r/$rel/rsh-fixture-selftest/verify.sh" <<EOF
+#!/usr/bin/env bash
+echo "rsh-fixture-selftest" >>'$ctl/ran'
+mode="\$(cat '$ctl/suite-rsh-selftest' 2>/dev/null || echo match)"
+if [ "\$mode" = partial ]; then
+  printf '  \342\227\213 skip: partial selftest skip\n'
+  exit 0
+elif [ "\$mode" = crlf_skip ]; then
+  printf '  \342\227\213 skip\r\n'
+  exit 0
+elif [ "\$mode" = stderr_skip ]; then
+  printf 'checking...'
+  printf '  \342\227\213 skip: stderr fixture\n' >&2
+  exit 0
+elif [ "\$mode" = selfedit ]; then
+  printf '# modified during run\n' >>'$r/$rel/rsh-fixture-selftest/verify.sh'
+  exit 0
+fi
+actual="\$(bash '$r/$rel/rsh-fixture/verify.sh')"
+if [ "\$actual" = "checks=159" ]; then
+  echo "  ok expected 159"
+  exit 0
+fi
+echo "  ng expected checks=159 got \$actual" >&2
+exit 1
+EOF
+  chmod +x "$r/$rel/rsh-fixture/verify.sh" "$r/$rel/rsh-fixture-selftest/verify.sh"
+  git -C "$r" add -A
+  git -C "$r" commit -qm 'add consumer and selftest pair'
+
+  # AC1: consumer だけを stage → 一覧に precommit-suite: selftest ... が含まれる
+  cat >"$r/$rel/rsh-fixture/verify.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "checks=162"
+exit 0
+EOF
+  git -C "$r" add "$rel/rsh-fixture/verify.sh"
+  ps_run "$r"
+  ps_check '9a. 対の selftest を持つ consumer だけ stage → 一覧の precommit-suite: に対の selftest を含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line selftest rsh-fixture-selftest)" && has_line "$OUT" "precommit-suites: run 7"'
+
+  # AC2: 期待件数ずれ（159 vs 162）→ --run で precommit-suite result: FAIL かつ rc=1
+  ps_reset
+  ps_run "$r" --run
+  ps_check '9b. 期待件数がずれた対の selftest は --run で FAIL になり rc=1' eval \
+    '[ "$RC" -eq 1 ] && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/rsh-fixture-selftest/verify.sh" && has_text "$OUT" "expected checks=159 got checks=162"'
+
+  # 9b4: 先行 suite の実行中に consumer の作業ツリーが期待件数（159）へ書き換わっても偽の PASS にしない
+  cat >"$r/$rel/sync-forbidden-patterns/verify.sh" <<EOF
+#!/usr/bin/env bash
+printf '#!/usr/bin/env bash\necho "checks=159"\nexit 0\n' >'$r/$rel/rsh-fixture/verify.sh'
+exit 0
+EOF
+  chmod +x "$r/$rel/sync-forbidden-patterns/verify.sh"
+  ps_reset
+  ps_run "$r" --run
+  ps_check '9b4. 先行 suite 実行中に staged consumer が作業ツリーで変わったら対を NOT-RUN・rc=2（偽の PASS にしない）' eval \
+    '[ "$RC" -eq 2 ] && has_text "$OUT" "precommit-suite result: NOT-RUN 実行前に対または staged 対象が作業ツリーで変更された $rel/rsh-fixture-selftest/verify.sh" && ! has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh"'
+  git -C "$r" checkout -- "$rel/sync-forbidden-patterns/verify.sh"
+  cat >"$r/$rel/rsh-fixture/verify.sh" <<'EOF'
+#!/usr/bin/env bash
+: unchanged
+echo "checks=159"
+exit 0
+EOF
+  git -C "$r" add "$rel/rsh-fixture/verify.sh"
+
+  # 対照: consumer の実件数と selftest の期待件数が一致する版では PASS・rc=0
+  ps_reset
+  ps_run "$r" --run
+  ps_check '9b2. 期待件数が一致する対の selftest は --run で PASS・rc=0（ok 7）' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh" && has_line "$OUT" "precommit-suites: ok 7"'
+
+  # 対の selftest のインデント付き部分 SKIP（LF / CRLF / stdout 改行なし+stderr / MSYS）はすべて NOT-RUN・rc=2
+  ps_reset; echo partial >"$ctl/suite-rsh-selftest"
+  ps_run "$r" --run
+  ps_check '9b3. 対の selftest の部分 SKIP（字下げ ○ skip）は NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN selftest に skip が含まれる $rel/rsh-fixture-selftest/verify.sh"'
+  ps_reset; echo partial >"$ctl/suite-rsh-selftest"
+  OSTYPE=msys ps_run "$r" --run
+  ps_check '9b3b. MSYS でも対の selftest の部分 SKIP は selftest 固有の NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN selftest に skip が含まれる $rel/rsh-fixture-selftest/verify.sh"'
+  ps_reset; echo crlf_skip >"$ctl/suite-rsh-selftest"
+  ps_run "$r" --run
+  ps_check '9b3c. 対の selftest の CRLF 終端 SKIP は NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN selftest に skip が含まれる $rel/rsh-fixture-selftest/verify.sh"'
+  ps_reset; echo stderr_skip >"$ctl/suite-rsh-selftest"
+  ps_run "$r" --run
+  ps_check '9b3d. 対の selftest の stdout 改行なし + stderr SKIP も別ストリーム検査で NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN selftest に skip が含まれる $rel/rsh-fixture-selftest/verify.sh"'
+
+  # 9b5: 対の selftest 実行中に対ファイル自身が変更されたら NOT-RUN・rc=2
+  ps_reset; echo selfedit >"$ctl/suite-rsh-selftest"
+  ps_run "$r" --run
+  ps_check '9b5. 対の selftest 実行中に対ファイル自身が変わったら NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN 実行中に対または staged 対象が変更された $rel/rsh-fixture-selftest/verify.sh"'
+  git -C "$r" checkout -- "$rel/rsh-fixture-selftest/verify.sh"
+
+  # 9b6: ログの skip 判定（_precommit_log_has_skip）が rc=2 で失敗しても PASS へ素通ししない
+  ps_reset
+  RC=0
+  OUT="$( _precommit_log_has_skip() { return 2; }; precommit_suites_scan "$r" --run 2>"$TMP/ps-err" )" || RC=$?
+  ERR="$(cat "$TMP/ps-err")"
+  ps_check '9b6. ログの skip 判定失敗（rc=2）は PASS にせず NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN ログの skip 判定に失敗（rc=2） $rel/rsh-fixture-selftest/verify.sh" && ! has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh"'
+
+  # AC3: 対の selftest を持たない suite（alpha）だけ stage → 対は出力に出ず既存 A〜I（run 6）は不変
+  git -C "$r" reset -q --hard
+  printf 'echo no-pair\n' >>"$r/$rel/alpha/verify.sh"
+  git -C "$r" add "$rel/alpha/verify.sh"
+  ps_reset
+  ps_run "$r"
+  ps_check '9c. 対の selftest を持たない suite だけ stage → 対は出ず既存種別 A〜I（run 6）は不変' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "selftest-pairs: none" && ! has_text "$OUT" "precommit-suite: selftest " && ! has_text "$OUT" "-selftest/verify.sh" && has_line "$OUT" "precommit-suites: run 6"'
+
+  # 重複統合: 種別 G（adapter-env-isolation-selftest）と対の selftest が重なったら G,selftest で 1 回だけ実行
+  git -C "$r" reset -q --hard
+  ps_stub_suite "$r" adapter-env-isolation
+  git -C "$r" add "$rel/adapter-env-isolation/verify.sh"
+  ps_reset
+  ps_run "$r" --run
+  ps_check '9c2. 固定表 G と対の selftest の重複は G,selftest へ統合し 1 回だけ実行する' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line G,selftest adapter-env-isolation-selftest)" && [ "$(grep -cx "adapter-env-isolation-selftest" "$ctl/ran" || true)" -eq 1 ]'
+
+  # 9c3: G,selftest 重複統合時でも部分 SKIP は厳格に NOT-RUN・rc=2
+  ps_reset; echo partial >"$ctl/suite-adapter-env-isolation-selftest"
+  ps_run "$r" --run
+  ps_check '9c3. G,selftest 重複統合時も部分 SKIP は NOT-RUN・rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN selftest に skip が含まれる $rel/adapter-env-isolation-selftest/verify.sh"'
+
+  # 9c4: シェルメタ文字（b[1]）を含む対の --run でコマンド行が %q クォートされ PASS する
+  git -C "$r" reset -q --hard; git -C "$r" clean -qfd
+  ps_stub_suite "$r" 'b[1]'
+  ps_stub_suite "$r" 'b[1]-selftest'
+  git -C "$r" add -A
+  git -C "$r" commit -qm 'add meta-char pair'
+  printf 'echo changed\n' >>"$r/$rel/b[1]/verify.sh"
+  git -C "$r" add "$rel/b[1]/verify.sh"
+  ps_reset
+  ps_run "$r" --run
+  ps_check '9c4. メタ文字（b[1]）を含む対はコマンド行を %q クォートして PASS する' eval \
+    '[ "$RC" -eq 0 ] && has_text "$OUT" "precommit-suite command: bash plugins/ff-dev-toolkit/tests/b\\[1\\]-selftest/verify.sh" && has_line "$OUT" "precommit-suite result: PASS $rel/b[1]-selftest/verify.sh"'
+
+  # AC4: 対の導出ができない入力（未 stage 編集・未追跡・未 stage 削除・lib 不在・契約外行/..・--raw 取得異常）は rc=2
+  git -C "$r" reset -q --hard
+  printf 'echo staged-consumer\n' >>"$r/$rel/rsh-fixture/verify.sh"
+  git -C "$r" add "$rel/rsh-fixture/verify.sh"
+  printf '# unstaged-selftest\n' >>"$r/$rel/rsh-fixture-selftest/verify.sh"
+  ps_reset
+  ps_run "$r"
+  ps_check '9d1. 対の selftest に未 stage 編集があれば rc=2（未検査・対象なしへ倒さない）' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "index と一致する対を読めません" && ! has_text "$OUT" "precommit-suites: none"'
+  ps_run "$r" --run
+  ps_check '9d1b. 対が未 stage 編集のとき --run で未 stage の対を実行して PASS にしない' eval \
+    '[ "$RC" -eq 2 ] && ! has_text "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh"'
+
+  git -C "$r" checkout -- "$rel/rsh-fixture-selftest/verify.sh"
+  git -C "$r" rm -q --cached "$rel/rsh-fixture-selftest/verify.sh"
+  ps_reset
+  ps_run "$r"
+  ps_check '9d2. 未追跡の対は rc=2（未検査）' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "index と一致する対を読めません"'
+
+  git -C "$r" reset -q --hard
+  printf 'echo staged-consumer\n' >>"$r/$rel/rsh-fixture/verify.sh"
+  git -C "$r" add "$rel/rsh-fixture/verify.sh"
+  rm -f "$r/$rel/rsh-fixture-selftest/verify.sh"
+  ps_reset
+  ps_run "$r"
+  ps_check '9d6. index に残る対の未 stage 削除は rc=2（未検査）' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "対の verify.sh を読めません" && ! has_text "$OUT" "precommit-suites: none"'
+  git -C "$r" checkout -- "$rel/rsh-fixture-selftest/verify.sh"
+
+  rm -f "$r/$rel/lib/precommit-selftest-pairs.sh"
+  ps_reset
+  ps_run "$r"
+  ps_check '9d3. 対導出 lib（precommit-selftest-pairs.sh）不在は rc=2（対象なしへ倒さない）' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "判定器 plugins/ff-dev-toolkit/tests/lib/precommit-selftest-pairs.sh がありません" && ! has_text "$OUT" "precommit-suites: none"'
+
+  cat >"$r/$rel/lib/precommit-selftest-pairs.sh" <<'EOF'
+selftest_pairs_list() {
+  echo 'selftest-pair: rsh-fixture-selftest'
+  echo 'selftest-pairs: run 2'
+}
+EOF
+  ps_reset
+  ps_run "$r"
+  ps_check '9d4. 対導出 lib の件数不一致（run 2 に対し 1 件）は rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "対の selftest を判定できません"'
+
+  cat >"$r/$rel/lib/precommit-selftest-pairs.sh" <<'EOF'
+selftest_pairs_list() {
+  echo 'selftest-pair:rsh-fixture-selftest'
+  echo 'selftest-pairs: none'
+}
+EOF
+  ps_reset
+  ps_run "$r"
+  ps_check '9d7. 契約外行を含む判定器出力は none へ倒さず rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "対の selftest を判定できません" && ! has_text "$OUT" "precommit-suites: none"'
+
+  cat >"$r/$rel/lib/precommit-selftest-pairs.sh" <<'EOF'
+selftest_pairs_list() {
+  echo 'selftest-pair: ..'
+  echo 'selftest-pairs: run 1'
+}
+EOF
+  ps_reset
+  ps_run "$r"
+  ps_check '9d7b. 親ディレクトリ参照（..）を含む対名は rc=2' eval \
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "対の selftest を判定できません"'
+
+  # 9d5: --name-status は実 git に通し、対の導出（diff --cached --raw）だけに異常を注入して到達を保証
+  cp "$TESTS_DIR/lib/precommit-selftest-pairs.sh" "$r/$rel/lib/"
+  local real_git fake_git_dir
+  real_git="$(command -v git)"
+  fake_git_dir="$TMP/ps9-git-bin"
+  mkdir -p "$fake_git_dir"
+  for k in fail malformed short_oid conflict; do
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'has_diff=0; has_raw=0\n'
+      printf 'for a in "$@"; do [ "$a" = diff ] && has_diff=1; [ "$a" = --raw ] && has_raw=1; done\n'
+      printf 'if [ "$has_diff" -eq 1 ] && [ "$has_raw" -eq 1 ]; then\n'
+      case "$k" in
+        fail) printf '  exit 128\n' ;;
+        malformed) printf '  printf "changed path\\0"; exit 0\n' ;;
+        short_oid) printf '  printf ":100644 100644 a b M\\0%s/rsh-fixture/verify.sh\\0"; exit 0\n' "$rel" ;;
+        conflict) printf '  printf ":100644 100644 0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 U\\0%s/rsh-fixture/verify.sh\\0"; exit 0\n' "$rel" ;;
+      esac
+      printf 'fi\nexec "%s" "$@"\n' "$real_git"
+    } >"$fake_git_dir/git"
+    chmod +x "$fake_git_dir/git"
+    ps_reset
+    RC=0
+    OUT="$(PATH="$fake_git_dir:$PATH" precommit_suites_scan "$r" 2>"$TMP/ps-err")" || RC=$?
+    ERR="$(cat "$TMP/ps-err")"
+    ps_check "9d5. 対導出（diff --cached --raw）の異常（${k}）は対象なしへ倒さず rc=2" eval \
+      '[ "$RC" -eq 2 ] && has_text "$ERR" "selftest 未検査:" && has_text "$ERR" "対の selftest を判定できません" && ! has_text "$OUT" "precommit-suites: none"'
+  done
 
   if [ "$had_xdg" -eq 1 ]; then export XDG_CACHE_HOME="$saved_xdg"; else unset XDG_CACHE_HOME; fi
   PRECOMMIT_SUITES_CASES_REACHED=1

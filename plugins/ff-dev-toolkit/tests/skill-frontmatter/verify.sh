@@ -244,6 +244,20 @@ esac
 PRE_COMMIT_SELFTEST_HEADING='#### 変更 suite の対の selftest'
 check_pre_commit_shell_step "$PRE_COMMIT_SELFTEST_HEADING" '1 分を超える selftest も foreground で完了を待つ' \
   'selftest は 1 分を超えても foreground で待つ'
+check_pre_commit_shell_step "$PRE_COMMIT_SELFTEST_HEADING" '上の判定器 `precommit_suites_scan`（一覧・`--run`）が含む' \
+  '対の selftest は判定器 precommit_suites_scan に統合されている'
+pre_commit_separate_selftest="$(awk 'index($0, "selftest_pairs_scan") { c++ } END { print c + 0 }' "$PRE_COMMIT_SKILL")"
+case "$pre_commit_separate_selftest" in
+  0) ok "pre-commit-check — SKILL.md に判定器と別の selftest_pairs_scan 呼び出し手順が残っていない" ;;
+  *) bad "pre-commit-check — SKILL.md に判定器と別の selftest_pairs_scan 呼び出しが ${pre_commit_separate_selftest} 件残っている（判定器へ統合済み）" ;;
+esac
+PRECOMMIT_SELFTEST_LIB="$PLUGIN_ROOT/tests/lib/precommit-selftest-pairs.sh"
+# shellcheck disable=SC1090
+if [ -s "$PRECOMMIT_SELFTEST_LIB" ] && ( . "$PRECOMMIT_SELFTEST_LIB" && declare -F selftest_pairs_list >/dev/null ); then
+  ok "pre-commit-check — 判定器が呼ぶ対の selftest 導出 lib（selftest_pairs_list）が実在する"
+else
+  bad "pre-commit-check — 判定器が呼ぶ対の selftest 導出 lib（tests/lib/precommit-selftest-pairs.sh の selftest_pairs_list）がありません"
+fi
 check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '対象なし' \
   '該当種別が無いときは「対象なし」として 1 行で報告する規定'
 check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '手順 6 の一致確認' \
@@ -723,7 +737,7 @@ for file in "${SKILL_FILES[@]}"; do
     bad "$name — frontmatter に description: がありません（抽出範囲が誤っている可能性）"
     continue
   fi
-  if ! declared_name="$(printf '%s\n' "$frontmatter" | awk -F: '/^[[:space:]]*name:/{ sub(/^[^:]*:[[:space:]]*/, ""); print; exit }')"; then
+  if ! declared_name="$(printf '%s\n' "$frontmatter" | awk -F: '!done && /^[[:space:]]*name:/{ sub(/^[^:]*:[[:space:]]*/, ""); print; done = 1 }')"; then
     bad "$name — frontmatter の name 抽出に失敗しました"
     continue
   fi
@@ -759,10 +773,10 @@ for file in "${SKILL_FILES[@]}"; do
   case "$desc_unquoted" in
     '>'*|'|'*)
       desc_unquoted="$(printf '%s\n' "$frontmatter" | awk '
-        /^[[:space:]]*description:/ { f = 1; next }
+        !done && /^[[:space:]]*description:/ { f = 1; next }
         f && /^[[:space:]]+[^[:space:]]/ { sub(/^[[:space:]]+/, ""); printf "%s%s", (n++ ? " " : ""), $0; next }
         f && /^[[:space:]]*$/ { next }
-        f { exit }
+        f { f = 0; done = 1 }
       ')"
       ;;
     *)

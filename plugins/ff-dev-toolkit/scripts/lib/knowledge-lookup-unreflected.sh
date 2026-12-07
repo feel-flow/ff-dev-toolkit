@@ -179,8 +179,8 @@ unreflected_collect() {
       freshness=unverified
       UNREFLECTED_NOTE="remote の ${KD_STAGING} / ${default} を確かめられない（$(printf '%s' "${remote_out%%$'\n'*}" | sed -E 's#(://)[^/[:space:]]*@#\1***@#g')）"
     else
-      remote_sha="$(printf '%s\n' "$remote_out" | awk -v r="refs/heads/${KD_STAGING}" '$2 == r { print $1; exit }')"
-      remote_default="$(printf '%s\n' "$remote_out" | awk -v r="refs/heads/${default}" '$2 == r { print $1; exit }')"
+      remote_sha="$(printf '%s\n' "$remote_out" | awk -v r="refs/heads/${KD_STAGING}" '!done && $2 == r { print $1; done = 1 }')"
+      remote_default="$(printf '%s\n' "$remote_out" | awk -v r="refs/heads/${default}" '!done && $2 == r { print $1; done = 1 }')"
       [ "$remote_sha" = "$local_sha" ] || stale_refs="${KD_STAGING}"
       [ "$remote_default" = "$default_sha" ] || stale_refs="${stale_refs:+${stale_refs} }${default}"
       if [ -n "$stale_refs" ]; then

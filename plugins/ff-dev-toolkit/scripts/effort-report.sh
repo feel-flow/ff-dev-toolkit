@@ -296,9 +296,9 @@ report_unreached_leaves() { # $1=days $2=format $3=metrics_dir $4=repo_dir
       $2 + 0 >= cutoff { win++; print $5 ":" $6 }
       END { printf "__records=%d\n__in_window=%d\n__malformed=%d\n", total + 0, win + 0, bad + 0 }
     ' "$leaves")" || { echo "leaves.tsv の走査に失敗しました: ${leaves}" >&2; return 1; }
-    records="$(printf '%s\n' "$reached" | awk -F= '/^__records=/ { print $2; exit }')"
-    in_window="$(printf '%s\n' "$reached" | awk -F= '/^__in_window=/ { print $2; exit }')"
-    malformed="$(printf '%s\n' "$reached" | awk -F= '/^__malformed=/ { print $2; exit }')"
+    records="$(printf '%s\n' "$reached" | awk -F= '!done && /^__records=/ { print $2; done = 1 }')"
+    in_window="$(printf '%s\n' "$reached" | awk -F= '!done && /^__in_window=/ { print $2; done = 1 }')"
+    malformed="$(printf '%s\n' "$reached" | awk -F= '!done && /^__malformed=/ { print $2; done = 1 }')"
     reached="$(printf '%s\n' "$reached" | awk '!/^__/' | LC_ALL=C sort -u)"
   fi
   local nl='

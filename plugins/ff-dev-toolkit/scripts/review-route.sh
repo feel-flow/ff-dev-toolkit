@@ -373,7 +373,7 @@ OUT="$(bash "$ROUTER" "${ROUTE_ARGS[@]}")" || RC=$?
 [ "$RC" -eq 64 ] && exit 64
 printf '%s\n' "$OUT"
 
-kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'; }
+kv() { printf '%s\n' "$OUT" | awk -F= -v k="$1" '!done && $1 == k { sub(/^[^=]*=/, ""); print; done = 1 }'; }
 route="$(kv DT_ROUTE)"
 reason="$(kv DT_REASON)"
 lines="$(kv DT_LINES)"
@@ -583,7 +583,7 @@ else
 fi
 
 n_evidence="$(printf '%s\n' "$sec_evidence" | awk 'NF { n++ } END { print n + 0 }')"
-first_evidence="$(printf '%s\n' "$sec_evidence" | awk 'NF { print; exit }')"
+first_evidence="$(printf '%s\n' "$sec_evidence" | awk '!done && NF { print; done = 1 }')"
 if [ "$sec" = "yes" ]; then
   if [ "$n_evidence" -gt 1 ]; then basis="根拠: ${first_evidence} ほか $((n_evidence - 1)) 件"; else basis="根拠: ${first_evidence}"; fi
 else

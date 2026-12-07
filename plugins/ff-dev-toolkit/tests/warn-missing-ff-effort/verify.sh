@@ -486,7 +486,7 @@ if command -v git >/dev/null 2>&1 && [ -f "$KC_SCRIPT" ]; then
   printf '\n### ACE-9101-1: セッション経由テスト知見\n' >> "$KC_REPO_A/docs/08-knowledge/playbook/architecture.md"
   run_kc "$KC_REPO_A" add --issue 9101 --source ace --id ACE-9101-1 --summary "セッション経由" --category architecture --type knowledge -- docs/08-knowledge/playbook/architecture.md >/dev/null
   KC_OUT_1="$(run_kc "$KC_REPO_A" commit --issue 9101 --type knowledge)"
-  KC_SHA_1="$(printf '%s\n' "$KC_OUT_1" | awk -F= '/^KNOWLEDGE_COMMIT=/ {print $2; exit}')"
+  KC_SHA_1="$(printf '%s\n' "$KC_OUT_1" | awk -F= '!done && /^KNOWLEDGE_COMMIT=/ {print $2; done = 1}')"
   if [ -n "$KC_SHA_1" ] && [ -s "$KC_STATE/metrics/session-ace.tsv" ]; then
     ok 'knowledge-commit.sh commit が確定 ACE ID を session-ace.tsv に記録する'
   else
@@ -546,7 +546,7 @@ if command -v git >/dev/null 2>&1 && [ -f "$KC_SCRIPT" ]; then
   printf '\n### ACE-9103-1: 未束縛の別コミット\n' >> "$KC_REPO_A/docs/08-knowledge/playbook/architecture.md"
   run_kc "$KC_REPO_A" add --issue 9103 --source ace --id ACE-9103-1 --summary "誤束縛防止" --category architecture --type knowledge -- docs/08-knowledge/playbook/architecture.md >/dev/null
   KC_OUT_3="$(run_kc "$KC_REPO_A" commit --issue 9103 --type knowledge)"
-  KC_SHA_3="$(printf '%s\n' "$KC_OUT_3" | awk -F= '/^KNOWLEDGE_COMMIT=/ {print $2; exit}')"
+  KC_SHA_3="$(printf '%s\n' "$KC_OUT_3" | awk -F= '!done && /^KNOWLEDGE_COMMIT=/ {print $2; done = 1}')"
   run_hook PostToolUse Bash "bash $KC_SCRIPT commit" "$WITH_GH" "$KC_REPO_A" "sess-none" "KNOWLEDGE_COMMIT=none" "$KC_STATE"
   # --summary の引用内に commit があっても add サブコマンドなので誤検出しない
   run_hook PostToolUse Bash "bash $KC_SCRIPT add --summary \"add commit hook\" -- docs/08-knowledge/playbook/architecture.md" "$WITH_GH" "$KC_REPO_A" "sess-none" "KNOWLEDGE_COMMIT=${KC_SHA_3}" "$KC_STATE"

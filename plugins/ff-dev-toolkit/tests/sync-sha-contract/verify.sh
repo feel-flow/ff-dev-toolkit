@@ -241,6 +241,10 @@
 # 変異検出: 読み戻しの CR 差と jq 生出力の CR（保存本文と描画結果の比較は CR を含むまま。直前の行は 26 pass 時点の記録で、この行が 28 pass の実測）。コマンドは `bash plugins/ff-dev-toolkit/tests/sync-sha-contract/release-runtime.sh <release-dev-toolkit.sh> <post-merge hook> --handoff-only`、awk は GNU Awk 5.2.1、2026-11-12 Linux 実測。通常対照は 28 pass / 0 fail。`issue_strip_cr` を恒等にすると CRLF の probe と jq 生出力の probe の 2 針（26 pass / 2 fail）。読み戻しを生の body 比較へ戻すと、HEAD が変わる CRLF 本文の更新の針だけ（27 pass / 1 fail。token 不一致の針は緑のまま）。受付更新の省略判定を CR を除いた本文同士の比較にすると、最終行だけ改行の無い CRLF の針だけ（dry-run が更新を予定せず、27 pass / 1 fail）。issue_guard の 1 行目の CR の除去を外すと CRLF の probe と jq 生出力の probe の 2 針（26 pass / 2 fail）。issue_body が古い本文の行末 CR を除く処理を外すと 23 pass / 5 fail。issue_list の行末 CR の除去を外すと 15 pass / 13 fail。issue_write が読み戻しの番号から CR を除く処理を更新側か作成側のどちらかで外すと CRLF の probe だけ（27 pass / 1 fail）。いずれも rc=1。
 # 空振り検出: gh の能力確認（Issue `#3177`）。scripts/release-dev-toolkit.sh で呼び出しを issue_begin の後ろへ移すと、順序(7) の 2 針（in-flight 印・release Issue の読み取りより前）と、本物の issue_begin を通す受付の針（古い gh の停止が gh を名指ししない、rc=2）が赤（release-runtime 276 pass / 1 fail。主 fixture は issue_begin が何もしないので環境のケースは緑のまま）。呼び出しを消すと順序(7) の 3 針がアンカー欠落で赤（fail-closed）、release-runtime 239 pass / 38 fail。scripts/lib/release-environment-functions.sh で照合を常に真にすると 241 pass / 36 fail、字下げした flag 行ではなく部分一致で数えると gh.prose-slurp から赤で 259 pass / 18 fail、rc 非 0・空出力を判定不能へ倒さないと判定不能の診断の 2 針だけが赤で 275 pass / 2 fail（いずれも rc=1。最初に止まり損ねた gh のケースより後ろの前提ケースは、ループ前に取った基準との副作用比較が連鎖して赤になる。通常対照は 277 pass / 0 fail・rc=0。2026-12-06 WSL 実測）。
 # 空振り検出: gh の help 書式（Issue `#3188`。直前の行は 277 pass 時点の記録で、この行が 280 pass の実測）。stub の既定の help 行は実 gh 2.106.1 の `--slurp[=true|false]`、gh.plain-slurp は実 gh 2.83.2 の `--slurp` と空白の形。scripts/lib/release-environment-functions.sh の照合を `#3177` の `^[[:space:]]+--slurp([[:space:]]|$)` へ戻すと、既定の stub で preflight が毎回止まり、release-runtime は途中で中断する（✓ 60 / ✗ 24、集計行なし、rc=1）。`--slurp` の後に何が続いても通す（`^[[:space:]]+--slurp`）と gh.slurp-prefix から赤で 262 pass / 18 fail、字下げを問わない部分一致（`.?--slurp`）にすると gh.prose-slurp と gh.slurp-prefix から赤で 260 pass / 20 fail（いずれも rc=1。後ろの前提ケースが副作用比較の連鎖で赤になるのは直前の行と同じ）。`[` の付く形だけを通す（`^[[:space:]]+--slurp\[`）と gh.plain-slurp の針だけが赤で 279 pass / 1 fail（rc=1）。通常対照は 280 pass / 0 fail・rc=0、suite 全体は 146 件 pass。実物の /usr/local/bin/gh（gh 2.106.1）へ ff_release_gh_preflight を直接当てると、修正後は通過し、修正前は「gh が gh api --slurp に対応していない」で止まる（2026-12-06 WSL 実測）。
+# 変異検出: 固定した木が gate で赤の走行中 Issue の取り下げ（Issue `#3195`。--handoff-only の通常対照は 49 pass / 0 fail・rc=0、全件の通常対照は 300 pass / 0 fail（直前の行は 280 pass 時点の記録）、2026-12-07 WSL 実測）。scripts/lib/release-issue-functions.sh で、取り下げの判定（gate_red が固定した HEAD と一致する記録の照合）を外すと鮮度の赤だけで止まった Issue を取り下げ、後ろの針が連鎖して赤（35 pass / 5 fail）。issue_mark_pinned_red が記録しない・issue_finish が gate の赤を記録しない、の 2 変異は公開配置の赤・別 clone の警告・run-all の木の赤の針が赤（各 29 pass / 3 fail。そこで打ち切る）。公開側のタグの確認を外すとタグのある Issue を取り下げ、後ろの針が連鎖して赤（42 pass / 6 fail）。担当欄の確認を外す（48 pass / 1 fail）、固定した SHA の dry-run が gate の赤を警告しない（48 pass / 1 fail）、最新の develop の dry-run が取り下げを案内しない（48 pass / 1 fail）、公開まで進んだ close で記録を外さない（48 pass / 1 fail）は、それぞれの針だけが赤。「再開:」行から同じ引数の再実行を落とすと公開配置と木の赤の針（30 pass / 2 fail）、「再開:」行を記録ではなく今回の赤だけで決める・着手で記録を消す、の 2 変異は gate へ届く前の停止の針（各 32 pass / 1 fail）、gate が赤でないと判定した印を lib が残さないと鮮度と公開後の close の針（33 pass / 2 fail）が赤。scripts/release-dev-toolkit.sh では、run-all の木の赤で記録を呼ばないと木の赤の針（31 pass / 1 fail）、公開配置の赤で記録を呼ばないと公開配置と別 clone の警告の針（47 pass / 2 fail）、木の赤の判定（最後の会計行の failed ≥ 1）を常に真にすると起動できなかった suite だけの赤の針と、その記録が残る公開配置の判定不能の針（47 pass / 2 fail）、公開配置の判定不能（rc 2）も記録すると判定不能の針（48 pass / 1 fail）、run-all の方針の停止の除外を外すと方針の停止の針から連鎖して赤（46 pass / 3 fail。stub は本物の run-all と同じく、別の suite の赤が混じっても停止文の 3 行で終える）。鮮度の赤でも記録する・鮮度の分岐の印を外す、の 2 変異は鮮度の針（各 34 pass / 1 fail）、公開配置まで緑の印を外すと公開後の close の針（48 pass / 1 fail）、取り下げの版の値から CR を除かず形も確かめないと CR を付ける jq の針から連鎖して赤（43 pass / 5 fail）。いずれも rc=1。
+# 空振り検出: 同じ取り下げの針（Issue `#3195`）。run-all の stub が runall.red を無視する（木の赤が起きず released まで進む）と木の赤の針が赤（31 pass / 1 fail）、偽 gh が閉じた理由（state_reason）を返さないと読み戻しが rc=2 で取り下げの針が赤（47 pass / 1 fail）。いずれも rc=1。前提（受付中の Issue・承認値・固定した HEAD）を作れない回は bad を出して打ち切る。
+# 変異検出: 取り下げの照会先（Issue `#3195`。直前の 2 行は --handoff-only が 49 pass の時点の記録で、この行が 50 pass / 0 fail・全件 301 pass / 0 fail の実測、2026-12-07 WSL）。scripts/release-dev-toolkit.sh の取り下げで、公開側 clone の origin の設定値が feel-flow/ff-dev-toolkit かを確かめる行を外すと、origin が公開リポジトリでない clone の針だけが赤（49 pass / 1 fail）。同じ木で公開側のタグの確認を外すと 43 pass / 6 fail、偽 gh が閉じた理由を返さない空振りは 48 pass / 1 fail。いずれも rc=1。疑似公開 clone の origin は設定値を公開リポジトリの URL にして insteadOf で疑似 origin へ向け、向かない回は fixture の準備で打ち切る（公開リポジトリへ出ない）。
+# 空振り検出: --github-input 本実行と --update-release-issue の gh 能力確認（Issue `#3184`。--handoff-only の通常対照は 61 pass / 0 fail・rc=0、2026-12-07 macOS 実測）。stage_preflight の gh 能力確認を `--github-input` 全対象外へ戻す（M1: 59 pass / 2 fail）・`--github-input --dry-run` でも無条件に呼ぶ（M2: 60 pass / 1 fail）・`issue_require_live_gh` を省く（M3: 60 pass / 1 fail）、issue_update から gh 確認ブロックを外す（M4: 55 pass / 6 fail）・`issue_lock` の後ろへ移す（M5: 56 pass / 5 fail）・`--github-input --dry-run` でも無条件に呼ぶ（M6: 60 pass / 1 fail）・`gh` 不在 `unavailable` 確認を省く（M7: 60 pass / 1 fail）の 7 変異はいずれも rc=1（SURVIVED 0）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -874,6 +878,7 @@ APPROVAL_BLOCK_EXPECTED="$(cat <<'APPROVAL_BLOCK_EOF'
 - 承認後に本実行するまでに develop が進んだ（`git rev-parse HEAD` が承認した `RELEASE_HEAD=` と違う）ときは、`scripts/release-dev-toolkit.sh --advance-check <承認した RELEASE_HEAD>` で前進を分類し、dry-run を回し直す。次の 3 条件をすべて満たせば**再承認なしで本実行へ進んでよい**（承認した外向き操作の中身が変わらないため。v0.157.0 で一度だけ出した条件付き承認を恒常化した。Issue `#2202`）: (a) `ADVANCE=neutral`（新しいコミットが公開対象 = `--list-targets` の prefix・リリース機構 = 後段が実行する `scripts/` 配下・`changelog.d` を 1 ファイルも変えない） (b) 回し直した dry-run の `RELEASE_VERSION=` が承認時と同じ (c) `PLAN:` 行が、同期 commit の件名に入る SSOT の SHA 以外は承認時と同一。どれか 1 つでも外れたら（`ADVANCE=public` / `tooling` / `changelog` / `diverged`・版が変わった・SHA 以外の PLAN 行が変わった）従来どおり転記値を差し替えてから承認を取り直す。(a) と (b) は本実行のスクリプトも照合する（次項）ので、確かめ損ねても外れた前進は公開されない
 - 本実行には `--executor` と、ユーザーから直接承認された `--expect-version` / `--approved-head` を渡す。Issue の値は担当と承認照合値の記録に使う。prepare 前の `ADVANCE=` の分類は従来どおりで、neutral 以外の前進・分岐・不明は `stopped-needs-approval` で止まる。固定済みの再開では、この clone に prepare の作成記録があるときだけ準備前の入力と承認済み HEAD を照合する。作成記録がない別 clone で引き継ぐときは、clean な worktree を固定 SHA に detach して dry-run を行い、その SHA の承認を直接得る。
 - prepare が develop に push したコミットを `RELEASE_FIXED_HEAD=` として Issue に記録する。gate / sync / tag / release はこの対象で続け、後着の公開対象変更は次の受付へ回す。鮮度を判定する `changelog-fragments` と `shared-version-convergence` も同じ SHA を使う。リリースのゲートでは HEAD を進める `GATE_STALE_RECHECK` を使わない。
+- 固定した HEAD の木そのものを gate が赤と判定した回（run-all の会計行で suite が赤・公開配置の suite の赤。鮮度の赤（`✗ stale`）だけの回、起動できなかった suite や時間予算だけの赤、環境都合の skip で止まった回は含まない）は、Issue に固定した木の gate の赤（`gate_red`）を記録する。この記録は gate へ届く前に止まった再実行では消えず、gate が木を赤でないと判定した回に消える。gate が赤と判定した回の停止の次の一手と、記録がある間の Issue の「再開:」行は、同じ引数の再実行に続けて取り下げを案内する。赤が環境由来で、同じ木で再現しないなら同じ引数で再実行してよい。同じ赤が再現し、後着の修正で出し直すときは、`scripts/release-dev-toolkit.sh --withdraw-pinned <固定した HEAD> --dry-run` の `PLAN:` 行と固定した HEAD の SHA を承認文へ転記し、取り下げ（走行中 Issue を理由と SHA の記録付きで not planned で閉じる外向き操作）の直接承認を得てから、`--dry-run` を外し `--executor` を付けて本実行する（`RELEASE_RESULT=withdrawn`、exit 0）。その後、最新の develop の dry-run から承認を取り直す。後着の断片があれば、準備済みの版はタグを打たない中間版として残り、後着の断片は `LATE_FRAGMENTS=new-version` の新しい版として準備される。断片が無ければ準備済みの版を最新の develop で出し直す（どちらになるかはその dry-run の出力が決める）。渡した SHA が固定した HEAD と違う回・Issue に gate の赤の記録が無い回・担当が走行中の回・`--public` の clone の origin が `feel-flow/ff-dev-toolkit` でない回・公開側に固定した版のタグがある回は、スクリプトが取り下げずに止まる（Issue `#3195`）。
 APPROVAL_BLOCK_EOF
 )"
 APPROVAL_BLOCK_ACTUAL="$(awk 'index($0, "**承認の求め方（承認文は dry-run の実測値を転記して作る。") == 1 {f=1} f && index($0, "- 段は `preflight → check") == 1 {exit} f' "$SKILL")"
@@ -881,7 +886,7 @@ APPROVAL_BLOCK_ACTUAL="$(awk 'index($0, "**承認の求め方（承認文は dry
 if [[ -z "$APPROVAL_BLOCK_ACTUAL" ]]; then
   bad "手順 R に「承認の求め方」段落が無い（dry-run 先行と PLAN: / RELEASE_VERSION= の転記の規定が消えた）"
 elif [[ "$APPROVAL_BLOCK_ACTUAL" == "$APPROVAL_BLOCK_EXPECTED" ]]; then
-  ok "手順 R の「承認の求め方」段落が全文一致（dry-run 先行・RELEASE_HEAD= を含む転記・完走の条件・途中停止・stopped / unavailable・not-needed・develop 前進と再承認不要の 3 条件・--expect-version と --approved-head の対と stopped-needs-approval・gate 走行中の前進）"
+  ok "手順 R の「承認の求め方」段落が全文一致（dry-run 先行・RELEASE_HEAD= を含む転記・完走の条件・途中停止・stopped / unavailable・not-needed・develop 前進と再承認不要の 3 条件・--expect-version と --approved-head の対と stopped-needs-approval・gate 走行中の前進・固定した木が gate で赤の回の取り下げ）"
 else
   bad "手順 R の「承認の求め方」段落が期待と違う（改訂したら本 suite の期待文も同じ PR で更新する）"
   diff <(printf '%s\n' "$APPROVAL_BLOCK_EXPECTED") <(printf '%s\n' "$APPROVAL_BLOCK_ACTUAL") | sed 's/^/    | /' >&2 || true
@@ -949,17 +954,50 @@ release_contains "summary=\"\$(awk '/^suites: total=[1-9][0-9]* run=[1-9][0-9]* 
 release_contains '  acquire_in_flight
   resume_partial_write ssot' \
   "preflight は in-flight 印を取ってから書きかけの復旧へ進む（二重起動のプロセスが作業ツリーへ触らない）"
-# gh の能力確認（gh api --slurp）は preflight 段の中で、in-flight 印と release Issue の読み取りより前に置く（Issue `#3177`）。
-# 後ろへ動くと、古い gh は Issue 一覧の読み取りで、gh を名指ししない理由のまま止まる。本体の runtime は
-# issue_begin を no-op に差し替えるので、この順序は行番号の針と release-issue-runtime（本物の issue_begin）で固定する
+# gh の能力確認（gh api --slurp）は preflight 段の中で、in-flight 印と release Issue の読み取りより前に置く（Issue `#3177` / `#3184`）。
+# --github-input でも本実行は live の gh で読むため対象に含め、dry-run だけ対象外にする。後ろへ動くと、古い gh は
+# Issue 一覧の読み取りで gh を名指ししない理由のまま止まる。本体の runtime は issue_begin を no-op に差し替えるので、
+# この順序は行番号の針と release-issue-runtime（本物の issue_begin / issue_update）で固定する
 RP_DEF="$(release_exact_line_of 'stage_preflight() {')"
-RP_GH="$(release_exact_line_of '  [[ -n "$GITHUB_INPUT" ]] || ff_release_gh_preflight')"
-assert_order "$RP_DEF" "$RP_GH" "順序(7): gh の能力確認は preflight 段の中にある" \
-  "順序(7): gh の能力確認が preflight 段より前にある"
+RP_GH_COND="$(release_exact_line_of '  if [[ -z "$GITHUB_INPUT" || "$DRY_RUN" -eq 0 ]]; then')"
+RP_GH_REQ="$(release_exact_line_of '    issue_require_live_gh')"
+RP_GH="$(release_exact_line_of '    ff_release_gh_preflight')"
+assert_order "$RP_DEF" "$RP_GH_COND" "順序(7): gh の能力確認の分岐は preflight 段の中にある" \
+  "順序(7): gh の能力確認の分岐が preflight 段より前にある"
+assert_order "$RP_GH_COND" "$RP_GH_REQ" "順序(7): --github-input 本実行の gh 存在確認が分岐の内側にある" \
+  "順序(7): --github-input 本実行の gh 存在確認が分岐より前にある"
+assert_order "$RP_GH_REQ" "$RP_GH" "順序(7): gh の能力確認が gh 存在確認の直後にある" \
+  "順序(7): gh の能力確認が gh 存在確認より前にある"
 assert_order "$RP_GH" "$(release_exact_line_of '  acquire_in_flight')" "順序(7): gh の能力確認が in-flight 印の取得より前" \
   "順序(7): gh の能力確認が in-flight 印の取得より後ろ — 古い gh で印を取ってから止まる退行"
 assert_order "$RP_GH" "$(release_exact_line_of '  issue_begin')" "順序(7): gh の能力確認が release Issue の読み取りより前" \
   "順序(7): gh の能力確認が release Issue の読み取りより後ろ — 古い gh が一覧の読み取りで gh を名指しせずに止まる退行"
+# --update-release-issue（issue_update）は preflight を通らないため、issue_init_file の直後・issue_private / issue_lock より前で
+# gh の存在（不在は unavailable / rc=2）と能力を確かめる（dry-run かつ --github-input だけ対象外。Issue `#3184`）。関数内だけに絞って行番号を採る
+ISSUE_LIB="$(dirname "$RELEASE_SCRIPT")/lib/release-issue-functions.sh"
+if [[ -f "$ISSUE_LIB" ]]; then
+  RU_DEF="$(awk '$0 == "issue_update() {" { print NR; exit }' "$ISSUE_LIB")"
+  RU_INIT="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "  issue_init_file" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  RU_COND="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "  if [[ -z \"$GITHUB_INPUT\" || \"$DRY_RUN\" -eq 0 ]]; then" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  RU_PRESENT="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "    [[ -n \"$GITHUB_INPUT\" ]] || command -v gh >/dev/null 2>&1 || unavailable \"gh が PATH に無い\"" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  RU_GH="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "    ff_release_gh_preflight" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  RU_PRIV="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "  issue_private || unavailable \"$RELEASE_ISSUE_REASON\"" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  RU_LOCK="$(awk '/^issue_update\(\) \{/ { f=1 } f && $0 == "    issue_lock || { rc=$?; issue_require \"$rc\"; }" { print NR; exit } f && /^\}/ { exit }' "$ISSUE_LIB")"
+  assert_order "$RU_DEF" "$RU_INIT" "順序(7): issue_update の先頭で issue_init_file を呼ぶ" \
+    "順序(7): issue_update に issue_init_file が無い"
+  assert_order "$RU_INIT" "$RU_COND" "順序(7): issue_update の gh 確認分岐が issue_init_file より後にある" \
+    "順序(7): issue_update の gh 確認分岐が欠落または位置不正"
+  assert_order "$RU_COND" "$RU_PRESENT" "順序(7): issue_update の gh 不在 unavailable 確認が分岐の内側にある" \
+    "順序(7): issue_update の gh 不在 unavailable 確認が欠落または位置不正"
+  assert_order "$RU_PRESENT" "$RU_GH" "順序(7): issue_update で gh の能力確認が gh 不在確認の直後にある" \
+    "順序(7): issue_update の gh の能力確認が欠落または位置不正"
+  assert_order "$RU_GH" "$RU_PRIV" "順序(7): issue_update で gh の能力確認が issue_private より前にある" \
+    "順序(7): issue_update の gh の能力確認が issue_private より後ろにある"
+  assert_order "$RU_GH" "$RU_LOCK" "順序(7): issue_update で gh の能力確認が issue_lock より前にある" \
+    "順序(7): issue_update の gh の能力確認が issue_lock より後ろにある — 古い gh で lock ref を push してから止まる退行"
+else
+  bad "issue_update の順序を検査できない（lib が無い: ${ISSUE_LIB}）"
+fi
 release_contains '[[ -n "$remote_main" && "$remote_main" == "$(git -C "$PUBLIC" rev-parse HEAD)" ]] \' \
   "tag 段は公開側 remote の main がローカル HEAD と一致するときだけタグを打つ（未 push の sync commit へ打たない）"
 release_contains '  resume_partial_write public' \

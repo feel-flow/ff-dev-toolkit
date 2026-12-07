@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # staged git fixture で対の選択・単体実行・結果を検証する。実ネットワーク不要。
-# 空振り検出: lib 不在/空/取得失敗は赤。接尾辞を -invalid へ変えた変異は paired case が赤、コメント追加は緑。
+# 空振り検出: lib 不在/空/取得失敗は赤。接尾辞を -invalid へ変えた変異は selftest_pairs_scan / selftest_pairs_list / precommit_suites_scan 結合の各ケース計 19 件が赤（11/19、rc=1。対照 30/0。2026-12-07 macOS 実測、/bin/bash 3.2、構文 rc 0）、コメント追加は緑。
 # run-all-required: yes — 対の実行・失敗判定の唯一の回帰。SKIP 文字列は負例 fixture であり本 suite は skip しない。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -134,8 +134,8 @@ for kind in fail malformed truncated conflict; do
     case "$kind" in
       fail) printf 'exit 128\n' ;;
       malformed) printf 'printf "changed path\\0"; exit 0\n' ;;
-      truncated) printf 'printf ":100644 100644 a b M\\0path"; exit 0\n' ;;
-      conflict) printf 'printf ":100644 100644 a b U\\0path\\0"; exit 0\n' ;;
+      truncated) printf 'printf ":100644 100644 0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 M\\0path"; exit 0\n' ;;
+      conflict) printf 'printf ":100644 100644 0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 U\\0path\\0"; exit 0\n' ;;
     esac
     printf 'fi; done\nexec "%s" "$@"\n' "$REAL_GIT"
   } >"$TMP/bin/git"
@@ -182,6 +182,81 @@ env -u FF_DEV_TOOLKIT_ROOT -u FF_RUN_ALL_FULL -u FF_RUN_ALL_NESTED -u FF_RUN_ALL
 if [ "$RC" -eq 0 ] && [ "$HELPER_MATCH" -eq 1 ] && grep -q 'executed orphan-selftest' "$TMP/runner.log" && ! grep -q 'executed foo-selftest' "$TMP/runner.log"; then
   ok '実 runner の高速モードと同じ対が除外され、単独 selftest は残る'
 else bad '実 runner の高速モードと同じ対が除外され、単独 selftest は残る'; fi
+
+# selftest_pairs_list および precommit_suites_scan への統合（Issue `#3194`）
+new_repo list-only; pair alpha
+RC=0
+bash -c '. "$1"; declare -F selftest_pairs_list >/dev/null || exit 2; selftest_pairs_list "$2"' check "$LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == *'selftest-pair: alpha-selftest'* ]] && [[ "$OUT" == *'selftest-pairs: run 1'* ]]; then
+  ok 'selftest_pairs_list: 対あり consumer で selftest-pair と run 1 を出力する'
+else bad 'selftest_pairs_list: 対あり consumer で selftest-pair と run 1 を出力する'; fi
+
+# バックスラッシュを含む名前（a0 と a\060）を awk エスケープ展開で重複扱いしない
+new_repo list-backslash; pair 'a0'; pair 'a\060'
+RC=0
+bash -c '. "$1"; selftest_pairs_list "$2"' check "$LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == *'selftest-pair: a0-selftest'* ]] && [[ "$OUT" == *'selftest-pair: a\060-selftest'* ]] && [[ "$OUT" == *'selftest-pairs: run 2'* ]]; then
+  ok 'selftest_pairs_list: バックスラッシュを含む別名（a0 と a\060）を重複扱いせず両方出力する'
+else bad 'selftest_pairs_list: バックスラッシュを含む別名（a0 と a\060）を重複扱いせず両方出力する'; fi
+
+# タブを含む対名は rc=2 で拒否する（対象なしへ倒さない）
+new_repo list-tab
+tab_name="$(printf 'tab\tcase')"
+pair "$tab_name"
+RC=0
+bash -c '. "$1"; selftest_pairs_list "$2"' check "$LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == *'タブ・改行'* ]] && [[ "$OUT" != *'selftest-pairs: none'* ]]; then
+  ok 'selftest_pairs_list: タブを含む対パスは未検査（rc=2）として拒否する'
+else bad 'selftest_pairs_list: タブを含む対パスは未検査（rc=2）として拒否する'; fi
+
+# precommit_suites_scan へ consumer だけを stage して渡したとき、一覧に対の selftest が出て --run で期待件数ずれが FAIL(rc=1) になる
+SUITES_LIB="$TESTS/lib/precommit-suites.sh"
+new_repo suites-int
+mkdir -p "$R/plugins/ff-dev-toolkit/tests/lib" "$R/plugins/ff-dev-toolkit/scripts/lib" \
+  "$R/plugins/ff-dev-toolkit/tests/rsh" "$R/plugins/ff-dev-toolkit/tests/rsh-selftest" \
+  "$R/plugins/ff-dev-toolkit/tests/solo"
+cp "$TESTS/../scripts/lib/wsl-notice.sh" "$R/plugins/ff-dev-toolkit/scripts/lib/"
+cp "$LIB" "$R/plugins/ff-dev-toolkit/tests/lib/precommit-selftest-pairs.sh"
+printf 'skill_byte_scan() { echo "skill-byte: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/skill-byte-guard.sh"
+printf 'git_fixture_consumer_scan() { echo "git-fixture-isolation: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/precommit-git-fixture.sh"
+printf 'skip_line_precommit_scan() { echo "skip-line-contract: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/precommit-skip-line.sh"
+for s in sync-forbidden-patterns skill-count-consistency run-all repository-test-contracts shellcheck; do
+  mkdir -p "$R/plugins/ff-dev-toolkit/tests/$s"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$R/plugins/ff-dev-toolkit/tests/$s/verify.sh"
+  chmod +x "$R/plugins/ff-dev-toolkit/tests/$s/verify.sh"
+done
+printf '#!/usr/bin/env bash\necho count=10\n' >"$R/plugins/ff-dev-toolkit/tests/rsh/verify.sh"
+printf '#!/usr/bin/env bash\n[ "$(bash "%s/plugins/ff-dev-toolkit/tests/rsh/verify.sh")" = "count=10" ]\n' "$R" >"$R/plugins/ff-dev-toolkit/tests/rsh-selftest/verify.sh"
+printf '#!/usr/bin/env bash\necho solo\n' >"$R/plugins/ff-dev-toolkit/tests/solo/verify.sh"
+chmod +x "$R/plugins/ff-dev-toolkit/tests/rsh/verify.sh" "$R/plugins/ff-dev-toolkit/tests/rsh-selftest/verify.sh" "$R/plugins/ff-dev-toolkit/tests/solo/verify.sh"
+git -C "$R" add -A
+git -C "$R" -c core.hooksPath=/dev/null commit -qm baseline
+printf '#!/usr/bin/env bash\necho count=11\n' >"$R/plugins/ff-dev-toolkit/tests/rsh/verify.sh"
+git -C "$R" add plugins/ff-dev-toolkit/tests/rsh/verify.sh
+RC=0
+bash -c '. "$1"; precommit_suites_scan "$2"' check "$SUITES_LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == *'precommit-suite: selftest plugins/ff-dev-toolkit/tests/rsh-selftest/verify.sh'* ]]; then
+  ok 'precommit_suites_scan: consumer だけ stage すると一覧に対の selftest が含まれる'
+else bad 'precommit_suites_scan: consumer だけ stage すると一覧に対の selftest が含まれる'; fi
+RC=0
+bash -c '. "$1"; precommit_suites_scan "$2" --run' check "$SUITES_LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"
+if [ "$RC" -eq 1 ] && [[ "$OUT" == *'precommit-suite result: FAIL rc=1 plugins/ff-dev-toolkit/tests/rsh-selftest/verify.sh'* ]]; then
+  ok 'precommit_suites_scan --run: 期待件数ずれの対の selftest が FAIL になり rc=1'
+else bad 'precommit_suites_scan --run: 期待件数ずれの対の selftest が FAIL になり rc=1'; fi
+git -C "$R" reset -q --hard
+printf '# changed\n' >>"$R/plugins/ff-dev-toolkit/tests/solo/verify.sh"
+git -C "$R" add plugins/ff-dev-toolkit/tests/solo/verify.sh
+RC=0
+bash -c '. "$1"; precommit_suites_scan "$2"' check "$SUITES_LIB" "$R" >"$TMP/out" 2>"$TMP/err" || RC=$?
+OUT="$(cat "$TMP/out")"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == *'selftest-pairs: none'* ]] && [[ "$OUT" != *'precommit-suite: selftest '* ]]; then
+  ok 'precommit_suites_scan: 対を持たない suite だけ stage しても対は現れない'
+else bad 'precommit_suites_scan: 対を持たない suite だけ stage しても対は現れない'; fi
 
 printf 'precommit-selftest-pairs: passed=%s failed=%s\n' "$PASS" "$FAIL"
 REACHED_END=1

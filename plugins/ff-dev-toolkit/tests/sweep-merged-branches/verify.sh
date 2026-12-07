@@ -293,7 +293,7 @@ branch_exists "$C1/repo" develop && branch_exists "$C1/repo" feat/unmerged-gone 
   && branch_exists "$C1/repo" feat/no-upstream \
   && ok "2.3: 保護（staging/release/*）・未マージ・revert-squash・OPEN PR・fork PR・非 [gone] ブランチはすべて保持された" \
   || bad "2.3: 保持すべきブランチが削除された"
-REC_LOG="$(printf '%s\n' "$RUN_OUT" | awk -F= '/^RECOVERY_LOG=/ { print $2; exit }')"
+REC_LOG="$(printf '%s\n' "$RUN_OUT" | awk -F= '!done && /^RECOVERY_LOG=/ { print $2; done = 1 }')"
 if [ -n "$REC_LOG" ] && [ -f "$REC_LOG" ]; then
   ok "2.4: RECOVERY_LOG が作業ツリー外に作成された ($REC_LOG)"
   REC_CONTENT="$(cat "$REC_LOG")"

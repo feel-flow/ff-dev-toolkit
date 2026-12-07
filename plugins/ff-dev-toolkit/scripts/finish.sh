@@ -214,8 +214,8 @@
 #   probe は default branch の保護判定（`protection=protected|unprotected|unknown`。gh が無ければ API を
 #   呼ばず unknown。classic の保護は PR 必須・必須チェック・push 制限・署名必須・読み取り専用のどれかが
 #   あるときだけ protected、force push の禁止だけなら `classic=protected-no-pr` で rulesets の判定へ）、push は直 push の
-#   固定手順（detached HEAD なら `HEAD:<default>`、push 出力の `-> <default>` 照合、保護ルールで
-#   拒否されたら exit 3 + KNOWLEDGE_PUSH=protected）、pr は PR 経由（ブランチ作成 → push → gh pr
+#   固定手順（push 前の保護判定で protected なら push を試さず exit 3 + KNOWLEDGE_PUSH=protected、detached HEAD なら
+#   `HEAD:<default>`、push 出力の `-> <default>` 照合、push 試行後に保護ルールで拒否されたら exit 3 + KNOWLEDGE_PUSH=protected）、pr は PR 経由（ブランチ作成 → origin/<branch> の SHA が HEAD と一致済みなら push 省略・upstream のみ設定、不在・不一致・push 先乖離・照合失敗時は push → gh pr
 #   create → default 開始時だけ local default を origin へ戻す。既存知見ブランチ開始時は default を変更しない）。
 #   KNOWLEDGE_DEFAULT_RESTORE は成功時 ok|skipped、復帰失敗時 failed。push と pr はどちらも、ブランチ作成・push より前に
 #   origin/<default>..HEAD が knowledge コミット 1 つだけであることを確かめる（送信範囲ガード）。
@@ -234,7 +234,7 @@
 #   不在）は 1（委譲先の PARTIAL = 2 と重ねない）。knowledge-commit の前提崩れは 2。
 #   knowledge-commit push は 0 成功 / 1 拒否（non-fast-forward・保護以外の拒否・未到達）/
 #   2 送信範囲が knowledge コミット単独でない（`KNOWLEDGE_PUSH=scope-mismatch`。無関係な未 push
-#   コミットを一緒に送らない）/ 3 保護ルールによる拒否。pr も送信範囲が単独でなければ 2
+#   コミットを一緒に送らない）/ 3 保護済み（事前判定で push 未実行）または保護ルールによる拒否。pr も送信範囲が単独でなければ 2
 #   （`KNOWLEDGE_PR=scope-mismatch`。ブランチを作らず push しない）。pr は default 開始時の復帰が
 #   失敗した回を 1 にし、残存 ref と復帰手順を出す。
 #

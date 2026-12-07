@@ -56,7 +56,7 @@ else
   printf '%s\n' "$RUN_OUT" | awk '/^elapsed-sec:|^slowest:/{print}' | sed 's/^/    | /' >&2
 fi
 expect_has '^slowest: ' "1 秒以上の suite が複数ある回は slowest 行を出す"
-_el_slowest="$(printf '%s\n' "$RUN_OUT" | awk '/^slowest: /{print; exit}')"
+_el_slowest="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^slowest: /{print; done = 1}')"
 _el_slowest_ok=1
 for _el_name in slow-a slow-b slow-c slow-d; do
   case "$_el_slowest" in
@@ -124,14 +124,14 @@ if [ "$_el_fx_rc" -eq 0 ]; then
 else
   bad "合成 elapsed 入力の実行が非 0（rc=${_el_fx_rc}）"
 fi
-if [ "$(printf '%s\n' "$_el_fx_out" | awk '/^elapsed-sec: /{print; exit}')" = \
+if [ "$(printf '%s\n' "$_el_fx_out" | awk '!done && /^elapsed-sec: /{print; done = 1}')" = \
   "elapsed-sec: a=1 b=9 c=0 d=3 e=8 f=2 g=7 h=4 i=6 j=5" ]; then
   ok "合成入力の elapsed-sec は渡した順のまま出す"
 else
   bad "合成入力の elapsed-sec が渡した順ではない"
   printf '%s\n' "$_el_fx_out" | awk '/^elapsed-sec:|^slowest:/{print}' | sed 's/^/    | /' >&2
 fi
-if [ "$(printf '%s\n' "$_el_fx_out" | awk '/^slowest: /{print; exit}')" = \
+if [ "$(printf '%s\n' "$_el_fx_out" | awk '!done && /^slowest: /{print; done = 1}')" = \
   "slowest: b=9 e=8 g=7 i=6 j=5 h=4 d=3 f=2" ]; then
   ok "slowest は 1 秒以上を降順・最大 8 件・0 秒は載せない（a=1 と c=0 が落ちる）"
 else

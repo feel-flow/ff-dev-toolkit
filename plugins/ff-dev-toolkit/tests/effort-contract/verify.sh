@@ -1093,7 +1093,7 @@ first_match_order_prev=0
 first_match_order_ok=1
 while IFS= read -r first_match_needle; do
   [ -n "$first_match_needle" ] || continue
-  first_match_line="$(printf '%s\n' "$first_match_table" | awk -v n="$first_match_needle" 'index($0, n) { print NR; exit }')"
+  first_match_line="$(printf '%s\n' "$first_match_table" | awk -v n="$first_match_needle" '!done && index($0, n) { print NR; done = 1 }')"
   if [ -z "$first_match_line" ]; then
     bad "先勝ちの表に行が無い: ${first_match_needle}"
     first_match_order_ok=0

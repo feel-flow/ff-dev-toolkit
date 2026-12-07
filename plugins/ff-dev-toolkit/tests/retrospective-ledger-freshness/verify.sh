@@ -122,8 +122,8 @@ fi
 
 GUARD="$TMP/guard.sh"
 printf '%s\n' "$SECTION_BODY" | awk '
-  !in_fence && /^```bash$/ { in_fence = 1; next }
-  in_fence && /^```/ { exit }
+  !done && !in_fence && /^```bash$/ { in_fence = 1; next }
+  in_fence && /^```/ { in_fence = 0; done = 1; next }
   in_fence { print }
 ' > "$GUARD"
 

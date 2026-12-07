@@ -262,7 +262,7 @@ do_request() { # stdout: 本文 + 改行 + ステータス行。応答ヘッダ�
 }
 # Retry-After はコマンド置換のサブシェルから変数で返せないので、呼び出し側でファイルから読む
 retry_after_header() {
-  tr -d '\r' < "$WORK_DIR/headers" | awk 'tolower($1) == "retry-after:" { print $2; exit }'
+  tr -d '\r' < "$WORK_DIR/headers" | awk '!done && tolower($1) == "retry-after:" { print $2; done = 1 }'
 }
 
 retries=0

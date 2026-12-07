@@ -422,7 +422,7 @@ echo "== case 51: 赤の回は落ちた suite だけを回し直すコマンド�
 # 名指し実行は suite 名・ディレクトリを受けず verify.sh のパスしか受けない（OBS-282）。出したコマンドを
 # 別の cwd から実際に実行し、1 本だけが走ること（not-run が 0）で「パスとして通る」ことを測る。
 _rr_extract() { # 直前の RUN_OUT から再実行コマンド（案内行の次の行）を取り出す
-  printf '%s\n' "$RUN_OUT" | awk 'f { sub(/^    /, ""); print; exit } /^  落ちた suite だけを回し直す（/ { f = 1 }'
+  printf '%s\n' "$RUN_OUT" | awk '!done && f { sub(/^    /, ""); print; done = 1; f = 0 } !done && /^  落ちた suite だけを回し直す（/ { f = 1 }'
 }
 # 51-A: 赤と緑の混在では、赤の suite だけを絶対パスで並べる
 RUN_JOBS=1 run_runner "$FIXTURES/pass/verify.sh" "$FIXTURES/fail/verify.sh"
@@ -466,7 +466,7 @@ RUN_JOBS=1 run_runner "$FIXTURES/pass/verify.sh"
 expect_lacks '^  落ちた suite だけを回し直す' "51-D: 緑の回は再実行の案内を出さない"
 # 51-E: 並列実行で赤が 2 本あれば、`✗ failed:` と同じ集合・同じ並びで両方を出す
 RUN_JOBS=2 run_runner "$FIXTURES/fail/verify.sh" "$FIXTURES/pass/verify.sh" "$FIXTURES/stale/verify.sh"
-_rr_failed="$(printf '%s\n' "$RUN_OUT" | awk '/^✗ failed: / { sub(/^✗ failed: /, ""); print; exit }')"
+_rr_failed="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^✗ failed: / { sub(/^✗ failed: /, ""); print; done = 1 }')"
 _rr_names="$(_rr_extract | awk '{ for (i = 3; i <= NF; i++) { n = $i; sub(/\/verify\.sh$/, "", n); sub(/^.*\//, "", n); printf "%s%s", (i == 3 ? "" : " "), n } }')"
 if [ -n "$_rr_failed" ] && [ "$_rr_failed" = "fail stale" ] && [ "$_rr_names" = "$_rr_failed" ]; then
   ok "51-E: 並列実行の赤 2 本を、✗ failed: と同じ集合・同じ並びで再実行コマンドへ並べる"
@@ -482,9 +482,9 @@ esac
 # 51-G: 失敗 suite がすべて STALE に含まれるときは、部分再実行より先に通しの案内を出し、
 #       部分再実行の行に確認用・マージの根拠にならないことを明示する（OBS-101）
 RUN_JOBS=1 run_runner "$FIXTURES/stale/verify.sh" "$FIXTURES/pass/verify.sh"
-_so_full_line="$(printf '%s\n' "$RUN_OUT" | awk '/^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { print NR; exit }')"
-_so_part_line="$(printf '%s\n' "$RUN_OUT" | awk '/^  落ちた suite だけを回し直す（確認用・部分実行。マージの根拠にならない）:$/ { print NR; exit }')"
-_so_full_cmd="$(printf '%s\n' "$RUN_OUT" | awk 'f { sub(/^    /, ""); print; exit } /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
+_so_full_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { print NR; done = 1 }')"
+_so_part_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^  落ちた suite だけを回し直す（確認用・部分実行。マージの根拠にならない）:$/ { print NR; done = 1 }')"
+_so_full_cmd="$(printf '%s\n' "$RUN_OUT" | awk '!done && f { sub(/^    /, ""); print; done = 1; f = 0 } !done && /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
 if [ -n "$_so_full_line" ] && [ -n "$_so_part_line" ] && [ "$_so_full_line" -lt "$_so_part_line" ]; then
   ok "51-G: 鮮度だけの赤では部分再実行より先に通しの案内を出し、部分側は同じ行で確認用・根拠外を明示する"
 else
@@ -506,8 +506,8 @@ else
 fi
 # 51-H: 鮮度以外の赤が 1 つでも混ざるときは、従来どおり部分再実行を先に出し通しの案内を出さない
 RUN_JOBS=1 run_runner "$FIXTURES/stale/verify.sh" "$FIXTURES/fail/verify.sh"
-_mix_part_line="$(printf '%s\n' "$RUN_OUT" | awk '/^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; exit }')"
-_mix_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '/^✗ stale \(/ { print NR; exit }')"
+_mix_part_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; done = 1 }')"
+_mix_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^✗ stale \(/ { print NR; done = 1 }')"
 if [ -n "$_mix_part_line" ] && [ -n "$_mix_stale_line" ] && [ "$_mix_part_line" -lt "$_mix_stale_line" ]; then
   ok "51-H: 鮮度以外の赤が混ざる回は従来どおり部分再実行を先に案内する"
 else
@@ -516,15 +516,15 @@ fi
 expect_lacks 'base を取り込んで通しで 1 回回し直す（マージの根拠になる）' "51-H2: 混在の赤では鮮度専用の通し案内を出さない"
 # 51-I: 全件モードの鮮度だけの赤は、通しのコマンドにも FF_RUN_ALL_FULL=1 を前置する
 RUN_FULL=1 RUN_JOBS=1 run_runner "$FIXTURES/stale/verify.sh"
-_so_full_mode_cmd="$(printf '%s\n' "$RUN_OUT" | awk 'f { sub(/^    /, ""); print; exit } /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
+_so_full_mode_cmd="$(printf '%s\n' "$RUN_OUT" | awk '!done && f { sub(/^    /, ""); print; done = 1; f = 0 } !done && /^  base を取り込んで通しで 1 回回し直す（マージの根拠になる）:$/ { f = 1 }')"
 case "$_so_full_mode_cmd" in
   "FF_RUN_ALL_FULL=1 bash /"*"/tests/run-all.sh") ok "51-I: 全件モードの鮮度だけの赤は通しコマンドに FF_RUN_ALL_FULL=1 を前置する" ;;
   *) bad "51-I: 全件モードの鮮度専用通しコマンドに前置が無い: '${_so_full_mode_cmd:-空}'" ;;
 esac
 # 51-J: NOT_RUN が混ざる回は failed が STALE のみでも従来どおり部分再実行を先に出し通し案内を出さない
 RUN_JOBS=1 run_runner "$FIXTURES/stale/verify.sh" "$FIXTURES/not-executable/verify.sh"
-_nr_part_line="$(printf '%s\n' "$RUN_OUT" | awk '/^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; exit }')"
-_nr_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '/^✗ stale \(/ { print NR; exit }')"
+_nr_part_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; done = 1 }')"
+_nr_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^✗ stale \(/ { print NR; done = 1 }')"
 if [ -n "$_nr_part_line" ] && [ -n "$_nr_stale_line" ] && [ "$_nr_part_line" -lt "$_nr_stale_line" ]; then
   ok "51-J: NOT_RUN を伴う stale では従来どおり部分再実行を先に案内する"
 else
@@ -576,8 +576,8 @@ PROBE
       FF_GATE_RECORD_FILE="$_sr_fx/gate-record" bash "$_sr_fx/repo/tests/run-all.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
     expect_rc nz "51-K: 必須 skip + stale の既定実行が非 0"
     expect_has '^✗ 環境都合で消してはいけない suite が skip しました: so-required-probe$' "51-K: 必須 skip が記録される"
-    _rq_part_line="$(printf '%s\n' "$RUN_OUT" | awk '/^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; exit }')"
-    _rq_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '/^✗ stale \(/ { print NR; exit }')"
+    _rq_part_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^  落ちた suite だけを回し直す（部分実行。合格の証拠には通しの 1 回が別に要る）:$/ { print NR; done = 1 }')"
+    _rq_stale_line="$(printf '%s\n' "$RUN_OUT" | awk '!done && /^✗ stale \(/ { print NR; done = 1 }')"
     if [ -n "$_rq_part_line" ] && [ -n "$_rq_stale_line" ] && [ "$_rq_part_line" -lt "$_rq_stale_line" ]; then
       ok "51-K: 必須 skip を伴う stale では従来どおり部分再実行を先に案内する"
     else

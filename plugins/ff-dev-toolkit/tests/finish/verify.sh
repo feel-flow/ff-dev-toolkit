@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: knowledge-commit pr の push 済み SHA 一致時 push 省略（Issue `#3207`、H14d-1a/1b/1c/2a/2b/2c/3a/3b×5/3c/3d 計 14 件、対照 673/0）。scripts/lib/finish-knowledge-commit-functions.sh の _kc_pr_remote_matches_head / _kc_pr_set_upstream / kc_pr への単独変異 8 種は、一致判定を if false に外す 667/5（H14d-1a/1b/1c/3c/3d が赤）、ls-remote 失敗を return 0（一致扱い）へ倒す 671/1（H14d-3a が赤）、ls-remote 失敗の警告出力を消す 671/1（H14d-3a が赤）、remote_sha == head_sha 比較を非空のみへ緩める 671/1（H14d-2b が赤）、追跡 ref 不在時の fetch 補完を if false に外す 670/2（H14d-1b/3c が赤）、fetch/push URL 乖離検査を無効化する 671/1（H14d-2c が赤）、awk の不正行 bad 判定を外す 669/3（H14d-3b の malformed 3 件が赤。後続で malformed-ref を追加し 4 件）、upstream 失敗時の default 復帰失敗 rc 1 終了を外す 671/1（H14d-3d が赤）で全件赤（SURVIVED 0、2026-12-08 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
+# 空振り検出: knowledge-commit push の事前保護判定（Issue `#3198`、H7c-1a/1b/3a/3b/2 と origin 固定・信頼済みホスト・insteadOf 追従 H7c-4a/4b/4c/4d/4e/4f 計 11 件、対照 659/0）。scripts/lib/finish-knowledge-commit-functions.sh の kc_push / kc_push_probe_origin への単独変異 4 種は、事前保護判定を if false に外す 656/3（H7c-1a / H7c-1b / H7c-4c が rc=1 で赤）、信頼済みホスト検査（_kc_is_trusted_gh_host）を if false に外す 653/6（H7c-4e が未信頼ホストへ gh api を呼んで rc=3 で止まり後続 H7c-4a〜H8 計 6 件赤）、git remote get-url --push --all origin を生設定値へ戻す 656/3（H7c-4f が insteadOf 前の upstream を見て rc=3 で止まり後続 H7c-4b / H8 計 3 件赤）、gh api の --hostname 指定を外す 655/4（H7c-4c / H7c-4a / H7c-4d / H7c-4f の 4 件のみ赤）で全件赤（SURVIVED 0、2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: GR4c は REST で確認したコメントを CCR が返さない入力、GR4d はゲート記録が存在しない入力、GR4e は check runs の取得上限を超える入力。すべて rc 2・候補コマンドなし、解決済みの GR4a は rc 0・候補ありを確認。
 # 空振り検出: Refs 継続報告・push 直後の head 待機・checks 無し鮮度赤案内（refs-effort-head-sync-cases.sh の RE1〜RE8 / HS1〜HS6 / SF1〜SF2 計 23 件、レビュー反映後対照 636/0。初回対照 627/0 にて単独変異 4 種［drop-refs-report 617/10、drop-refs-closed 626/1、drop-head-sync 625/2、drop-fresh-checks 626/1、現在は refs/head 関数を finish-precheck-refs-and-head.sh へ分離］は全件赤、SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 同じ Issue を参照する別の open PR の一覧出力（other-open-prs-cases.sh の OP0〜OP9 計 13 件、対照 612/0）。finish-precheck-other-open-prs.sh の単独変異 4 種（fail-as-none / drop-self-exclude / drop-fence-skip / drop-trunc-unverified）は全件赤（SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
@@ -516,7 +518,7 @@ cat >"$BIN/gh" <<'STUB'
 #   STUB_PR_JSON_AFTER=<path> … pr checks の待機中に PR が編集された体で、STUB_PR_JSON を差し替える
 #   STUB_ISSUE_COMMENTS_FILE=<path> … issue view --json comments が返す JSON（未設定は 0 件）
 #   STUB_ISSUE_COMMENTS_MISSING=1   … issue view --json comments だけ失敗（本文の取得は通る）
-#   STUB_CLASSIC=200|404 / STUB_RULESETS=true|false … api の保護判定
+#   STUB_CLASSIC=200|true|false|404|500 / STUB_RULESETS=true|false|500 … api の保護判定
 #   STUB_THREADS_JSON=<path> … api graphql（reviewThreads）が返す JSON（未設定ならスレッド 0 件）
 #   STUB_THREADS_DOWN=1     … api graphql だけ「接続できない」で失敗（他は到達できる）
 #   STUB_THREADS_BROKEN=1   … api graphql が nodes を持たない応答を返す（解釈不能）
@@ -680,6 +682,9 @@ case "$1 $2" in
       esac
       exit $?
     fi
+    if [ "$path" = --hostname ]; then
+      path="${4:-}"
+    fi
     case "$path" in
       graphql)
         if [ "${STUB_THREADS_DOWN:-0}" = "1" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
@@ -691,9 +696,24 @@ case "$1 $2" in
         if [ "${STUB_CHECKS_DOWN:-0}" = "1" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
         echo 5000 ;;
       */branches/*/protection)
-        if [ "${STUB_CLASSIC:-404}" = "200" ]; then echo '{}'; exit 0; fi
-        echo "gh: HTTP 404: not found" >&2; exit 1 ;;
-      */rules/branches/*) echo "${STUB_RULESETS:-false}" ;;
+        if [ -n "${STUB_PROTECTED_REPO:-}" ]; then
+          case "$path" in
+            "repos/${STUB_PROTECTED_REPO}/"*) echo 'true'; exit 0 ;;
+            *) echo 'false'; exit 0 ;;
+          esac
+        fi
+        case "${STUB_CLASSIC:-404}" in
+          200) echo '{}'; exit 0 ;;
+          true) echo 'true'; exit 0 ;;
+          false) echo 'false'; exit 0 ;;
+          500) echo "gh: HTTP 500: internal server error" >&2; exit 1 ;;
+          *) echo "gh: HTTP 404: not found" >&2; exit 1 ;;
+        esac ;;
+      */rules/branches/*)
+        case "${STUB_RULESETS:-false}" in
+          500) echo "gh: HTTP 500: internal server error" >&2; exit 1 ;;
+          *) echo "${STUB_RULESETS:-false}" ;;
+        esac ;;
       repos/*/pulls\?state=open*)
         if [ "${STUB_REST_FAIL:-0}" = "1" ]; then echo "gh: HTTP 500: rest unavailable" >&2; exit 1; fi
         if [ -n "${STUB_REST_OPEN_PRS_JSON:-}" ]; then cat "$STUB_REST_OPEN_PRS_JSON"; exit 0; fi
@@ -2699,6 +2719,175 @@ for _h7_msg in 'Required status check \"ci\" is expected.' "You're not authorize
   fi
 done
 rm -f "$TMP/origin.git/hooks/pre-receive"
+# H7c: push 前の保護判定（protected → git push を実行せず rc 3 / unprotected → push / unknown → push を試して拒否文言で分岐）
+# GIT_SSH_COMMAND でネットワークへ出ずにローカル bare repo（$TMP/origin.git）へ繋ぎ、
+# git remote get-url --push --all origin が本物の SSH GitHub URL を返す状態で実測する
+H7C_SSH="$TMP/h7c-fake-ssh.sh"
+cat >"$H7C_SSH" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    *git-upload-pack*) exec git-upload-pack "$TMP/origin.git" ;;
+    *git-receive-pack*) exec git-receive-pack "$TMP/origin.git" ;;
+  esac
+done
+exit 99
+EOF
+chmod +x "$H7C_SSH"
+H7C_GH_CFG="$TMP/h7c-gh-cfg"
+mkdir -p "$H7C_GH_CFG"
+printf 'ghe.example.com:\n    user: tester\n    git_protocol: ssh\n' >"$H7C_GH_CFG/hosts.yml"
+g -C "$KW" config remote.origin.url "git@github.com:owner/repo.git" >/dev/null 2>&1
+H7C_PREPUSH_HOOK="$(git -C "$KW" rev-parse --absolute-git-dir)/hooks/pre-push"
+H7C_PREPUSH_MARK="$TMP/h7c-prepush-ran"
+mkdir -p "${H7C_PREPUSH_HOOK%/*}"
+printf '#!/usr/bin/env bash\nprintf "ran\\n" >"%s"\necho "local pre-push hook blocked direct push" >&2\nexit 1\n' "$H7C_PREPUSH_MARK" >"$H7C_PREPUSH_HOOK"
+chmod +x "$H7C_PREPUSH_HOOK"
+H7C_ORIGIN_BEFORE="$(git -C "$TMP/origin.git" rev-parse develop)"
+H7C_HEAD_BEFORE="$(git -C "$KW" rev-parse HEAD)"
+# H7c-1a: classic protection=protected は pre-push hook（git push）を実行せずに rc 3・KNOWLEDGE_PUSH=protected
+rm -f "$H7C_PREPUSH_MARK"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=true STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 3 ] && has_line "$OUT" "KNOWLEDGE_PUSH=protected" && has_text "$ERR" "PR 経由へ切り替える" \
+  && [ ! -e "$H7C_PREPUSH_MARK" ] \
+  && [ "$(git -C "$TMP/origin.git" rev-parse develop)" = "$H7C_ORIGIN_BEFORE" ] \
+  && [ "$(git -C "$KW" rev-parse HEAD)" = "$H7C_HEAD_BEFORE" ]; then
+  ok "H7c-1a: classic 保護で protected のときは git push（pre-push hook）を実行せず rc 3・KNOWLEDGE_PUSH=protected で PR 経由を案内する"
+else
+  bad "H7c-1a: classic 保護の事前判定が違う（rc=${RC} prepush=$([ -e "$H7C_PREPUSH_MARK" ] && echo ran || echo none)）: ${OUT} / ${ERR}"
+fi
+# H7c-1b: rulesets protection=protected も同じく git push を実行せずに rc 3・KNOWLEDGE_PUSH=protected
+rm -f "$H7C_PREPUSH_MARK"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=404 STUB_RULESETS=true run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 3 ] && has_line "$OUT" "KNOWLEDGE_PUSH=protected" && has_text "$ERR" "PR 経由へ切り替える" \
+  && [ ! -e "$H7C_PREPUSH_MARK" ] \
+  && [ "$(git -C "$TMP/origin.git" rev-parse develop)" = "$H7C_ORIGIN_BEFORE" ]; then
+  ok "H7c-1b: rulesets 保護で protected のときも git push を実行せず rc 3・KNOWLEDGE_PUSH=protected で PR 経由を案内する"
+else
+  bad "H7c-1b: rulesets 保護の事前判定が違う（rc=${RC} prepush=$([ -e "$H7C_PREPUSH_MARK" ] && echo ran || echo none)）: ${OUT} / ${ERR}"
+fi
+# H7c-4c: hosts.yml に登録された信頼済み GHE ホストでは --hostname <ghe-host> を明示して保護判定する
+rm -f "$H7C_PREPUSH_MARK"
+: >"$STUB_LOG"
+g -C "$KW" config remote.origin.url "git@ghe.example.com:org/repo.git" >/dev/null 2>&1
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=true STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 3 ] && has_line "$OUT" "KNOWLEDGE_PUSH=protected" && [ ! -e "$H7C_PREPUSH_MARK" ] \
+  && awk 'index($0, "api --hostname ghe.example.com repos/org/repo/branches/develop/protection ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4c: hosts.yml に登録済みの GHE ホストでは --hostname に origin のホストを渡して保護判定し push 前に止める"
+else
+  bad "H7c-4c: GHE ホストの事前保護判定が違う（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+g -C "$KW" config remote.origin.url "git@github.com:owner/repo.git" >/dev/null 2>&1
+rm -f "$H7C_PREPUSH_HOOK" "$H7C_PREPUSH_MARK"
+# H7c-3: 保護判定ができない（API 失敗 → unknown）ときは push を試し、拒否メッセージで分岐する
+H7C_PRERECV_MARK="$TMP/h7c-prerecv-ran"
+rm -f "$H7C_PRERECV_MARK"
+printf '#!/usr/bin/env bash\nprintf "ran\\n" >"%s"\necho "remote: error: Changes must be made through a pull request." >&2\nexit 1\n' "$H7C_PRERECV_MARK" >"$TMP/origin.git/hooks/pre-receive"
+chmod +x "$TMP/origin.git/hooks/pre-receive"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=500 STUB_RULESETS=500 run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 3 ] && has_line "$OUT" "KNOWLEDGE_PUSH=protected" && [ -f "$H7C_PRERECV_MARK" ]; then
+  ok "H7c-3a: 保護判定が API 失敗（unknown）のときは push を試し、保護拒否文言で rc 3・KNOWLEDGE_PUSH=protected に分岐する"
+else
+  bad "H7c-3a: unknown 時の保護拒否分岐が違う（rc=${RC} prerecv=$([ -e "$H7C_PRERECV_MARK" ] && echo ran || echo none)）: ${OUT} / ${ERR}"
+fi
+rm -f "$H7C_PRERECV_MARK"
+printf '#!/usr/bin/env bash\nprintf "ran\\n" >"%s"\necho "remote: error: custom rejection message" >&2\nexit 1\n' "$H7C_PRERECV_MARK" >"$TMP/origin.git/hooks/pre-receive"
+chmod +x "$TMP/origin.git/hooks/pre-receive"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=500 STUB_RULESETS=500 run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KNOWLEDGE_PUSH=rejected" && [ -f "$H7C_PRERECV_MARK" ]; then
+  ok "H7c-3b: 保護判定が API 失敗（unknown）で保護以外の拒否文言のときは push を試して rc 1・KNOWLEDGE_PUSH=rejected に分岐する"
+else
+  bad "H7c-3b: unknown 時の非保護拒否分岐が違う（rc=${RC} prerecv=$([ -e "$H7C_PRERECV_MARK" ] && echo ran || echo none)）: ${OUT} / ${ERR}"
+fi
+rm -f "$TMP/origin.git/hooks/pre-receive" "$H7C_PRERECV_MARK"
+# H7c-2: 保護判定が保護なし（classic=false [protected-no-pr] かつ rulesets=false → unprotected）のときは通常どおり push する
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_CLASSIC=false STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && [ "$(git -C "$TMP/origin.git" rev-parse develop)" = "$H7C_HEAD_BEFORE" ]; then
+  ok "H7c-2: 保護判定が unprotected（classic=protected-no-pr + rulesets=none）のときは通常どおり push して rc 0"
+else
+  bad "H7c-2: unprotected 時の push が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+# H7c-4e: 未信頼ホスト（例: GitLab）は GH_ENTERPRISE_TOKEN があっても gh api を一切呼ばず unknown で push を試す
+printf -- '- obs3-untrusted\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+GIT_SSH_COMMAND="$H7C_SSH" run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3untrusted" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
+g -C "$KW" config remote.origin.url "git@gitlab.example.com:org/repo.git" >/dev/null 2>&1
+: >"$STUB_LOG"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" GH_HOST=ghe.example.com GH_ENTERPRISE_TOKEN=secret-token STUB_CLASSIC=true STUB_RULESETS=true run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && ! awk 'index($0, "api ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4e: 未信頼ホスト（gitlab.example.com）は GH_ENTERPRISE_TOKEN 存在下でも gh api を呼ばずトークン送出せずに push を試す"
+else
+  bad "H7c-4e: 未信頼ホストへ gh api が呼ばれたか push が止まった（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+# H7c-4a: fork（origin=保護なし）で GH_REPO / GH_HOST / gh-resolved=base が保護済み upstream を指しても origin 側を照会して直 push する
+printf -- '- obs3-fork\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+GIT_SSH_COMMAND="$H7C_SSH" run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3fork" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
+g -C "$KW" config remote.origin.url "git@github.com:fork-owner/repo.git" >/dev/null 2>&1
+g -C "$KW" remote add upstream "https://ghe.example.com/upstream/repo.git" >/dev/null 2>&1
+g -C "$KW" config remote.upstream.gh-resolved base >/dev/null 2>&1
+: >"$STUB_LOG"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" GH_REPO=upstream/repo GH_HOST=ghe.example.com STUB_PROTECTED_REPO=upstream/repo STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && awk 'index($0, "api --hostname github.com repos/fork-owner/repo/branches/develop/protection ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG" \
+  && ! awk 'index($0, "repos/upstream/repo/") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4a: GH_REPO / GH_HOST / upstream の gh-resolved=base が保護済み別リポジトリを指しても origin のホストとリポジトリを照会し直 push する"
+else
+  bad "H7c-4a: 別リポジトリの保護判定で誤停止したか照会先が違う（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+g -C "$KW" remote remove upstream >/dev/null 2>&1
+# H7c-4d: remote.origin.pushurl が remote.origin.url と異なるときは pushurl 側を照会する
+printf -- '- obs3-pushurl\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+GIT_SSH_COMMAND="$H7C_SSH" run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3pushurl" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
+g -C "$KW" config remote.origin.url "git@github.com:upstream/repo.git" >/dev/null 2>&1
+g -C "$KW" config remote.origin.pushurl "git@github.com:fork-owner/repo.git" >/dev/null 2>&1
+: >"$STUB_LOG"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_PROTECTED_REPO=upstream/repo STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && awk 'index($0, "api --hostname github.com repos/fork-owner/repo/branches/develop/protection ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4d: remote.origin.pushurl が設定されていれば fetch URL でなく pushurl 側の保護を照会する"
+else
+  bad "H7c-4d: pushurl の優先照会が違う（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+# H7c-4f: url.*.insteadOf が pushurl を別リポジトリへ書き換えるときは Git 解決後の実送信先を照会する
+printf -- '- obs3-insteadof\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+GIT_SSH_COMMAND="$H7C_SSH" run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3insteadof" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
+g -C "$KW" config remote.origin.url "git@github.com:upstream/repo.git" >/dev/null 2>&1
+g -C "$KW" config remote.origin.pushurl "git@github.com:upstream/repo.git" >/dev/null 2>&1
+g -C "$KW" config "url.git@github.com:fork-owner/repo.git.insteadOf" "git@github.com:upstream/repo.git" >/dev/null 2>&1
+: >"$STUB_LOG"
+GIT_SSH_COMMAND="$H7C_SSH" GH_CONFIG_DIR="$H7C_GH_CFG" STUB_PROTECTED_REPO=upstream/repo STUB_RULESETS=false run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && awk 'index($0, "api --hostname github.com repos/fork-owner/repo/branches/develop/protection ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG" \
+  && ! awk 'index($0, "repos/upstream/repo/") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4f: url.*.insteadOf で push 先が別リポジトリへ書き換わるときは Git 解決後の送信先を照会する"
+else
+  bad "H7c-4f: insteadOf 書き換え後の照会先が違う（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+g -C "$KW" config --unset-all remote.origin.pushurl >/dev/null 2>&1 || true
+g -C "$KW" config --unset-all "url.git@github.com:fork-owner/repo.git.insteadOf" >/dev/null 2>&1 || true
+g -C "$KW" config remote.origin.url "$TMP/origin.git" >/dev/null 2>&1
+rm -rf "$H7C_SSH" "$H7C_GH_CFG"
+# H7c-4b: origin がローカルパス等で送信先 GitHub リポジトリを特定できないときは GH_REPO が保護済みでも API を呼ばず push を試す
+printf -- '- obs3-local\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3local" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
+: >"$STUB_LOG"
+GH_REPO=upstream/repo STUB_CLASSIC=true STUB_RULESETS=true run_finish "$KW" knowledge-commit push
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PUSH=ok" \
+  && ! awk 'index($0, "api ") == 1 { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "H7c-4b: origin がローカルパス等で特定不能なら GH_REPO が保護済みでも保護 API を呼ばず push を試す"
+else
+  bad "H7c-4b: 特定不能 origin でのフォールバックが違う（rc=${RC}）: ${OUT} / ${ERR} / log=$(cat "$STUB_LOG")"
+fi
+# H8 用に OBS-3b コミットを 1 件積む（H8 は default branch 上に未 push の knowledge コミット 1 件を前提とする）
+printf -- '- obs3b\n' >>"$KW/docs/08-knowledge/OBSERVATIONS.md"
+run_finish "$KW" knowledge-commit add --source obs --id OBS-3 --summary "要約3" -- docs/08-knowledge/OBSERVATIONS.md
+run_finish "$KW" knowledge-commit commit
 # PR 経由: default branch 上の commit をブランチへ移し、push → gh pr create → local default を origin へ戻す
 run_finish "$KW" knowledge-commit pr --branch chore/ace-from-pr-7 --title "knowledge: OBS-3 要約3"
 if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
@@ -2949,6 +3138,321 @@ fi
 rm -f "$H14C_LOCK"
 g -C "$KW" checkout -q develop >/dev/null 2>&1
 g -C "$KW" reset -q --hard origin/develop >/dev/null 2>&1
+
+# H14d: knowledge-commit pr の push 省略（Issue `#3207`）
+# 既にリモート origin/<branch> の SHA が HEAD と一致するなら git push を実行せず
+# （pre-push フックを起動しない）upstream だけ origin/<branch> に揃えて PR 作成へ進む。
+# リモート不在・SHA 不一致・push 先乖離・ls-remote 失敗/出力不正時は一致とみなさず従来どおり push する。
+H14D_BIN="$TMP/h14d-bin"
+mkdir -p "$H14D_BIN"
+cat >"$H14D_BIN/git" <<'H14D_GIT'
+#!/usr/bin/env bash
+case "${1:-}" in
+  push)
+    if [ -n "${STUB_H14D_PUSH_LOG:-}" ]; then
+      printf '%s\n' "$*" >>"$STUB_H14D_PUSH_LOG"
+    fi ;;
+  ls-remote)
+    case "${STUB_H14D_LS_REMOTE:-normal}" in
+      normal) ;;
+      fail-secret)
+        printf 'fatal: remote error https://u:s3cr3t-pass@example.invalid/repo?token=tok123\nAuthorization: Bearer secret-hdr\n' >&2
+        exit 128 ;;
+      malformed-sha)
+        printf 'not-a-valid-sha\trefs/heads/%s\n' "${STUB_H14D_BRANCH:?}"
+        exit 0 ;;
+      malformed-notab)
+        printf '%s refs/heads/%s\n' "${STUB_H14D_SHA:?}" "${STUB_H14D_BRANCH:?}"
+        exit 0 ;;
+      malformed-mixed)
+        printf '%s\trefs/heads/%s\nGARBAGE LINE\n' "${STUB_H14D_SHA:?}" "${STUB_H14D_BRANCH:?}"
+        exit 0 ;;
+      malformed-ref)
+        printf '%s\trefs/heads/%s\n%s\trefs/heads/invalid ref name\n' "${STUB_H14D_SHA:?}" "${STUB_H14D_BRANCH:?}" "${STUB_H14D_SHA:?}"
+        exit 0 ;;
+      suffix-other)
+        printf '%s\trefs/heads/mirror/refs/heads/%s\n' "${STUB_H14D_SHA:?}" "${STUB_H14D_BRANCH:?}"
+        exit 0 ;;
+      *) echo "stub: unknown STUB_H14D_LS_REMOTE" >&2; exit 97 ;;
+    esac ;;
+  fetch)
+    if [ "${STUB_H14D_FAIL_BRANCH_FETCH:-0}" = "1" ] && [[ "$*" == *"refs/heads/${STUB_H14D_BRANCH:-__none__}:refs/remotes/origin/${STUB_H14D_BRANCH:-__none__}"* ]]; then
+      printf 'fatal: stub branch fetch failure\nAuthorization: Bearer fetch-secret-hdr\n' >&2
+      exit 128
+    fi ;;
+esac
+exec "${KC_REAL_GIT:?}" "$@"
+H14D_GIT
+chmod +x "$H14D_BIN/git"
+
+h14d_setup_fixture() { # <name> <branch>
+  local name="$1" branch="$2" dir="$TMP/h14d-$1"
+  mkdir -p "$dir" || return 1
+  g clone -q --bare "$TMP/origin.git" "$dir/origin.git" >/dev/null 2>&1 || return 1
+  g clone -q "$dir/origin.git" "$dir/work" >/dev/null 2>&1 || return 1
+  ff_git_fixture_init "$dir/work" "Knowledge H14d" "knowledge-h14d@example.com" >/dev/null 2>&1 || return 1
+  g -C "$dir/work" remote set-head origin develop >/dev/null 2>&1 || return 1
+  g -C "$dir/work" checkout -q -b "$branch" origin/develop >/dev/null 2>&1 || return 1
+  printf -- '- h14d-%s\n' "$name" >>"$dir/work/docs/08-knowledge/OBSERVATIONS.md"
+  g -C "$dir/work" add docs/08-knowledge/OBSERVATIONS.md >/dev/null 2>&1 || return 1
+  g -C "$dir/work" commit -qm "knowledge: h14d ${name}" >/dev/null 2>&1 || return 1
+}
+
+h14d_install_prepush_hook() { # <work> <log> <exit_rc>
+  local work="$1" log="$2" hook_rc="$3" hook
+  hook="$(git -C "$work" rev-parse --absolute-git-dir)/hooks/pre-push"
+  mkdir -p "${hook%/*}"
+  printf '#!/usr/bin/env bash\necho PRE_PUSH_FIRED >> %q\nexit %s\n' "$log" "$hook_rc" >"$hook"
+  chmod +x "$hook"
+}
+
+h14d_push_count() { # <log>
+  if [ -f "$1" ]; then awk 'END { print NR + 0 }' "$1"; else echo 0; fi
+}
+
+# H14d-1a: push -u 済み（SHA 一致）→ git push 0 回・pre-push 不発・upstream 維持・PR 作成
+h14d_setup_fixture "1a" "chore/h14d-1a"
+g -C "$TMP/h14d-1a/work" push -qu origin HEAD >/dev/null 2>&1
+h14d_install_prepush_hook "$TMP/h14d-1a/work" "$TMP/h14d-1a/prepush.log" 1
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-1a/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-1a/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-1a --title "knowledge: H14d-1a" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && ! has_text "$OUT" "push を省略" && has_text "$ERR" "push を省略" \
+  && [ "$(h14d_push_count "$TMP/h14d-1a/push.log")" -eq 0 ] \
+  && [ ! -e "$TMP/h14d-1a/prepush.log" ] \
+  && [ "$(git -C "$TMP/h14d-1a/work" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "origin/chore/h14d-1a" ] \
+  && [ "$(awk 'index($0, "pr create ") == 1 { n++ } END { print n+0 }' "$STUB_LOG")" -eq 1 ]; then
+  ok "H14d-1a: push -u 済み（SHA 一致）の pr は git push を 0 回で省略し pre-push を起動せず PR を作成する"
+else
+  bad "H14d-1a: push 済み SHA 一致の pr が期待と違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-1b: -u なし push 済み＋ローカル追跡 ref 欠落（SHA 一致）→ git push 0 回・fetch 補完で upstream 設定・PR 作成
+h14d_setup_fixture "1b" "chore/h14d-1b"
+g -C "$TMP/h14d-1b/work" push -q origin HEAD:refs/heads/chore/h14d-1b >/dev/null 2>&1
+g -C "$TMP/h14d-1b/work" update-ref -d refs/remotes/origin/chore/h14d-1b >/dev/null 2>&1 || true
+h14d_install_prepush_hook "$TMP/h14d-1b/work" "$TMP/h14d-1b/prepush.log" 1
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-1b/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-1b/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-1b --title "knowledge: H14d-1b" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && [ "$(h14d_push_count "$TMP/h14d-1b/push.log")" -eq 0 ] \
+  && [ ! -e "$TMP/h14d-1b/prepush.log" ] \
+  && [ "$(git -C "$TMP/h14d-1b/work" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "origin/chore/h14d-1b" ] \
+  && [ "$(git -C "$TMP/h14d-1b/work" rev-parse refs/remotes/origin/chore/h14d-1b)" = "$(git -C "$TMP/h14d-1b/work" rev-parse HEAD)" ] \
+  && [ "$(awk 'index($0, "pr create ") == 1 { n++ } END { print n+0 }' "$STUB_LOG")" -eq 1 ]; then
+  ok "H14d-1b: 追跡 ref 不在でもリモート SHA 一致なら push を省略し upstream を origin/<branch> に設定する"
+else
+  bad "H14d-1b: 追跡 ref 不在時の push 省略が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-1c: default 開始でリモートに既に同 SHA の <branch> がある → git push 0 回・upstream 設定・default 復帰
+mkdir -p "$TMP/h14d-1c"
+g clone -q --bare "$TMP/origin.git" "$TMP/h14d-1c/origin.git" >/dev/null 2>&1
+g clone -q "$TMP/h14d-1c/origin.git" "$TMP/h14d-1c/work" >/dev/null 2>&1
+ff_git_fixture_init "$TMP/h14d-1c/work" "Knowledge H14d" "knowledge-h14d@example.com" >/dev/null 2>&1
+g -C "$TMP/h14d-1c/work" remote set-head origin develop >/dev/null 2>&1
+printf -- '- h14d-1c\n' >>"$TMP/h14d-1c/work/docs/08-knowledge/OBSERVATIONS.md"
+g -C "$TMP/h14d-1c/work" add docs/08-knowledge/OBSERVATIONS.md >/dev/null 2>&1
+g -C "$TMP/h14d-1c/work" commit -qm "knowledge: h14d 1c" >/dev/null 2>&1
+g -C "$TMP/h14d-1c/work" push -q origin HEAD:refs/heads/chore/h14d-1c >/dev/null 2>&1
+h14d_install_prepush_hook "$TMP/h14d-1c/work" "$TMP/h14d-1c/prepush.log" 1
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-1c/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-1c/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-1c --title "knowledge: H14d-1c" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && has_line "$OUT" "KNOWLEDGE_DEFAULT_RESTORE=ok" \
+  && [ "$(h14d_push_count "$TMP/h14d-1c/push.log")" -eq 0 ] \
+  && [ ! -e "$TMP/h14d-1c/prepush.log" ] \
+  && [ "$(git -C "$TMP/h14d-1c/work" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "origin/chore/h14d-1c" ] \
+  && [ "$(git -C "$TMP/h14d-1c/work" rev-parse develop)" = "$(git -C "$TMP/h14d-1c/origin.git" rev-parse develop)" ]; then
+  ok "H14d-1c: default 開始でリモート同 SHA 済みでも push を省略し upstream 設定と default 復帰を完了する"
+else
+  bad "H14d-1c: default 開始の push 省略が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-2a: リモートにブランチが無い → 従来どおり git push -u origin HEAD（1 回・pre-push 起動）
+h14d_setup_fixture "2a" "chore/h14d-2a"
+h14d_install_prepush_hook "$TMP/h14d-2a/work" "$TMP/h14d-2a/prepush.log" 0
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-2a/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-2a/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-2a --title "knowledge: H14d-2a" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && [ "$(h14d_push_count "$TMP/h14d-2a/push.log")" -eq 1 ] \
+  && [ "$(cat "$TMP/h14d-2a/push.log")" = "push -u origin HEAD" ] \
+  && [ -f "$TMP/h14d-2a/prepush.log" ] \
+  && [ "$(awk '$0 == "PRE_PUSH_FIRED" { n++ } END { print n+0 }' "$TMP/h14d-2a/prepush.log")" -eq 1 ] \
+  && [ "$(git -C "$TMP/h14d-2a/origin.git" rev-parse refs/heads/chore/h14d-2a)" = "$(git -C "$TMP/h14d-2a/work" rev-parse HEAD)" ] \
+  && [ "$(git -C "$TMP/h14d-2a/work" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "origin/chore/h14d-2a" ]; then
+  ok "H14d-2a: リモートにブランチが無いときは従来どおり git push -u origin HEAD を 1 回実行する"
+else
+  bad "H14d-2a: リモート不在時の push 経路が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-2b: リモートの SHA が HEAD と異なる → 従来どおり git push -u origin HEAD で更新する
+h14d_setup_fixture "2b" "chore/h14d-2b"
+g -C "$TMP/h14d-2b/work" push -q origin origin/develop:refs/heads/chore/h14d-2b >/dev/null 2>&1
+H14D_2B_OLD_REMOTE="$(git -C "$TMP/h14d-2b/origin.git" rev-parse refs/heads/chore/h14d-2b)"
+H14D_2B_HEAD="$(git -C "$TMP/h14d-2b/work" rev-parse HEAD)"
+h14d_install_prepush_hook "$TMP/h14d-2b/work" "$TMP/h14d-2b/prepush.log" 0
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-2b/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-2b/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-2b --title "knowledge: H14d-2b" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && [ "$H14D_2B_OLD_REMOTE" != "$H14D_2B_HEAD" ] \
+  && [ "$(h14d_push_count "$TMP/h14d-2b/push.log")" -eq 1 ] \
+  && [ "$(cat "$TMP/h14d-2b/push.log")" = "push -u origin HEAD" ] \
+  && [ -f "$TMP/h14d-2b/prepush.log" ] \
+  && [ "$(awk '$0 == "PRE_PUSH_FIRED" { n++ } END { print n+0 }' "$TMP/h14d-2b/prepush.log")" -eq 1 ] \
+  && [ "$(git -C "$TMP/h14d-2b/origin.git" rev-parse refs/heads/chore/h14d-2b)" = "$H14D_2B_HEAD" ]; then
+  ok "H14d-2b: リモートの SHA が HEAD と異なるときは従来どおり git push -u origin HEAD を 1 回実行する"
+else
+  bad "H14d-2b: リモート SHA 不一致時の push 経路が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-2c: remote.origin.pushurl で push 先が fetch 先と異なる → fetch 先に同 SHA があっても push を省略しない
+h14d_setup_fixture "2c" "chore/h14d-2c"
+g clone -q --bare "$TMP/origin.git" "$TMP/h14d-2c/push-dest.git" >/dev/null 2>&1
+g -C "$TMP/h14d-2c/work" push -qu origin HEAD >/dev/null 2>&1
+g -C "$TMP/h14d-2c/work" remote set-url --push origin "$TMP/h14d-2c/push-dest.git" >/dev/null 2>&1
+h14d_install_prepush_hook "$TMP/h14d-2c/work" "$TMP/h14d-2c/prepush.log" 0
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-2c/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-2c/push.log" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-2c --title "knowledge: H14d-2c" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && [ "$(h14d_push_count "$TMP/h14d-2c/push.log")" -eq 1 ] \
+  && [ "$(cat "$TMP/h14d-2c/push.log")" = "push -u origin HEAD" ] \
+  && [ "$(git -C "$TMP/h14d-2c/push-dest.git" rev-parse refs/heads/chore/h14d-2c)" = "$(git -C "$TMP/h14d-2c/work" rev-parse HEAD)" ]; then
+  ok "H14d-2c: pushurl で実効 push 先が fetch 先と異なるときは fetch 先の同 SHA で push を省略せず push 先へ送る"
+else
+  bad "H14d-2c: pushurl 乖離時のフォールバックが違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-3a: git ls-remote が失敗 → push 済みでも一致とみなさず push し、認証情報を漏らさず照合失敗を stderr へ出力する
+h14d_setup_fixture "3a" "chore/h14d-3a"
+g -C "$TMP/h14d-3a/work" push -qu origin HEAD >/dev/null 2>&1
+h14d_install_prepush_hook "$TMP/h14d-3a/work" "$TMP/h14d-3a/prepush.log" 0
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-3a/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-3a/push.log" \
+  STUB_H14D_LS_REMOTE=fail-secret bash "$FINISH" knowledge-commit pr --branch chore/h14d-3a --title "knowledge: H14d-3a" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+  && ! has_text "$OUT" "git ls-remote" \
+  && [ "$(h14d_push_count "$TMP/h14d-3a/push.log")" -eq 1 ] \
+  && [ "$(cat "$TMP/h14d-3a/push.log")" = "push -u origin HEAD" ] \
+  && [ -f "$TMP/h14d-3a/prepush.log" ] \
+  && [ "$(awk '$0 == "PRE_PUSH_FIRED" { n++ } END { print n+0 }' "$TMP/h14d-3a/prepush.log")" -eq 1 ] \
+  && has_text "$ERR" "git ls-remote" && has_text "$ERR" "rc=128" \
+  && ! has_text "$ERR" "s3cr3t-pass" && ! has_text "$ERR" "tok123" && ! has_text "$ERR" "secret-hdr"; then
+  ok "H14d-3a: git ls-remote 失敗時は一致とみなさず従来どおり push し、認証情報を漏らさず照合失敗を stderr へ出力する"
+else
+  bad "H14d-3a: ls-remote 失敗時のフォールバックが違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-3b: git ls-remote が rc 0 でも出力不正（不正 SHA / 非タブ / 一致行+破損行混在 / 不正 ref 名混在）は警告付きで push、末尾一致別 ref は無警告で push
+for _h14d_mode in malformed-sha malformed-notab malformed-mixed malformed-ref suffix-other; do
+  h14d_setup_fixture "3b-${_h14d_mode}" "chore/h14d-3b-${_h14d_mode}"
+  H14D_3B_SHA="$(git -C "$TMP/h14d-3b-${_h14d_mode}/work" rev-parse HEAD)"
+  h14d_install_prepush_hook "$TMP/h14d-3b-${_h14d_mode}/work" "$TMP/h14d-3b-${_h14d_mode}/prepush.log" 0
+  : >"$STUB_LOG"
+  RC=0
+  OUT="$(cd "$TMP/h14d-3b-${_h14d_mode}/work" && PATH="$H14D_BIN:$BIN:$PATH" \
+    STUB_H14D_PUSH_LOG="$TMP/h14d-3b-${_h14d_mode}/push.log" STUB_H14D_LS_REMOTE="${_h14d_mode}" \
+    STUB_H14D_BRANCH="chore/h14d-3b-${_h14d_mode}" STUB_H14D_SHA="$H14D_3B_SHA" \
+    bash "$FINISH" knowledge-commit pr --branch "chore/h14d-3b-${_h14d_mode}" --title "knowledge: H14d-3b-${_h14d_mode}" 2>"$TMP/err")" || RC=$?
+  ERR="$(cat "$TMP/err")"
+  if [ "$_h14d_mode" = "suffix-other" ]; then
+    if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+      && [ "$(h14d_push_count "$TMP/h14d-3b-${_h14d_mode}/push.log")" -eq 1 ] \
+      && ! has_text "$ERR" "解釈できません"; then
+      ok "H14d-3b/${_h14d_mode}: 末尾のみ一致する別 ref は対象不在として無警告で従来どおり push する"
+    else
+      bad "H14d-3b/${_h14d_mode}: 末尾一致別 ref の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
+    fi
+  else
+    if [ "$RC" -eq 0 ] && has_line "$OUT" "KNOWLEDGE_PR=https://github.com/owner/repo/pull/99" \
+      && [ "$(h14d_push_count "$TMP/h14d-3b-${_h14d_mode}/push.log")" -eq 1 ] \
+      && has_text "$ERR" "git ls-remote" && has_text "$ERR" "解釈できません"; then
+      ok "H14d-3b/${_h14d_mode}: ls-remote の不正出力は一致とみなさず警告を出して従来どおり push する"
+    else
+      bad "H14d-3b/${_h14d_mode}: ls-remote 不正出力の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
+    fi
+  fi
+done
+
+# H14d-3c: push 省略経路の追跡 ref fetch が失敗 → git push 0 回・rc 2・引用付き復旧案内・default 復帰
+mkdir -p "$TMP/h14d-3c"
+g clone -q --bare "$TMP/origin.git" "$TMP/h14d-3c/origin.git" >/dev/null 2>&1
+g clone -q "$TMP/h14d-3c/origin.git" "$TMP/h14d-3c/work" >/dev/null 2>&1
+ff_git_fixture_init "$TMP/h14d-3c/work" "Knowledge H14d" "knowledge-h14d@example.com" >/dev/null 2>&1
+g -C "$TMP/h14d-3c/work" remote set-head origin develop >/dev/null 2>&1
+printf -- '- h14d-3c\n' >>"$TMP/h14d-3c/work/docs/08-knowledge/OBSERVATIONS.md"
+g -C "$TMP/h14d-3c/work" add docs/08-knowledge/OBSERVATIONS.md >/dev/null 2>&1
+g -C "$TMP/h14d-3c/work" commit -qm "knowledge: h14d 3c" >/dev/null 2>&1
+g -C "$TMP/h14d-3c/work" push -q origin "HEAD:refs/heads/chore/h14d(3c)" >/dev/null 2>&1
+g -C "$TMP/h14d-3c/work" update-ref -d "refs/remotes/origin/chore/h14d(3c)" >/dev/null 2>&1 || true
+h14d_install_prepush_hook "$TMP/h14d-3c/work" "$TMP/h14d-3c/prepush.log" 1
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-3c/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-3c/push.log" \
+  STUB_H14D_FAIL_BRANCH_FETCH=1 STUB_H14D_BRANCH="chore/h14d(3c)" \
+  bash "$FINISH" knowledge-commit pr --branch "chore/h14d(3c)" --title "knowledge: H14d-3c" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+if [ "$RC" -eq 2 ] && [ "$(h14d_push_count "$TMP/h14d-3c/push.log")" -eq 0 ] && [ ! -e "$TMP/h14d-3c/prepush.log" ] \
+  && has_text "$ERR" "git fetch" && has_text "$ERR" "rc=128" \
+  && ! has_text "$ERR" "fetch-secret-hdr" \
+  && has_text "$ERR" "push 省略後の upstream 設定に失敗しました" \
+  && has_text "$ERR" "'+refs/heads/chore/h14d(3c):refs/remotes/origin/chore/h14d(3c)'" \
+  && has_text "$ERR" "remote.origin.fetch" \
+  && [ "$(git -C "$TMP/h14d-3c/work" rev-parse develop)" = "$(git -C "$TMP/h14d-3c/origin.git" rev-parse develop)" ] \
+  && [ "$(awk 'index($0, "pr create ") == 1 { n++ } END { print n+0 }' "$STUB_LOG")" -eq 0 ]; then
+  ok "H14d-3c: push 省略後の追跡 ref 補完が失敗すれば push せず rc 2・引用付き案内を出して default を復帰する"
+else
+  bad "H14d-3c: push 省略時の upstream 設定失敗処理が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+
+# H14d-3d: push 省略後の upstream 設定失敗と default 復帰失敗（develop.lock）が重なると rc 1 + KNOWLEDGE_DEFAULT_RESTORE=failed
+mkdir -p "$TMP/h14d-3d"
+g clone -q --bare "$TMP/origin.git" "$TMP/h14d-3d/origin.git" >/dev/null 2>&1
+g clone -q "$TMP/h14d-3d/origin.git" "$TMP/h14d-3d/work" >/dev/null 2>&1
+ff_git_fixture_init "$TMP/h14d-3d/work" "Knowledge H14d" "knowledge-h14d@example.com" >/dev/null 2>&1
+g -C "$TMP/h14d-3d/work" remote set-head origin develop >/dev/null 2>&1
+printf -- '- h14d-3d\n' >>"$TMP/h14d-3d/work/docs/08-knowledge/OBSERVATIONS.md"
+g -C "$TMP/h14d-3d/work" add docs/08-knowledge/OBSERVATIONS.md >/dev/null 2>&1
+g -C "$TMP/h14d-3d/work" commit -qm "knowledge: h14d 3d" >/dev/null 2>&1
+g -C "$TMP/h14d-3d/work" push -q origin HEAD:refs/heads/chore/h14d-3d >/dev/null 2>&1
+g -C "$TMP/h14d-3d/work" update-ref -d refs/remotes/origin/chore/h14d-3d >/dev/null 2>&1 || true
+h14d_install_prepush_hook "$TMP/h14d-3d/work" "$TMP/h14d-3d/prepush.log" 1
+H14D_3D_LOCK="$(git -C "$TMP/h14d-3d/work" rev-parse --absolute-git-dir)/refs/heads/develop.lock"
+printf 'fixture-lock\n' >"$H14D_3D_LOCK"
+: >"$STUB_LOG"
+RC=0
+OUT="$(cd "$TMP/h14d-3d/work" && PATH="$H14D_BIN:$BIN:$PATH" STUB_H14D_PUSH_LOG="$TMP/h14d-3d/push.log" \
+  STUB_H14D_FAIL_BRANCH_FETCH=1 STUB_H14D_BRANCH="chore/h14d-3d" \
+  bash "$FINISH" knowledge-commit pr --branch chore/h14d-3d --title "knowledge: H14d-3d" 2>"$TMP/err")" || RC=$?
+ERR="$(cat "$TMP/err")"
+rm -f "$H14D_3D_LOCK"
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KNOWLEDGE_DEFAULT_RESTORE=failed" \
+  && [ "$(h14d_push_count "$TMP/h14d-3d/push.log")" -eq 0 ] \
+  && has_text "$ERR" "残存: refs/heads/develop ="; then
+  ok "H14d-3d: push 省略後の upstream 失敗と default 復帰失敗が重なれば rc 1・KNOWLEDGE_DEFAULT_RESTORE=failed を返す"
+else
+  bad "H14d-3d: upstream 失敗＋default 復帰失敗の契約が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
 
 # add --claim: claim の検証が赤なら保留にも index にも残さない（検証は登録より前）
 mkdir -p "$KW/.version-claims"

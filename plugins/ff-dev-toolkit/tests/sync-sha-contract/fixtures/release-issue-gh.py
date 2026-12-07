@@ -19,6 +19,10 @@ def with_crlf(row):
     return row
 
 args = sys.argv[1:]
+if (state / "gh.reject").exists():
+    with (state / "gh-leaks.log").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(args) + "\n")
+    sys.exit(97)
 base = "repos/" + "feel-flow/feelflow-" + "plugins"
 if args[:3] != ["api", "--hostname", "github.com"]:
     legacy = str(Path(sys.argv[0]).with_name("gh-legacy"))
@@ -62,6 +66,10 @@ else:
         else:
             assert "state=closed" in args
             row["state"] = "closed"
+            # 閉じた理由（completed / not_planned）を GET で読み戻せるように残す（Issue `#3195`）
+            for arg in args:
+                if arg.startswith("state_reason="):
+                    row["state_reason"] = arg.removeprefix("state_reason=")
     elif method == "POST":
         row["comments"].append(args[args.index("-f") + 1].removeprefix("body="))
     else:

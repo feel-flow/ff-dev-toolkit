@@ -545,7 +545,7 @@ compose_message() {
     msg_body_full="$items"
   fi
   msg_body_short="$items"
-  msg_first_id="$(printf '%s\n' "$ordered" | awk -F '\t' 'NR==1 { print $3; exit }')"
+  msg_first_id="$(printf '%s\n' "$ordered" | awk -F '\t' 'NR==1 { print $3 }')"
   if [[ -n "$categories" ]]; then
     msg_body_full="${msg_body_full:+$msg_body_full$'\n\n'}${categories}"
     msg_body_short="${msg_body_short}"$'\n\n'"${categories}"
@@ -609,7 +609,7 @@ default_branch_name() {
   fi
   ref="$(git -C "$repo_root" ls-remote --symref origin HEAD 2>/dev/null)" || return 0
   printf '%s\n' "$ref" \
-    | awk '$1 == "ref:" && $3 == "HEAD" && $2 ~ /^refs\/heads\// { sub(/^refs\/heads\//, "", $2); print $2; exit }'
+    | awk '!done && $1 == "ref:" && $3 == "HEAD" && $2 ~ /^refs\/heads\// { sub(/^refs\/heads\//, "", $2); print $2; done = 1 }'
 }
 
 # PR 番号 1 件から Issue を 1 件返す。github-input があれば knowledge.subject-issue、無ければ gh pr view。

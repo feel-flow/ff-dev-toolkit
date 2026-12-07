@@ -58,7 +58,24 @@ if [ -e "${C55_INSIDE_LOCK:?}" ]; then
 fi
 : > "${C55_INSIDE_LOCK:?}"
 printf 'ENTER:%s:%s\n' "$tag" "$$" >> "${C55_OVERLAP_LOG:?}"
-sleep 0.5
+if [ -n "${C55_WAIT_PEER_LOG:-}" ]; then
+  # 先行側は後続が待機ログを出すまで（最大 10 秒）保持して起動遅延によるすれ違いを防ぐ。
+  # 後続側（すでに 2 回目の ENTER）は待たずに抜ける。
+  _w=0
+  while [ "$_w" -lt 200 ]; do
+    if [ "$(grep -c '^ENTER:' "${C55_OVERLAP_LOG:?}" 2>/dev/null || true)" -ge 2 ]; then
+      break
+    fi
+    if [ -f "${C55_WAIT_PEER_LOG}" ] && grep -qF '完了を待っています' "${C55_WAIT_PEER_LOG}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.05
+    _w=$((_w + 1))
+  done
+  sleep 0.1
+else
+  sleep 0.5
+fi
 rm -f "${C55_INSIDE_LOCK:?}"
 printf 'LEAVE:%s:%s\n' "$tag" "$$" >> "${C55_OVERLAP_LOG:?}"
 exit 0
@@ -479,19 +496,19 @@ expect_lacks 'FIXTURE-C55-OK' "55-E2: 期限到達後の空きでは suite を�
 # 55-F: 同時に 2 本の FF_RUN_ALL_WAIT=1 を起動しても ps 経由の相手・子孫を相互除外して直列完走する
 _c55_ov="$_c55_fx/overlap.log"
 _c55_lockf="$_c55_fx/inside.lock"
-rm -f "$_c55_ov" "$_c55_lockf"
+rm -f "$_c55_ov" "$_c55_lockf" "$_c55_fx/p1.log" "$_c55_fx/p2.log"
 env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
   FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" \
-  FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=15 FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
-  C55_PAR_TAG="P1" C55_INSIDE_LOCK="$_c55_lockf" C55_OVERLAP_LOG="$_c55_ov" \
+  FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=60 FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_PAR_TAG="P1" C55_INSIDE_LOCK="$_c55_lockf" C55_OVERLAP_LOG="$_c55_ov" C55_WAIT_PEER_LOG="$_c55_fx/p2.log" \
   C55_SHOW_SIBLING_RUNNERS=1 C55_RUNNER_MATCH="$_c55_runner" \
   C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
   bash "$_c55_runner" "$_c55_fx/repo/tests/slow-probe.sh" > "$_c55_fx/p1.log" 2>&1 &
 _c55_p1=$!
 env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
   FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" \
-  FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=15 FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
-  C55_PAR_TAG="P2" C55_INSIDE_LOCK="$_c55_lockf" C55_OVERLAP_LOG="$_c55_ov" \
+  FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=60 FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_PAR_TAG="P2" C55_INSIDE_LOCK="$_c55_lockf" C55_OVERLAP_LOG="$_c55_ov" C55_WAIT_PEER_LOG="$_c55_fx/p1.log" \
   C55_SHOW_SIBLING_RUNNERS=1 C55_RUNNER_MATCH="$_c55_runner" \
   C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
   bash "$_c55_runner" "$_c55_fx/repo/tests/slow-probe.sh" > "$_c55_fx/p2.log" 2>&1 &
@@ -502,6 +519,14 @@ if [ "$_c55_rc1" -eq 0 ] && [ "$_c55_rc2" -eq 0 ]; then
   ok "55-F: 同時起動した 2 本の FF_RUN_ALL_WAIT=1 が相互待ちせず両方 rc=0 で完走"
 else
   bad "55-F: 同時待機のいずれかが失敗（rc1=${_c55_rc1} rc2=${_c55_rc2}）"
+  if [ "$_c55_rc1" -ne 0 ]; then
+    printf '  55-F p1.log tail (rc=%s):\n' "$_c55_rc1" >&2
+    tail -n 20 "$_c55_fx/p1.log" 2>/dev/null | sed 's/^/    /' >&2 || true
+  fi
+  if [ "$_c55_rc2" -ne 0 ]; then
+    printf '  55-F p2.log tail (rc=%s):\n' "$_c55_rc2" >&2
+    tail -n 20 "$_c55_fx/p2.log" 2>/dev/null | sed 's/^/    /' >&2 || true
+  fi
 fi
 if grep -qF '完了を待っています' "$_c55_fx/p1.log" "$_c55_fx/p2.log" 2>/dev/null; then
   ok "55-F: 後続が実際に待機して順番待ちした"

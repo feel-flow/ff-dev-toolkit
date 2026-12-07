@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: kv() の読み切り（Issue `#3195` の全件ゲートで、一致で exit する kv の書き手の SIGPIPE により suite が rc=141 で途中終了した）。kv の awk を一致で exit する形へ戻す変異で kv の針が赤（218 件成功 / 1 件失敗・rc=1）、同じ変異で針の入力をパイプの容量より小さい 10 行にすると緑のまま（219 件成功）なので、容量を超える入力が針の成立条件（対照 219 件成功、2026-12-07 WSL 実測）。
 # 空振り検出: store 解決の lib の不在・途中切れは K36 が検索前の rc=2 を要求する。入口から完了印の照合を外した隔離コピーでは K36 の「最終行が切れた回」が赤（rc=1。2026-11-08 macOS / Bash 3.2）。
 # 空振り検出: 未閉鎖フェンスの拒否、カテゴリ入口の非ディレクトリ拒否を別々に弱めた隔離コピーで、K35 相当の期待値が赤。前後対照各 5 件と、壊れた symlink を拒否する正常系を実測（2026-11-06 macOS / Bash 3.2）。
 # 空振り検出: 索引省略の空判定分岐・件数の照合・壊れた見出しの検出・重複設定の拒否を個別に弱めた隔離コピーでは、各変異に対応する K34 の期待値と不一致。無変異の前後対照は各 4 件成功（2026-11-06 macOS / Bash 3.2）。
@@ -863,7 +864,17 @@ run_with_env() { # <ACE_PLAYBOOK_PATH> <root> <args...> → OUT / RC
   RC=$?
   set -e
 }
-kv() { printf '%s\n' "${OUT}" | awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }'; }
+# 一致の後も入力を読み切る。bash の printf は行ごとに write するので、一致で exit すると後の行の write が
+# SIGPIPE になり、pipefail と set -e の下では `x="$(kv …)"` が suite ごと rc=141 で止める（全件ゲートの負荷下で実測）
+kv() { printf '%s\n' "${OUT}" | awk -v k="$1=" '!done && index($0, k) == 1 { print substr($0, length(k) + 1); done = 1 }'; }
+# 一致の後にパイプの容量（64KiB）を超える行を続け、読み手が先に抜けると書き手が必ず SIGPIPE になる入力で確かめる
+OUT="$(printf '%s\n' 'KV_PROBE=first'; awk 'BEGIN { for (i = 0; i < 20000; i++) print "KV_PAD=0123456789" }')"
+if kv_probe="$(kv KV_PROBE)" && [[ "${kv_probe}" == first ]]; then
+  ok "kv: 一致の後も入力を読み切り、書き手を SIGPIPE で止めない"
+else
+  bad "kv: 一致の後に入力を読み切らず、書き手が SIGPIPE で止まる（値=${kv_probe:-空}）"
+fi
+OUT=""
 
 # K22: 記録済み配置（AGENTS.md のリンク先）から docs-template/ 配下の実体を採る（AC1）
 ROOT22="${TMP}/template-recorded"; make_template_playbook "${ROOT22}"; make_ledger "${ROOT22}"

@@ -128,8 +128,8 @@ run_bg_on() { # <hook> <fixture>
   OUT="$(printf '%s' "$json" | bash "$hook" 2>/dev/null)" || RC=$?
   DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)"
   REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
-  HOOK_TAG="$(printf '%s\n' "$REASON" | sed -n 's/^.*検出タグ `\([a-z-]*\)`.*$/\1/p' | head -1)"
-  HOOK_LINE="$(printf '%s\n' "$REASON" | awk '/^検出した形（実値）:$/ { getline; sub(/^  /, ""); print; exit }')"
+  HOOK_TAG="$(printf '%s\n' "$REASON" | sed -n 's/^.*検出タグ `\([a-z-]*\)`.*$/\1/p' | awk '!done { print; done = 1 }')"
+  HOOK_LINE="$(printf '%s\n' "$REASON" | awk '!done && /^検出した形（実値）:$/ { if (getline > 0) { sub(/^  /, ""); print }; done = 1 }')"
 }
 
 # 判定の正本の最初の 1 件を「タグ<TAB>論理行」で返す（行番号は heredoc を落とすかどうかで

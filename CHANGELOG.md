@@ -20,6 +20,23 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-08
+
+### 追加
+
+- `comment-analysis` レビュー観点の検証プロセスに、差分が変える前提（名前・数値・挙動・適用範囲・保証）を列挙して、その前提に頼る差分外の記述をリポジトリ全体から言い換え・列挙・例示の型ごとに探して 1 巡目でまとめて報告する手順（前提を変えない差分では省略可）を追加
+
+### 修正
+
+- リリース取得契約テスト（`tests/github-input-release/verify.py` / `tests/github-input-release/README.md`）の拒否 stub 契約を「dry-run・`--due`・単体入口は `gh` 呼び出し 0 件を厳格拒否、本実行の `--github-input` だけは手元の能力確認（`gh api --help`、非対応時の `gh --version`）のみ許可し GitHub 照会・書き込みは拒否」へ更新し、`--github-input` 本実行で古い `gh` が `preflight` で停止することと dry-run の 0 件対照を追加。あわせて `tests/sync-sha-contract/release-issue-runtime.sh`・`verify.sh` へ、`--github-input` 本実行（全段・`--only release`）と `--update-release-issue`（hook 通知文を含む）が lock ref を push する前に `gh` の能力不足を名指しして止まることの検証と順序検査を追加
+- `/pre-commit-check` の一括判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）に staged consumer に対する対の selftest の導出・実行（`tests/lib/precommit-selftest-pairs.sh` の `selftest_pairs_list` 経由）を統合し、`skills/pre-commit-check/SKILL.md` から別の `selftest_pairs_scan` 呼び出し手順を削除して判定器 1 回で対の selftest の期待件数ずれまで commit 前に検出できるように修正
+- ACE Playbook と観測台帳の検索の検査（`tests/knowledge-lookup/verify.sh`）で、出力から値を取り出す helper が一致した行で読むのをやめ、残りの行を書く側が SIGPIPE で止まって、負荷の高い全件ゲートで検査全体が途中終了しうるのを直した。一致の後も出力を読み切り、パイプの容量を超える出力でそれを確かめる
+- リリース fixture（`tests/sync-sha-contract/release-runtime.sh` と `tests/sync-sha-contract/release-issue-runtime.sh`）に、準備で固定した版の木そのものが gate で赤のまま止まった走行中のリリース Issue を取り下げ、後から入った修正を新しい版として準備し直す流れの検査を加えた。停止の案内と再開の記録が同じ引数の再実行に続けて取り下げを指すこと、gate の赤の記録は gate へ届く前に止まった再実行では消えず次の判定まで残ること、起動できなかった suite だけの赤や必須 suite の skip では記録しないこと、鮮度の赤だけで止まった回・担当が走行中の回・origin が公開リポジトリでない clone を渡した回・公開側に固定した版のタグがある回は取り下げないことも確かめる。偽の gh（`tests/sync-sha-contract/fixtures/release-issue-gh.py`）は閉じた理由を読み戻せるようにし、手順書の承認文の期待（`tests/sync-sha-contract/verify.sh`）に取り下げの承認を加えた
+- 全件ゲート高負荷時に一過性に失敗していた `tests/run-all/cases/startup-wait.sh` の case 55-F（待機上限を 15 秒→60 秒へ延長、先行・後続の待機同期と失敗時の `p1.log` / `p2.log` 末尾出力を追加）と `tests/closing-keyword-guard/merge-hook-cases.sh` の Cygwin / MSYS 照会遅延ケース（MSYS/Cygwin を 1.1 秒・Linux を 1.5 秒へ分離し Linux の 1 秒打ち切り判定を維持しつつ Windows 3 秒上限への余裕を拡大）を安定化
+- `finish.sh knowledge-commit push` が既定ブランチへ push する前に送信先 `origin` の保護判定（`knowledge-commit probe` と同じ保護基準）を行い、`protected` と判定された場合は `git push` を実行せずに終了コード 3・`KNOWLEDGE_PUSH=protected` で PR 経路を案内するよう修正（保護なし・判定不能・`origin` 特定不能時は従来どおり push を試み、拒否メッセージで分岐する）
+- `set -o pipefail` 下でパイプの読み手 `awk` が一致直後に `exit` して書き手を SIGPIPE（rc=141）で止める箇所（製品スクリプト 6 ファイル・テスト 16 ファイル）を入力読み切り形（`!done && ... { ...; done = 1 }`）へ修正し、`tests/decision-tree/verify.sh` へ 1MiB 超の決定的な再現検査を追加
+- `finish.sh knowledge-commit pr` が `git push -u origin HEAD` の前に `git ls-remote --heads` で対象リモートブランチの SHA と `HEAD` を照合し、一致する場合は `git push` を省略して upstream のみ対象ブランチへ設定して PR 作成へ進むよう修正（リモート不在・SHA 不一致・fetch/push 先乖離・`ls-remote` 失敗時は従来どおり push し、失敗時は照合失敗メッセージを出力する）
+
 ## [3.0.1] - 2026-12-07
 
 ### 修正

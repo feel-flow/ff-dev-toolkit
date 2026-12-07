@@ -23,7 +23,7 @@ NEEDLES = {SCRIPTS[0]: ['release_delegate "$CURRENT_STAGE" "$HEALTH_SCRIPT"'],
            SCRIPTS[1]: ['github_file_read "$GITHUB_INPUT" release.open-preparation'],
            SCRIPTS[2]: ['github_file_read "$GITHUB_INPUT" release.sync-base'],
            SCRIPTS[3]: ['health_file_read release.health.log', 'health_file_read release.health.workflow']}
-REQUIRED_CASES = {'weekly-healthy', 'weekly-empty', 'weekly-warming-up', 'weekly-fields', 'weekly-log', 'weekly-scope', 'drift-optional', 'required-pr', 'release-lists', 'release-create', 'delegates', 'miss-probes'}
+REQUIRED_CASES = {'weekly-healthy', 'weekly-empty', 'weekly-warming-up', 'weekly-fields', 'weekly-log', 'weekly-scope', 'drift-optional', 'required-pr', 'release-lists', 'release-create', 'delegates', 'release-gh-preflight', 'miss-probes'}
 
 def audit_inputs(root, suite):
     cases = json.loads((suite / 'fixtures/cases.json').read_text())
@@ -92,13 +92,36 @@ with tempfile.TemporaryDirectory(prefix='github-input-release.') as tmp:
         (bin_dir / name).write_text('#!/bin/bash\nexec '+shlex.quote(found)+' "$@"\n')
         (bin_dir / name).chmod(0o755)
     env = {'HOME': os.environ['HOME'], 'PATH': str(bin_dir), 'TMPDIR': str(T), 'LC_ALL': 'C', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
-           'FF_DEV_TOOLKIT_SKIP': 'commit-identity', 'TEST_DATA': str(T/'data'), 'TEST_GH_CALLS': str(T/'gh-calls'), 'TEST_GH_LEAKS': str(T/'gh-leaks')}
+           'FF_DEV_TOOLKIT_SKIP': 'commit-identity', 'TEST_DATA': str(T/'data'), 'TEST_GH_CALLS': str(T/'gh-calls'), 'TEST_GH_LEAKS': str(T/'gh-leaks'), 'TEST_GH_PREFLIGHT_CALLS': str(T/'gh-preflight-calls')}
     # The executable path is an observed local interpreter; this stub cannot fetch/write.
+    # File-mode dry-run / standalone / --due runs reject every gh invocation (TEST_REJECT_GH=1).
+    # File-mode live release runs read the private release Issue via live gh, so preflight permits
+    # only the local capability check (`gh api --help`, plus `gh --version` when --slurp is absent)
+    # and still rejects every GitHub read/write call (TEST_REJECT_GH=preflight-only).
     gh = bin_dir / 'gh'
     gh.write_text('#!' + sys.executable + '\n' + r'''
 import json,os,pathlib,sys
 args=sys.argv[1:]
-if os.environ.get('TEST_REJECT_GH') == '1':
+reject=os.environ.get('TEST_REJECT_GH','')
+no_slurp=os.environ.get('TEST_GH_NO_SLURP')=='1'
+def print_api_help():
+ # The default flag line is copied from gh 2.106.1.
+ print('FLAGS')
+ print('      --paginate[=true|false]                 Make additional HTTP requests to fetch all pages of results')
+ if not no_slurp:
+  print('      --slurp[=true|false]                    Use with "--paginate" to return an array of all pages of either JSON arrays or objects')
+if reject=='1':
+ with open(os.environ['TEST_GH_LEAKS'],'a') as f:f.write(json.dumps(args)+'\n')
+ sys.exit(97)
+if reject=='preflight-only':
+ if args==['api','--help']:
+  with open(os.environ['TEST_GH_PREFLIGHT_CALLS'],'a') as f:f.write(json.dumps(args)+'\n')
+  print_api_help()
+  sys.exit(0)
+ if no_slurp and args==['--version']:
+  with open(os.environ['TEST_GH_PREFLIGHT_CALLS'],'a') as f:f.write(json.dumps(args)+'\n')
+  print('gh version 2.45.0 (fixture)')
+  sys.exit(0)
  with open(os.environ['TEST_GH_LEAKS'],'a') as f:f.write(json.dumps(args)+'\n')
  sys.exit(97)
 with open(os.environ['TEST_GH_CALLS'],'a') as f:f.write(json.dumps(args)+'\n')
@@ -116,8 +139,9 @@ elif args[:2]==['release','create']:
  title=args[args.index('-t')+1];notes=pathlib.Path(args[args.index('--notes-file')+1]).read_text()
  pathlib.Path(os.environ['TEST_CREATE']).write_text(json.dumps({'tag_name':args[2],'name':title,'body':notes,'draft':False}))
 elif args==['api','--help']:
- # The release preflight capability check; the flag line is copied from gh 2.83.2.
- print('      --slurp                 Use with "--paginate" to return an array of all pages of either JSON arrays or objects')
+ print_api_help()
+elif args==['--version']:
+ print('gh version 2.45.0 (fixture)')
 elif args and args[0]=='api':
  endpoint=next((x for x in args[1:] if x.startswith('repos/')),'')
  if endpoint.endswith('/releases/latest'):
@@ -263,25 +287,25 @@ printf '%s\\n' 'fixture-media@1.0.0'
     def commit_index(d=data):
         index.write_text(json.dumps({'version':1,'responses':entries},ensure_ascii=False)+'\n')
         (T/'data').write_text(json.dumps(d,ensure_ascii=False)+'\n')
-    def invoke(name, args=(), file=True, extra=None):
+    def invoke(name, args=(), file=True, extra=None, reject_mode='all'):
         e=dict(env)
-        if file:e['TEST_REJECT_GH']='1'
+        if file:e['TEST_REJECT_GH']='preflight-only' if reject_mode=='preflight-only' else '1'
         if extra:e.update(extra)
         return run(['bash',root/'scripts'/name,*args,*(('--github-input',index) if file else ())],root,e)
     def scalar(q,key):
         lines=[x[len(key)+1:] for x in q.stdout.decode().splitlines() if x.startswith(key+'=')]
         return lines[0] if len(lines)==1 else None
-    def parity(name,args,label,d=data,health_repo='repo'):
+    def parity(name,args,label,d=data,health_repo='repo',reject_mode='all'):
         build(d,health_repo)
-        g=invoke(name,args,file=False);f=invoke(name,args)
+        g=invoke(name,args,file=False);f=invoke(name,args,reject_mode=reject_mode)
         check((g.returncode,g.stdout,g.stderr)==(f.returncode,f.stdout,f.stderr),label,repr((g.returncode,g.stdout[-400:],g.stderr[-200:],f.returncode,f.stdout[-400:],f.stderr[-200:])))
         return f
-    def missing(name,args,op,field='',mutate=None):
+    def missing(name,args,op,field='',mutate=None,reject_mode='all'):
         build()
         if mutate:mutate()
         else:entries[:]=[x for x in entries if x['operation']!=op]
         commit_index()
-        q=invoke(name,args)
+        q=invoke(name,args,reject_mode=reject_mode)
         check(q.returncode==2 and op.encode() in q.stdout+q.stderr and (not field or field.encode() in q.stdout+q.stderr),f'{op}: {field or "missing response"} => rc2',repr((q.returncode,q.stdout[-300:],q.stderr[-200:])))
         return q
     def change_body(op,phase,fn):
@@ -293,6 +317,9 @@ printf '%s\\n' 'fixture-media@1.0.0'
     EXECUTED.add('weekly-healthy')
     def gh_calls():
         p=T/'gh-calls'
+        return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+    def gh_preflight_calls():
+        p=T/'gh-preflight-calls'
         return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
     seen=len(gh_calls())
     f=parity(health,(), 'weekly healthy: whole stdout/stderr/rc gh=file')
@@ -377,41 +404,41 @@ printf '%s\\n' 'fixture-media@1.0.0'
     build();q=invoke(required,('--public',pub,'--github-phase','prepare-simulation'))
     check(q.returncode in (0,1) and b'github-input:' not in q.stderr,'prepare-simulation offline checker adds no GitHub read',repr((q.returncode,q.stdout,q.stderr)))
     EXECUTED.add('release-lists')
-    f=parity(release,('--public',pub,'--only','release'),'existing Release postconditions: stdout/stderr/rc gh=file')
+    f=parity(release,('--public',pub,'--only','release'),'existing Release postconditions: stdout/stderr/rc gh=file',reject_mode='preflight-only')
     check(f.returncode==0 and scalar(f,'RELEASE_RESULT')=='stage-done','existing Release needs latest + fresh all-page after list')
     check(b'RELEASE_PYTHON_PATH=' in f.stdout and b'RELEASE_MEDIA_TYPECHECK=ready' in f.stdout,'release fixture reaches real upstream preflight before mandatory file acquisition')
     # Exact default gh argv survives: real original request selectors are recorded.
     calls=gh_calls()
     check(['api','--paginate','repos/feel-flow/ff-dev-toolkit/releases','--jq','.[] | select(.draft == false) | .tag_name'] in calls,'gh release-list exact argv retained')
-    missing(release,('--public',pub,'--only','release'),'release.latest-post','tag_name')
-    build();entries[:]=[e for e in entries if not(e['operation']=='release.list' and e['phase']=='after')];commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    missing(release,('--public',pub,'--only','release'),'release.latest-post','tag_name',reject_mode='preflight-only')
+    build();entries[:]=[e for e in entries if not(e['operation']=='release.list' and e['phase']=='after')];commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==2 and scalar(q,'RELEASE_RESULT')=='unavailable','before snapshot cannot satisfy mandatory after list')
-    build();e=next(e for e in entries if e['operation']=='release.list' and e['phase']=='before');e['last']=False;commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    build();e=next(e for e in entries if e['operation']=='release.list' and e['phase']=='before');e['last']=False;commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==2 and b'release.list' in q.stdout+q.stderr,'missing second release page => rc2')
     build();e=next(e for e in entries if e['operation']=='release.list' and e['phase']=='before');e['last']=False
-    entries.append(entry('release.list',{'repository':'https://github.com/feel-flow/ff-dev-toolkit'},'before',[],page=2,last=True));commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    entries.append(entry('release.list',{'repository':'https://github.com/feel-flow/ff-dev-toolkit'},'before',[],page=2,last=True));commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==0,'complete second release page accepted')
-    build();change_body('release.latest-post','after',lambda v:v.update(tag_name='v9.9.9'));commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    build();change_body('release.latest-post','after',lambda v:v.update(tag_name='v9.9.9'));commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==1 and scalar(q,'RELEASE_RESULT')=='stopped','wrong post Latest preserves stop rc1')
     build()
     for e in entries:
         if e['operation']=='release.list' and e['phase']=='after':Path(e['body']).write_text('[]\n')
-    commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==2,'one-sided empty tags/releases stays unavailable')
     # Actual six attempts/5-second waits remain; pre-write list still contains current.
     build()
     for e in entries:
         if e['operation']=='release.list' and e['phase']=='after':Path(e['body']).write_text('[{"draft":false,"tag_name":"v1.0.0"}]\n')
-    (T/'sleeps').write_text('');commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    (T/'sleeps').write_text('');commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==1 and (T/'sleeps').read_text().splitlines()==['5']*5,'post propagation keeps6 attempts/5 sleeps of5sec')
     build();entries[:]=[e for e in entries if not(e['operation']=='release.list' and e.get('attempt')==2)];
     for e in entries:
         if e['operation']=='release.list' and e['phase']=='after' and e['attempt']==1:Path(e['body']).write_text('[{"draft":false,"tag_name":"v1.0.0"}]\n')
-    commit_index();q=invoke(release,('--public',pub,'--only','release'))
+    commit_index();q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==2,'attempt1 data cannot substitute missing attempt2')
     EXECUTED.add('release-create')
     d=copy.deepcopy(data);d['releases']=[{'draft':False,'tag_name':'v1.0.0'}]
-    build(d);q=invoke(release,('--public',pub,'--only','release'))
+    build(d);q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     plans=[json.loads(x[5:]) for x in q.stdout.decode().splitlines() if x.startswith('PLAN:{')]
     check(q.returncode==2 and len(plans)==1 and scalar(q,'RELEASE_RESULT')=='unavailable','create emits PLAN then waits rc2 without actual writer')
     plan=plans[0] if plans else {'arguments':{}}
@@ -420,11 +447,11 @@ printf '%s\\n' 'fixture-media@1.0.0'
     build(d);entries.append(entry('release.create',{'repository':'https://github.com/feel-flow/ff-dev-toolkit'},'create-readback',{'tag_name':args.get('tag'),'name':args.get('title'),'body':args.get('notes'),'draft':False}))
     for e in entries:
         if e['operation']=='release.list' and e['phase']=='after':Path(e['body']).write_text(json.dumps(data['releases']))
-    commit_index(d);q=invoke(release,('--public',pub,'--only','release'))
+    commit_index(d);q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     check(q.returncode==0 and b'write read-back' in q.stdout and b'PLAN:{' not in q.stdout,'matched external write read-back completes without another write PLAN')
     # A changed raw body (including its final LF) is pending and retains exact args.
     build(d);entries.append(entry('release.create',{'repository':'https://github.com/feel-flow/ff-dev-toolkit'},'create-readback',{'tag_name':args.get('tag'),'name':args.get('title'),'body':args.get('notes').removesuffix('\n'),'draft':False}))
-    commit_index(d);q=invoke(release,('--public',pub,'--only','release'))
+    commit_index(d);q=invoke(release,('--public',pub,'--only','release'),reject_mode='preflight-only')
     retry_plans=[json.loads(x[5:]) for x in q.stdout.decode().splitlines() if x.startswith('PLAN:{')]
     check(q.returncode==2 and len(retry_plans)==1 and retry_plans[0]==plan and b'write read-back' not in q.stdout,'mismatched final-LF read-back retains exact PLAN and rc2')
     # The gh branch emits exactly its old write args and passes the same notes bytes.
@@ -488,7 +515,9 @@ printf '%s\\n' 'fixture-media@1.0.0'
     # Real drift delegate was used above. Its optional failure becomes caller unavailable.
     build();entries[:]=[e for e in entries if e['operation']!='release.sync-base'];commit_index();q=invoke(release,('--due',))
     check(q.returncode==2 and scalar(q,'RELEASE_DUE')=='unknown','optional sync SKIP keeps release caller stop meaning')
-    check(not (T/'gh-leaks').exists(),'file mode gh leaks=0 (rejecting stub, minimal env-i PATH)')
+    preflight_calls=gh_preflight_calls()
+    check(len(preflight_calls)==12 and all(c==['api','--help'] for c in preflight_calls),'file-mode live release runs invoke only local gh api --help preflight',repr(preflight_calls))
+    check(not (T/'gh-leaks').exists(),'file mode gh leaks=0 (dry-run/standalone/due reject all gh; live release rejects everything except local capability preflight)')
     # Exercise the actual prepare_finalize body and actual capture/delegate/checker.
     # Only the outer writing snapshot is inert; DRY_RUN=1 prevents commits/pushes.
     # The orchestrator keeps per-stage functions in scripts/lib/release-*-functions.sh;
@@ -537,6 +566,23 @@ printf '%s\\n' 'fixture-media@1.0.0'
     check(q.returncode==2 and scalar(q,'RELEASE_RESULT')=='unavailable' and b'SKIP_REASON=release.open-preparation:' in q.stdout,'prepare_finalize mandatory file shortage alone propagates rc2 with original SKIP_REASON')
     build();entries[:]=[e for e in entries if not(e['operation']=='release.open-preparation' and e['phase']=='check')];commit_index();g=prepare_call(False);q=prepare_call()
     check(healthy_prepare(g,q) and q.stdout==complete_prepare.stdout,'prepare_finalize does not borrow adjacent check phase or its shortage',repr((q.returncode,q.stdout,q.stderr)))
+    EXECUTED.add('release-gh-preflight')
+    # Live --github-input release runs verify local gh api --slurp capability before in-flight/lock,
+    # while dry-run --github-input never invokes gh at all (reject-all stub stays at 0 leaks).
+    build();seen_pre=len(gh_preflight_calls())
+    q=invoke(release,('--public',pub,'--only','release'),extra={'TEST_GH_NO_SLURP':'1'},reject_mode='preflight-only')
+    check(q.returncode==1 and scalar(q,'RELEASE_RESULT')=='stopped' and 'NG: [preflight] gh が gh api --slurp に対応していない'.encode() in q.stderr
+          and ('path='+str(gh)).encode() in q.stderr and b'gh version 2.45.0' in q.stderr and 'gh を新しくしてから再実行する'.encode() in q.stderr,
+          'live --github-input --only release with old gh stops in preflight naming gh path/version/recovery',repr((q.returncode,q.stdout[-300:],q.stderr[-400:])))
+    check(gh_preflight_calls()[seen_pre:]==[['api','--help'],['--version']],'old gh live --github-input invokes only local help and version',repr(gh_preflight_calls()[seen_pre:]))
+    build();q=invoke(release,('--public',pub,'--only','gate','--dry-run'),extra={'TEST_GH_NO_SLURP':'1'})
+    check(q.returncode==0 and not (T/'gh-leaks').exists(),'dry-run --github-input with old gh never invokes gh (reject-all leaks=0)',repr((q.returncode,q.stdout[-300:],q.stderr[-300:])))
+    probe_leaks=T/'gh-preflight-probe-leaks'
+    build();q=invoke(release,('--public',pub,'--only','release'),extra={'TEST_GH_LEAKS':str(probe_leaks)},reject_mode='all')
+    probe_lines=[json.loads(x) for x in probe_leaks.read_text().splitlines()] if probe_leaks.exists() else []
+    check(q.returncode==1 and probe_lines==[['api','--help']] and 'gh api --slurp の対応を判定不能'.encode() in q.stderr and b'rc=97' in q.stderr,
+          'strict reject-all stub catches the live --github-input capability probe (confirms preflight runs)',repr((q.returncode,probe_lines,q.stderr[-300:])))
+    check(not (T/'gh-leaks').exists(),'file mode gh leaks remain 0 across all cases including release-gh-preflight')
     EXECUTED.add('miss-probes')
     # These are independent failed executions of the suite's own preflight, not
     # "zero assertions passed" or expected runtime-unavailable cases.

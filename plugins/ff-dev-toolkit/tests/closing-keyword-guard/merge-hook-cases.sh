@@ -22,7 +22,8 @@ case "${MC_TEST_MODE:-}" in
   capture) printf '%s\000' "$@" >"$MC_TEST_CAPTURE"; exit 0 ;;
   fail) exit 1 ;;
   slow) exec perl -e 'sleep 8' ;;
-  delay2) perl -e 'sleep 2' ;;
+  delay_win) perl -e 'select(undef, undef, undef, 1.1)' ;;
+  delay_linux) perl -e 'select(undef, undef, undef, 1.5)' ;;
   partial) printf '%s' '{"data":'; exit 1 ;;
 esac
 if [ "${MC_TEST_MODE:-}" = context ]; then
@@ -313,12 +314,14 @@ STUB
   mode=slow; OSTYPE=linux-gnu mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note 'gh時間上限で10秒前に通知'; mode=""
   if [ $((SECONDS-started)) -lt 4 ]; then ok 'merge hook: slow照会も4秒未満で戻る'; else bad 'merge hook: slow照会上限が成立しない'; fi
   # Windows Git Bash: gh alone takes about 0.9 s, so MSYS / Cygwin get 3 s per call and 8 s from the first
-  # call (Issue `#2377`). A 2-second gh is inspected there but cut off elsewhere; an 8-second gh is cut at
-  # 3 s, well inside the 25-second MSYS child.
+  # call (Issue `#2377`). Use 1.1 s on MSYS / Cygwin (above the 1 s Linux alarm with 1.9 s headroom under
+  # the 3 s Windows alarm so >1 s parallel load jitter does not flake without an override hook env) and
+  # 1.5 s on Linux (exceeds 1 s while staying under the 2nd-call left budget when MC_GH_ALARM is mutated to
+  # 3 s; Issue `#3196`).
   jq --arg ref "$ref" '.data.node.body="Closes \($ref)"' "$tmp/base.json" >"$response"
-  mode=delay2; OSTYPE=msys mc_test_run 'gh pr merge 7 --squash'; mc_test_assert silent 'MSYSでは2秒かかるgh照会も検査する'
-  mode=delay2; OSTYPE=cygwin mc_test_run 'gh pr merge 7 --squash'; mc_test_assert silent 'Cygwinでも2秒かかるgh照会を検査する'
-  mode=delay2; OSTYPE=linux-gnu mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note '他のOSでは2秒かかるgh照会を1秒で打ち切る'; mode=""
+  mode=delay_win; OSTYPE=msys mc_test_run 'gh pr merge 7 --squash'; mc_test_assert silent 'MSYSでは1秒超（1.1秒）かかるgh照会も検査する'
+  mode=delay_win; OSTYPE=cygwin mc_test_run 'gh pr merge 7 --squash'; mc_test_assert silent 'Cygwinでも1秒超（1.1秒）かかるgh照会を検査する'
+  mode=delay_linux; OSTYPE=linux-gnu mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note '他のOSでは1秒超（1.5秒）かかるgh照会を1秒で打ち切る'; mode=""
   cp "$tmp/base.json" "$response"
   started=$SECONDS
   mode=slow; OSTYPE=msys mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note 'MSYSでもgh時間上限で通知'; mode=""

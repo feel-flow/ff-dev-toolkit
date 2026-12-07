@@ -167,7 +167,7 @@ _changelog_fragment_attribution() {
         printf '✗ %s: 前版 v%s と同一内容の path を backtick で参照している（誤帰属の疑い。今回変えた path へ書き換えるか、変えていないものは backtick を外して役割名で書く）\n' "$path" "$tag"
         suspects=1 ;;
       *)
-        reason="$(printf '%s\n' "$out" | awk '/^ATTRIBUTION_UNAVAILABLE=/ { sub(/^ATTRIBUTION_UNAVAILABLE=/, ""); print; exit }')"
+        reason="$(printf '%s\n' "$out" | awk '!done && /^ATTRIBUTION_UNAVAILABLE=/ { sub(/^ATTRIBUTION_UNAVAILABLE=/, ""); print; done = 1 }')"
         echo "断片未検査: ${path} の帰属を判定できません — ${reason:-判定 helper が rc=${arc} を返した}" >&2
         return 2 ;;
     esac

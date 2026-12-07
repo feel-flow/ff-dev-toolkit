@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 対の selftest 統合（Issue `#3194`、対照 261/0）。precommit-suites.sh の selftest_pairs_list 呼び出しを外す変異は PS 9a〜9d7b・9d5 の 21 件以上が赤（rc=1）、判定エラー（rc=2）を none（rc=1）へ倒す変異は PS 9d1〜9d6・9d5 が赤（rc=1）、precommit-selftest-pairs.sh の接尾辞を -invalid へ変える変異は PS 9a〜9d6 が赤（rc=1）。対が導出されない異常入力（diff --cached --raw の失敗・書式不正・短縮 OID・未解決衝突・lib 不在・件数不一致・契約外行/..・未 stage 編集/未追跡/未 stage 削除・実行前後の consumer/対改変・skip 判定 awk 失敗・CRLF/stderr 連結 SKIP）はいずれも rc=2（2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 固定表の種別 C から repository-test-contracts を外す変異で、プラグイン外の shell のみを stage した PS 1e を含む 6 件が赤（無変異 235 件 pass、2026-11-29 macOS）。
 #
 # /pre-commit-check 手順 8 の lib 由来の先行検査を隔離 git fixture で直接叩く。
@@ -102,6 +103,9 @@
 #       suite 全体の skip・完了行の欠落は実行できなかった / public-layout の赤は対象 suite が「検査不成立」を出していても FAIL /
 #       2 suite を空白区切りで渡す / commit.gpgSign が有効でも一時 commit を作る / node_modules が無ければ実行できなかった
 #  PS8. 不明な引数・リポジトリ外は rc=2 / tests を持たないリポジトリは対象なし / 判定の無い種別は rc=2 / 未解決の衝突は rc=2
+#  PS9. 対の selftest 統合（実物 precommit-selftest-pairs.sh 使用）: consumer のみ stage で一覧へ含める / 期待件数ずれは FAIL(rc=1) /
+#       対なしは不変 / G との重複は G,selftest で 1 回実行 / 部分 SKIP・実行前後の consumer・対改変・awk ログ判定異常・
+#       メタ文字クォート・未 stage 編集/未追跡/未 stage 削除・lib 不在・契約外行/..・--raw 取得異常（fail/malformed/conflict）は rc=2
 # 空振り検出: 一括判定は、判定器の rc=2（staged が空の回を含む）・判定行の欠落・lib 不在・除外名簿の不在/未閉/0 件・一致確認の不一致・判定の無い種別・実行中の index の変化の入力で「対象なし」へも緑へも倒さず rc=2 を返す（staged が空で判定器がすべて none の回は rc=0 の「対象なし」）。判定器を変異させた 26 種がすべて赤（種別 I の常時 none 化で 1c/1d/7 系、shell 以外もコメント判定へ回すと 6c2、#! をコメント扱いすると 6f、heredoc を追跡しないと 6m、除外名簿を作業ツリーから読むと 6j、除外を通さないと 6b、0 件の名簿を許すと 6i、public-layout を作業ツリーで回すと 7b/7g、一時 worktree を外さないと 7c、public-layout 自身の検査不成立を赤にすると 7d、ログ全体から「（検査不成立）」を探すと 7h、合成配置の suite 全体の skip を見ないと 7i、完了行が無くても PASS にすると 7j、index の tree を照合しないと 3j、MSYS の判定を常に偽にすると 3d2、suite 全体の skip を PASS にすると 3c/3d2/3g、字下げの skip を全体の skip にすると 3d、run-all の rc=2 を赤にすると 3e、判定器の rc=2 を対象なしへ倒すと 2g/2i/2j、未検査を「対象なし」と要約すると 2g、一致確認を外すと 4/4b、staged が空で判定器を呼ばないと 2b〜2j、D を ACMR で判定すると 5b、E で README を除かないと 5e、G を ACMR で判定すると 1b/1d）。追加の 4 種のうち 3 種も赤（数字の heredoc 区切り語を認識しないと 6m2、配置を作業ツリーで判定すると 6o、index の tree を一覧の収集後に固めると 3k）。一時 commit の --no-gpg-sign を外す変異は 7m が緑のまま — git 2.49.0 の commit-tree は commit.gpgSign を見ないので等価（明示は害が無いので残す）。無変異の対照は 71 件 pass（2026-11-26 実測）。
 # 空振り検出: index超過の許可は5件、WT読取への逆行は2件、定義異常の無視は3件、multi-review除外は2件、衝突無視は1件が赤。case本体を空にすると末尾sentinelが赤（2026-10-23、正常対照/良性コメント緑を含め変異ハーネスで実測）。
 # 空振り検出: SKILL上限超過の針なし短縮候補提示と抽出失敗時 fail-closed について、候補生成抑止・バイト数降順ソート反転・針あり除外無効化・3バイト未満の短針切り捨て・非-F正規表現grepのfail-closed無効化・未解決変数針fail-closed無効化・未閉引用符fail-closed無効化・抽出0件fail-closed無効化・非通常index verify.sh検査無効化・worktree読み取りへの逆行の 10 変異がすべて rc=1（detected 10）、無害コメント追記 1 件のみ rc=0（green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、対照 163 pass / 0 fail、2026-11-22 macOS 実測）。
@@ -115,7 +119,7 @@
 # run-all-depends: scripts/lib/changelog-attribution-functions.* /scripts/check-release-required.sh /scripts/release-dev-toolkit.sh
 # run-all-depends: .codex-plugin/plugin.json
 # run-all-depends: tests/finish/verify.sh tests/review-rejection-discipline/verify.sh
-# run-all-depends: tests/lib/precommit-suites.sh scripts/lib/wsl-notice.*
+# run-all-depends: tests/lib/precommit-suites.sh tests/lib/precommit-selftest-pairs.sh scripts/lib/wsl-notice.*
 # run-all-not-depends: /scripts/sync-dev-toolkit-to-public.sh fixture に書く同名の stub（--list-targets の代役）。実物は読まない
 # run-all-not-depends: /changelog.d/README.md fixture のリポジトリに作るファイルの名前
 # run-all-not-depends: /README.md fixture のリポジトリに作るファイルの名前
@@ -132,6 +136,8 @@
 # run-all-not-depends: docs-template/README.md 変数のディレクトリに続く README.md は fixture のリポジトリの同名ファイル（プラグイン内の README は読まない）
 # run-all-not-depends: tests/public-layout/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: tests/lib/precommit-git-fixture.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: tests/sync-forbidden-patterns/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: tests/adapter-env-isolation-selftest/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: tests/shellcheck/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: tests/repository-test-contracts/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: mcp/package.json 一括判定の fixture のリポジトリに作るファイルの名前

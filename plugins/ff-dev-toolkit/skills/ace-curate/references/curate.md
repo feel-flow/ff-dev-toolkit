@@ -281,12 +281,12 @@ if [[ "$ACE_MODE" == sources ]]; then origin=(--issue "${ISSUE_NUMBER:?}"); else
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/finish.sh" knowledge-commit add --ace-playbook docs/08-knowledge/PLAYBOOK.md --source ace --id "${ACE_ID}" --summary "${ACE_SUMMARY}" ${origin[@]+"${origin[@]}"} --category "<category[, category...]>" --type "${commit_type}" || exit 1
 # この新規専用 PR 経路は /retrospective へ合流させず、ここで即 commit する
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/finish.sh" knowledge-commit commit --type "${commit_type}" ${origin[@]+"${origin[@]}"} || exit 1
-# push -u → upstream の照合 → gh pr create。default 開始時だけ local default を origin へ戻す
+# origin/<branch> が HEAD と一致済みなら push を省略して upstream のみ設定（不在・不一致・push 先乖離・照合失敗時は push -u）→ upstream の照合 → gh pr create。default 開始時だけ local default を origin へ戻す
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/finish.sh" knowledge-commit pr --branch "$ACE_BRANCH" --title "${commit_type}: ${ACE_ID} ${ACE_SUMMARY}" --body "${ACE_ORIGIN} から知見抽出" || exit 1
 # レビュー後 squash merge → /merge-cleanup
 ```
 
-<!--71ae10a886522705-->
+<!--24160cdf6f38b0c9-->
 MCP: 取得値: MCP でPLAN と一致する作成後 PR の head / base / title / body / SHA を取得。形式: knowledge fixture の fresh raw JSON を同じ index に保存。渡し先: knowledge-commit pr --github-input /absolute/index.json へ渡す。PLAN の原文を既存 create_pull_request で実 write 後に再実行する。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 > `knowledge:` 付き PLAYBOOK 単独コミットの `<default-branch>` 直 push は意図的フローであり、通常のコード変更に対する「統合ブランチへの直 push 禁止」ルールとは別物として扱う。ただし default branch が保護されているリポジトリではこの経路に到達できない — その場合は保護判定に従い「PR 経由」（必須）を使う。
@@ -305,7 +305,7 @@ MCP: 取得値: MCP でPLAN と一致する作成後 PR の head / base / title 
 
 ## GitHub file input
 
-GitHub MCP などの取得済み raw を使う knowledge 操作では `finish.sh knowledge-commit <add|commit|probe|push|pr> --github-input /absolute/index.json` を明示し、各段へ同じ index を渡す。任意の closing Issue / protection / post-push CI が不足しても branch 由来の件名・unknown・CI unavailable を維持する。file の PR 作成は exact head/base/title/body と push 済み SHA の `PLAN` を出し、実 write 後の fresh raw PR が一致するまで rc2 待機で、完了印を出さない。Git push や復帰・clean ガードは通常どおり実行する。写像 fixture と live 取得、実 write/read-back は別に報告する。対応表は [knowledge fixture](../../../tests/github-input-knowledge/README.md)。
+GitHub MCP などの取得済み raw を使う knowledge 操作では `finish.sh knowledge-commit <add|commit|probe|push|pr> --github-input /absolute/index.json` を明示し、各段へ同じ index を渡す。任意の closing Issue / protection / post-push CI が不足しても branch 由来の件名・unknown・CI unavailable を維持する。file の PR 作成は exact head/base/title/body と push 済み SHA の `PLAN` を出し、実 write 後の fresh raw PR が一致するまで rc2 待機で、完了印を出さない。Git push（`pr` で既に同 SHA が push 済みなら push を省略し upstream のみ設定）や復帰・clean ガードは通常どおり実行する。写像 fixture と live 取得、実 write/read-back は別に報告する。対応表は [knowledge fixture](../../../tests/github-input-knowledge/README.md)。
 
 GitHub MCP などの raw を使う場合は、`knowledge-lookup.sh` / `workflow-doctor.sh` と `finish.sh knowledge-commit <add|commit|probe|push|pr>` の該当呼び出しへ同じ `--github-input /absolute/index.json` を明示する。任意取得の不足は未確認/SKIP/unknown/CI unavailable のまま続行し、`--offline` は lookup/doctor の file も読まない。knowledge PR の file 経路は実 write 後の fresh raw が exact head/base/title/body・push 済み SHA と一致するまで `PLAN` + rc2 で待機する。工数の集計は `effort-report.sh --repo OWNER/REPO --github-input /absolute/index.json` を使い、既存 `--input <raw-array>` と併用しない。新 index の必須 number/body 不足・別 repo・不正 JSON は operation/field を示して rc2、既存 raw 入力の rc は保持する。[knowledge fixture の対応表](../../../tests/github-input-knowledge/README.md)に写像・取得主体・完備性の確認境界を示す。
 

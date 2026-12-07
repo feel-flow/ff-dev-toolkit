@@ -447,7 +447,7 @@ walk_tree() {
   rows="$(tree_rows)"
   [ ${#WALK_ARGS[@]} -gt 0 ] || die_usage "--walk には答えを 1 つ以上渡します"
   for ans in "${WALK_ARGS[@]}"; do
-    tgt="$(printf '%s\n' "$rows" | awk -F'\t' -v n="$node" -v a="$ans" '$1 == "answer" && $2 == n && $3 == a { print $4; exit }')"
+    tgt="$(printf '%s\n' "$rows" | awk -F'\t' -v n="$node" -v a="$ans" '!done && $1 == "answer" && $2 == n && $3 == a { print $4; done = 1 }')"
     if [ -z "$tgt" ]; then
       echo "PATH=${path}"
       echo "✗ route --walk: node ${node} に答え ${ans} はありません" >&2
@@ -461,7 +461,7 @@ walk_tree() {
   done
   echo "PATH=${path}"
   echo "TARGET=node:${node}"
-  echo "QUESTION=$(printf '%s\n' "$rows" | awk -F'\t' -v n="$node" '$1 == "node" && $2 == n { print $4; exit }')"
+  echo "QUESTION=$(printf '%s\n' "$rows" | awk -F'\t' -v n="$node" '!done && $1 == "node" && $2 == n { print $4; done = 1 }')"
   echo "ANSWERS=$(printf '%s\n' "$rows" | awk -F'\t' -v n="$node" '$1 == "answer" && $2 == n { printf "%s%s", (c++ ? " " : ""), $3 }')"
 }
 
@@ -517,9 +517,9 @@ decode_path_record() { # $1=表示用パス $2=復号したパスを書き込む
 
 route_rules() { # $1=files（改行区切り） $2=lines → stdout: route<TAB>reason
   local files="$1" lines="$2" docs_glob contract max_lines f match_path pat docs_only=1 contract_hit="" seen=0
-  docs_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; exit }')"
-  contract="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "contract-path" { print $4; exit }')"
-  max_lines="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "fast-max-lines" { print $4; exit }')"
+  docs_glob="$(tree_rows | awk -F'\t' '!done && $1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; done = 1 }')"
+  contract="$(tree_rows | awk -F'\t' '!done && $1 == "rule" && $2 == "root" && $3 == "contract-path" { print $4; done = 1 }')"
+  max_lines="$(tree_rows | awk -F'\t' '!done && $1 == "rule" && $2 == "root" && $3 == "fast-max-lines" { print $4; done = 1 }')"
   [ -n "$docs_glob" ] && [ -n "$contract" ] && [ -n "$max_lines" ] || return 2
   case "$max_lines" in ''|*[!0-9]*) return 2 ;; esac
   dt_begin_lines
@@ -558,8 +558,8 @@ route_rules() { # $1=files（改行区切り） $2=lines → stdout: route<TAB>r
 security_rules() { # $1=files（改行区切り）→ SEC_STATE / SEC_REASON / SEC_EVIDENCE を埋める（コマンド置換で呼ばない）
   local files="$1" docs_glob sec_glob file_glob f match_path pat is_doc hit seen=0
   SEC_STATE="unknown"; SEC_EVIDENCE=""
-  docs_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; exit }')"
-  sec_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "security-glob" { print $4; exit }')"
+  docs_glob="$(tree_rows | awk -F'\t' '!done && $1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; done = 1 }')"
+  sec_glob="$(tree_rows | awk -F'\t' '!done && $1 == "rule" && $2 == "root" && $3 == "security-glob" { print $4; done = 1 }')"
   [ "$SEC_GLOB_SET" -eq 0 ] || sec_glob="$SEC_GLOB"
   sec_glob="${sec_glob}${SEC_GLOB_EXTRA:+ ${SEC_GLOB_EXTRA}}"
   case "$sec_glob" in
@@ -632,14 +632,14 @@ route_jev() { # $1=files $2=lines $3=nfiles → stdout: route<TAB>reason<TAB>sou
   rm -f "$state"
   case "$rc" in
     0)
-      value="$(printf '%s\n' "$out" | awk -F'|' '/^ANSWER=root\|choice\|/ { print $3; exit }')"
+      value="$(printf '%s\n' "$out" | awk -F'|' '!done && /^ANSWER=root\|choice\|/ { print $3; done = 1 }')"
       case "$value" in
         fast|full) printf '%s\tjev-adopt\tjev\n' "$value"; return 0 ;;
         *) printf 'none\tjev-unknown-answer:%s\tjev\n' "${value:-empty}"; return 0 ;;
       esac ;;
     10) printf 'none\tjev-low-confidence\tjev\n'; return 0 ;;
     11)
-      reason="$(printf '%s\n' "$out" | awk -F= '/^JEV_REASON=/ { print $2; exit }')"
+      reason="$(printf '%s\n' "$out" | awk -F= '!done && /^JEV_REASON=/ { print $2; done = 1 }')"
       printf 'none\tjev-fallback:%s\tjev\n' "${reason:-unknown}"; return 0 ;;
     12) return 12 ;;
     *) echo "✗ route: jev-decide.sh が入力不正・使い方の誤りで止まりました（rc=${rc}）" >&2; return 2 ;;
