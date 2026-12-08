@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 未追跡ファイルの除外の報告（Issue `#3211`、D1i / D1j / D1k、一覧の打ち切りの D1l / D1m は下の行、対照 676/0）。finish-precheck.sh の FRESH_REPORT への除外の追記を no-op にする単独変異で 674/2（D1i 一致・D1j 判定不能）が赤（2026-12-08 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。S6 の起動件数は記録を読み直す --print-record の 1 件を足して 16。
+# 空振り検出: 除外した一覧の打ち切りの報告（D1l / D1m、対照 678/0）。finish-precheck.sh の打ち切り判定を `-ge` から `-gt` へ変える単独変異で 677/1（D1m の「ほか 0 件」）が赤（2026-12-09 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。
 # 空振り検出: knowledge-commit pr の push 済み SHA 一致時 push 省略（Issue `#3207`、H14d-1a/1b/1c/2a/2b/2c/3a/3b×5/3c/3d 計 14 件、対照 673/0）。scripts/lib/finish-knowledge-commit-functions.sh の _kc_pr_remote_matches_head / _kc_pr_set_upstream / kc_pr への単独変異 8 種は、一致判定を if false に外す 667/5（H14d-1a/1b/1c/3c/3d が赤）、ls-remote 失敗を return 0（一致扱い）へ倒す 671/1（H14d-3a が赤）、ls-remote 失敗の警告出力を消す 671/1（H14d-3a が赤）、remote_sha == head_sha 比較を非空のみへ緩める 671/1（H14d-2b が赤）、追跡 ref 不在時の fetch 補完を if false に外す 670/2（H14d-1b/3c が赤）、fetch/push URL 乖離検査を無効化する 671/1（H14d-2c が赤）、awk の不正行 bad 判定を外す 669/3（H14d-3b の malformed 3 件が赤。後続で malformed-ref を追加し 4 件）、upstream 失敗時の default 復帰失敗 rc 1 終了を外す 671/1（H14d-3d が赤）で全件赤（SURVIVED 0、2026-12-08 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: knowledge-commit push の事前保護判定（Issue `#3198`、H7c-1a/1b/3a/3b/2 と origin 固定・信頼済みホスト・insteadOf 追従 H7c-4a/4b/4c/4d/4e/4f 計 11 件、対照 659/0）。scripts/lib/finish-knowledge-commit-functions.sh の kc_push / kc_push_probe_origin への単独変異 4 種は、事前保護判定を if false に外す 656/3（H7c-1a / H7c-1b / H7c-4c が rc=1 で赤）、信頼済みホスト検査（_kc_is_trusted_gh_host）を if false に外す 653/6（H7c-4e が未信頼ホストへ gh api を呼んで rc=3 で止まり後続 H7c-4a〜H8 計 6 件赤）、git remote get-url --push --all origin を生設定値へ戻す 656/3（H7c-4f が insteadOf 前の upstream を見て rc=3 で止まり後続 H7c-4b / H8 計 3 件赤）、gh api の --hostname 指定を外す 655/4（H7c-4c / H7c-4a / H7c-4d / H7c-4f の 4 件のみ赤）で全件赤（SURVIVED 0、2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: GR4c は REST で確認したコメントを CCR が返さない入力、GR4d はゲート記録が存在しない入力、GR4e は check runs の取得上限を超える入力。すべて rc 2・候補コマンドなし、解決済みの GR4a は rc 0・候補ありを確認。
@@ -409,10 +411,11 @@ else
   ' "$TARGET" "$PRECHECK_TARGET" "$SECURITY_RECORD_LIB" "$KC_LIB")"
   launch_n="${launch_gaps%%$'\n'*}"
   launch_rest="${launch_gaps#*$'\n'}"
-  if [ "$launch_n" -eq 15 ] && [ "$launch_rest" = "$launch_n" ]; then
-    ok "S6: finish.sh と knowledge-commit 構成ファイルの同梱スクリプト起動 15 件は、直前 4 行以内に shebang 検査がある"
+  # 16 件目は precheck が除外の報告のために記録を読み直す --print-record（Issue `#3211`）。
+  if [ "$launch_n" -eq 16 ] && [ "$launch_rest" = "$launch_n" ]; then
+    ok "S6: finish.sh と knowledge-commit 構成ファイルの同梱スクリプト起動 16 件は、直前 4 行以内に shebang 検査がある"
   else
-    bad "S6: finish.sh の起動が検査の直前に無い、または件数が 15 でない（件数=${launch_n} 欠落行=${launch_rest})"
+    bad "S6: finish.sh の起動が検査の直前に無い、または件数が 16 でない（件数=${launch_n} 欠落行=${launch_rest})"
   fi
   source_gaps="$(awk '
     index($0, ". \"$identity_lib\"") || index($0, ". \"$playbook_lib\"") {
@@ -1599,6 +1602,71 @@ else
   bad "D1b: 大きな PR 本文の fixture を作れていない（${pr_bytes:-0} バイト。この検査は何も測っていない）"
 fi
 cp "$TMP/pr-saved.json" "$TMP/pr.json"
+# D1i / D1j: 汚れの判定から未追跡ファイルを除外した記録（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211` の AC4）。
+# 一致（rc 0）でも判定不能（rc 2）でも、除外したパターンとパスを FRESH_REPORT に載せる。
+record_ign() { # <status> [extra args]
+  ( cd "$WORK" && FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' bash "$PLUGIN_ROOT/scripts/record-gate-head.sh" --gate tests/run-all.sh --status "$1" --mode fast "${@:2}" >/dev/null 2>&1 )
+}
+mkdir -p "$WORK/marks"
+: >"$WORK/marks/logo.png"
+record_ign pass
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && has_line "$OUT" "FRESH_STATUS=0" && has_line "$OUT" "PRECHECK=ready" \
+  && has_text "$OUT" "FRESH_REPORT=✅ 一致（tests/run-all.sh / モード fast" \
+  && has_text "$OUT" "汚れの判定から除外した未追跡ファイル 1 件（FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**'）: marks/logo.png" \
+  && has_line "$OUT" "FRESH_IGNORED_UNTRACKED_COUNT=1"; then
+  ok "D1i: 除外した未追跡ファイルを持つ一致の記録は、除外したパターンとパスを鮮度の報告に出す（AC4）"
+else
+  bad "D1i: 一致の報告に除外したパスが出ない（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+# 同じ COMMIT の pass は partial で潰せない（記録器の規則）ので、判定不能の経路は unverified で作る。
+record_ign unverified --unverified-steps sandbox
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 2 ] && has_line "$OUT" "FRESH_STATUS=2" && has_text "$OUT" "FRESH_REPORT=⚠️ 判定不能 — " \
+  && has_text "$OUT" "汚れの判定から除外した未追跡ファイル 1 件（FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**'）: marks/logo.png" \
+  && has_line "$OUT" "FRESH_IGNORED_UNTRACKED_COUNT=1"; then
+  ok "D1j: 判定不能の報告にも除外したパターンとパスを出す（AC4）"
+else
+  bad "D1j: 判定不能の報告に除外したパスが出ない（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+# D1l / D1m: 記録の一覧は先頭 50 件で打ち切られる（record-gate-head.sh）。報告は読点で並べ、
+# 打ち切った分を「ほか N 件」で足す。ちょうど 50 件の回は打ち切りが無いので足さない（境界）。
+rm -f "$WORK/marks/logo.png"
+d1_i=1
+while [ "$d1_i" -le 51 ]; do
+  : >"$WORK/marks/f$(printf '%02d' "$d1_i").png"
+  d1_i=$((d1_i + 1))
+done
+record_ign pass
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && has_text "$OUT" "除外した未追跡ファイル 51 件" \
+  && has_text "$OUT" ": marks/f01.png、marks/f02.png、" \
+  && has_text "$OUT" "marks/f49.png、marks/f50.png ほか 1 件" \
+  && ! has_text "$OUT" "marks/f51.png" \
+  && has_line "$OUT" "FRESH_IGNORED_UNTRACKED_COUNT=51"; then
+  ok "D1l: 一覧の上限（50 件）を超えた分は「ほか N 件」で足し、パスは読点で並べる"
+else
+  bad "D1l: 打ち切られた一覧の報告が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+rm -f "$WORK/marks/f51.png"
+record_ign pass
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && has_text "$OUT" "除外した未追跡ファイル 50 件" \
+  && has_text "$OUT" "marks/f49.png、marks/f50.png" \
+  && ! has_text "$OUT" "ほか" \
+  && has_line "$OUT" "FRESH_IGNORED_UNTRACKED_COUNT=50"; then
+  ok "D1m: ちょうど 50 件の一覧は打ち切りが無いので「ほか」を足さない（境界）"
+else
+  bad "D1m: 50 件ちょうどの報告が違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+rm -rf "$WORK/marks"
+record pass
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && ! has_text "$OUT" "汚れの判定から除外した" && ! has_text "$OUT" "FRESH_IGNORED_UNTRACKED_COUNT="; then
+  ok "D1k: 除外の無い記録の報告には除外の文言を足さない"
+else
+  bad "D1k: 除外の無い記録に除外の文言が出た（rc=${RC}）: ${OUT}"
+fi
 # 不一致: 記録を base（先端の祖先）で書く
 ( cd "$WORK" && g checkout -q --detach "$BASE_OID" ) && record pass && ( cd "$WORK" && g checkout -q 'feature/#7-x' )
 run_finish "$WORK" precheck 7

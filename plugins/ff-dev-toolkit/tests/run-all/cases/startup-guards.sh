@@ -172,6 +172,8 @@ _dg_rec="$_dg_fx/gate-record"   # 記録先はリポジトリの外（記録の�
 cat > "$_dg_fx/repo/tests/dirty-guard-probe/verify.sh" <<'PROBE'
 #!/usr/bin/env bash
 echo "FIXTURE-DIRTY-GUARD-EXECUTED"
+# 子 suite に除外指定が届いていないことを 39-J1 が確かめる（ff_suite_env_isolate の unset）
+echo "FIXTURE-IGNORE-ENV=${FF_GATE_RECORD_IGNORE_UNTRACKED-<unset>}"
 exit 0
 PROBE
 # REQUIRED_SUITES を空配列にすると bash 3.2 の `${REQUIRED_SUITES[@]}` が set -u で unbound に
@@ -230,9 +232,11 @@ _dg_git -C "$_dg_fx/repo" commit -qm "fixture" >/dev/null 2>&1 || _dg_setup_rc=1
 
 _dg_runner="$_dg_fx/repo/tests/run-all.sh"
 # 引数なしで複製ランナーを回す。モード変数と ALLOW_SKIP は常に落とす（外側から漏れるとその回だけ
-# 別モードになる）。オプトアウトの有無だけを呼び出し側が "$@" で与える。
+# 別モードになる）。未追跡ファイルの除外指定も落とす（外側の指定が 39-B の汚れを外すと停止の
+# 実測が成り立たない。39-J は "$@" の代入で明示する）。オプトアウトの有無だけを呼び出し側が
+# "$@" で与える。
 _dg_run() { # <env のオプション or 代入>...
-  if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP "$@" \
+  if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_GATE_RECORD_IGNORE_UNTRACKED "$@" \
     FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
 }
 
@@ -240,7 +244,7 @@ _dg_run() { # <env のオプション or 代入>...
 # 変異が素通りするため、ストリームの別まで主張したいケース（case 40）はこちらを使う。捕捉先は
 # 隔離リポジトリの**外**に置く（捕捉そのものが fixture の木を汚さないように）。
 _dg_run_split() { # <env のオプション or 代入>...
-  if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP "$@" \
+  if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_GATE_RECORD_IGNORE_UNTRACKED "$@" \
     FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" \
     >"$_dg_fx/run.out" 2>"$_dg_fx/run.err"; then RUN_RC=0; else RUN_RC=$?; fi
   RUN_STDOUT="$(cat "$_dg_fx/run.out")"
@@ -277,6 +281,7 @@ else
   expect_has 'dirty-guard-probe/scratch.txt' "未コミットのパスを名指しする（未追跡ファイルも汚れに数える）"
   expect_has '変更をコミットしてから再実行してください' "コミットしてから再実行する旨を出す"
   expect_has 'FF_RUN_ALL_ALLOW_DIRTY=1' "オプトアウトの名前を案内する"
+  expect_has "FF_GATE_RECORD_IGNORE_UNTRACKED（':' 区切り" "本人が置いている未追跡ファイル向けに除外指定の名前を案内する"
   expect_lacks '未追跡の計画書（\.claude/plans/\*\.md）だけです' "計画書以外の未追跡ファイルでは計画書に限った 2 択を出さない（AC3）"
   expect_lacks '別の作業の計画書なら触れずに' "計画書以外の未追跡ファイルでは計画書専用 2 択の語を出さない（AC3）"
   expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "suite を 1 つも実行しない"
@@ -432,6 +437,127 @@ else
   fi
   rm -rf "$_dg_fx/mut-plans-off"
 
+  # 39-J: 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）。起動ガード・
+  # 終了時の再評価・記録の 3 か所が記録器の --print-dirty と同じ規則で外すことを実測する。
+  _dg_runner="$_dg_fx/repo/tests/run-all.sh"   # 39-I で変異写しを向いているので戻す
+  _dg_ign_pat='tests/dirty-guard-probe/scratch.txt'
+  # 39-J1（AC1）: 除外に一致する未追跡ファイルだけなら止めずに走り、記録は DIRTY=no で除外を残す。
+  # 終了時の再評価も同じ規則で外す（「走行中に汚れた」と言わない）。
+  rm -f "$_dg_rec"
+  : > "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED="$_dg_ign_pat"
+  expect_rc 0 "39-J1: 除外に一致する未追跡ファイルだけの木は止めずに rc=0（AC1）"
+  expect_has '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J1: 除外に一致する未追跡ファイルだけなら suite が走る"
+  expect_has '^FIXTURE-IGNORE-ENV=<unset>$' "39-J1: 除外指定を子 suite へ渡さない（親の判定だけが使う。ff_suite_env_isolate）"
+  expect_has '^○ FF_GATE_RECORD_IGNORE_UNTRACKED に一致した未追跡ファイル 1 件を汚れの判定から外しました' "39-J1: 外した件数を起動時に名指しする"
+  expect_has '^    tests/dirty-guard-probe/scratch\.txt$' "39-J1: 外したパスを起動時に名指しする"
+  expect_lacks '未コミットの変更がある作業ツリー' "39-J1: 起動ガードは止めない"
+  expect_lacks '作業ツリーが走行中に汚れた' "39-J1: 終了時の再評価も同じ除外で外す（起動時からある除外対象を走行中の汚れと言わない）"
+  if [ -f "$_dg_rec" ] && grep -qxF 'DIRTY=no' "$_dg_rec" && grep -qxF 'IGNORED_UNTRACKED_COUNT=1' "$_dg_rec" \
+    && grep -qxF "IGNORED_UNTRACKED=${_dg_ign_pat}" "$_dg_rec" && grep -qxF "IGNORE_UNTRACKED_PATTERNS=${_dg_ign_pat}" "$_dg_rec"; then
+    ok "39-J1: 記録は DIRTY=no で、除外したパターンとパスを残す（AC1）"
+  else
+    bad "39-J1: 記録が DIRTY=no と除外の記載を持たない: $(cat "$_dg_rec" 2>/dev/null | tr '\n' ' ')"
+  fi
+  # 39-J2（AC2）: 除外に一致しない未追跡ファイルが 1 件でもあれば従来どおり止め、残った方を名指しする。
+  rm -f "$_dg_rec"
+  : > "$_dg_fx/repo/tests/other-untracked.txt"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED="$_dg_ign_pat"
+  expect_rc 1 "39-J2: 除外に一致しない未追跡ファイルがあれば rc=1 で止める（AC2）"
+  expect_has '^✗ 未コミットの変更がある作業ツリーでは既定一覧のゲートを実行しません' "39-J2: 停止理由を出す"
+  expect_has '^    ?? tests/other-untracked\.txt$' "39-J2: 除外に一致しなかった未追跡ファイルを名指しする"
+  expect_lacks '^    ?? tests/dirty-guard-probe/scratch\.txt$' "39-J2: 除外したファイルを汚れの一覧へ戻さない"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J2: suite を 1 つも実行しない"
+  if [ -e "$_dg_rec" ]; then bad "39-J2: 停止した実行が鮮度記録を作っている"; else ok "39-J2: 停止した実行は鮮度記録を作らない"; fi
+  rm -f "$_dg_fx/repo/tests/other-untracked.txt" "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt"
+  # 39-J3（AC3）: 追跡ファイルの変更は、除外に一致するパスでも外さない。
+  rm -f "$_dg_rec"
+  printf '# tracked change\n' >> "$_dg_fx/repo/tests/dirty-guard-probe/verify.sh"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED='tests/dirty-guard-probe/**'
+  expect_rc 1 "39-J3: 除外に一致するパスの追跡ファイルの変更でも rc=1 で止める（AC3）"
+  expect_has '^     M tests/dirty-guard-probe/verify\.sh$' "39-J3: 追跡ファイルの変更を汚れとして名指しする"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J3: suite を 1 つも実行しない"
+  _dg_git -C "$_dg_fx/repo" checkout -q -- tests/dirty-guard-probe/verify.sh >/dev/null 2>&1
+  # 39-J4: 不正なパターンは clean な木でも起動時に止める（全件を回し終えた後の記録の段で初めて
+  # 失敗すると、数十分の実行が証拠にならない）。
+  rm -f "$_dg_rec"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED='/tests/**'
+  expect_rc 1 "39-J4: 不正なパターン（先頭の /）は clean な木でも rc=1 で止める"
+  expect_has '^✗ FF_GATE_RECORD_IGNORE_UNTRACKED を適用した汚れの判定ができません' "39-J4: 除外指定が判定できないことを名指しする"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J4: suite を 1 つも実行しない"
+  if [ -e "$_dg_rec" ]; then bad "39-J4: 停止した実行が鮮度記録を作っている"; else ok "39-J4: 停止した実行は鮮度記録を作らない"; fi
+  # 39-J5: 外した一覧は 20 行で打ち切り、残件数を出す（件数は全件を数える）。
+  rm -f "$_dg_rec"
+  for _dg_i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21; do
+    : > "$_dg_fx/repo/tests/dirty-guard-probe/keep-${_dg_i}.txt"
+  done
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED='tests/dirty-guard-probe/keep-*.txt'
+  expect_rc 0 "39-J5: 除外に一致する 21 件だけの木は止めずに rc=0"
+  expect_has '^○ FF_GATE_RECORD_IGNORE_UNTRACKED に一致した未追跡ファイル 21 件を汚れの判定から外しました' "39-J5: 外した件数は全件を数える"
+  expect_has '^    tests/dirty-guard-probe/keep-20\.txt$' "39-J5: 20 件目までは一覧に出す"
+  expect_lacks '^    tests/dirty-guard-probe/keep-21\.txt$' "39-J5: 21 件目は 20 行の打ち切りで出さない"
+  expect_has '^    … 他 1 件$' "39-J5: 打ち切った残件数を出す（21 件中 20 件を出したので 1 件）"
+  rm -f "$_dg_fx"/repo/tests/dirty-guard-probe/keep-*.txt
+  # 39-J6: 明示引数の実行でも、不正なパターンは suite を回す前に止める。記録の段で初めて失敗すると、
+  # 赤い実行の記録が書けず、同じコミットの前回の記録（pass）がそのまま残る。
+  rm -f "$_dg_rec"
+  if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_ALLOW_DIRTY \
+    FF_GATE_RECORD_IGNORE_UNTRACKED='/tests/**' FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" \
+    bash "$_dg_runner" "$_dg_fx/repo/tests/dirty-guard-probe/verify.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
+  expect_rc 1 "39-J6: 明示引数の実行でも不正なパターンは rc=1 で止める"
+  expect_has '^✗ FF_GATE_RECORD_IGNORE_UNTRACKED を適用した汚れの判定ができません' "39-J6: 除外指定が判定できないことを名指しする"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J6: suite を 1 つも実行しない"
+  if [ -e "$_dg_rec" ]; then bad "39-J6: 停止した実行が鮮度記録を作っている"; else ok "39-J6: 停止した実行は鮮度記録を作らない"; fi
+  # 39-J7: FF_RUN_ALL_ALLOW_DIRTY=1 の実行でも同じ（汚れでは止めない回も、指定の誤りは見逃さない）。
+  rm -f "$_dg_rec"
+  _dg_run FF_RUN_ALL_ALLOW_DIRTY=1 FF_GATE_RECORD_IGNORE_UNTRACKED='/tests/**'
+  expect_rc 1 "39-J7: FF_RUN_ALL_ALLOW_DIRTY=1 でも不正なパターンは rc=1 で止める"
+  expect_has '^✗ FF_GATE_RECORD_IGNORE_UNTRACKED を適用した汚れの判定ができません' "39-J7: 除外指定が判定できないことを名指しする"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J7: suite を 1 つも実行しない"
+  if [ -e "$_dg_rec" ]; then bad "39-J7: 停止した実行が鮮度記録を作っている"; else ok "39-J7: 停止した実行は鮮度記録を作らない"; fi
+  # 39-J8: 除外指定がある回の計画書だけの停止案内は、記録器が返した残りで判定する（状態を読み直すと、
+  # 外したと名指した計画書が停止理由の一覧へ戻る。codex-cli の 2 巡目レビューの再現）。
+  rm -f "$_dg_rec"
+  mkdir -p "$_dg_fx/repo/.claude/plans"
+  printf '# keep\n' > "$_dg_fx/repo/.claude/plans/keep.md"
+  printf '# other\n' > "$_dg_fx/repo/.claude/plans/other.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED='.claude/plans/keep.md'
+  expect_rc 1 "39-J8: 除外に一致しない計画書が残れば rc=1 で止める"
+  expect_has '^    \.claude/plans/keep\.md$' "39-J8: 外した計画書を起動時に名指しする"
+  expect_has '^    ?? \.claude/plans/other\.md$' "39-J8: 残った計画書を停止理由として名指しする"
+  expect_lacks '^    ?? \.claude/plans/keep\.md$' "39-J8: 外した計画書を停止理由の一覧へ戻さない"
+  expect_has '未追跡の計画書（\.claude/plans/\*\.md）だけです' "39-J8: 残りが計画書だけなら計画書の 2 択を出す"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J8: suite を 1 つも実行しない"
+  rm -rf "$_dg_fx/repo/.claude"
+  # 39-J9: 起動時の問い合わせの後・起動ガードの status の前に追跡ファイルが変わった回も止める（起動時の
+  # 結果でガードの status を上書きすると、その間の変更を捨てる。codex-cli の 2 巡目レビューの再現）。
+  # 記録器を「--print-dirty の初回だけ、本物を回した後に追跡ファイルを書き換える」包みへ差し替えて
+  # その瞬間を作る。包みは commit して、差し替え自体を汚れに数えさせない。
+  rm -f "$_dg_rec" "$_dg_fx/j9-raced"
+  cp "$_dg_fx/repo/scripts/record-gate-head.sh" "$_dg_fx/record-gate-head.real.sh"
+  cat > "$_dg_fx/repo/scripts/record-gate-head.sh" <<J9
+#!/usr/bin/env bash
+bash "$_dg_fx/record-gate-head.real.sh" "\$@"
+_j9_rc=\$?
+if [ "\${1:-}" = "--print-dirty" ] && [ ! -e "$_dg_fx/j9-raced" ]; then
+  : > "$_dg_fx/j9-raced"
+  printf '# raced\\n' >> "$_dg_fx/repo/tests/dirty-guard-required-probe/verify.sh"
+fi
+exit "\$_j9_rc"
+J9
+  _dg_git -C "$_dg_fx/repo" commit -qam "39-J9 wrapper" >/dev/null 2>&1
+  : > "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED="$_dg_ign_pat"
+  [ -e "$_dg_fx/j9-raced" ] && ok "39-J9: 包みが起動時の問い合わせの後に追跡ファイルを書き換えた" \
+    || bad "39-J9: 包みが動かず、競合を作れていない"
+  expect_rc 1 "39-J9: 起動時の問い合わせの後に追跡ファイルが変われば rc=1 で止める"
+  expect_has '^     M tests/dirty-guard-required-probe/verify\.sh$' "39-J9: 直近の追跡ファイルの変更を汚れとして名指しする"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "39-J9: suite を 1 つも実行しない"
+  cp "$_dg_fx/record-gate-head.real.sh" "$_dg_fx/repo/scripts/record-gate-head.sh"
+  _dg_git -C "$_dg_fx/repo" checkout -q -- tests/dirty-guard-required-probe/verify.sh >/dev/null 2>&1
+  _dg_git -C "$_dg_fx/repo" commit -qam "39-J9 restore" >/dev/null 2>&1
+  rm -f "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt" "$_dg_fx/record-gate-head.real.sh" "$_dg_fx/j9-raced" "$_dg_rec"
+
 
   echo ""
   echo "== case 40: 走行中に汚れた実行は終了時に fail-loud する（終了コードは suite の結果のみ）=="
@@ -485,6 +611,27 @@ PROBE
     else
       bad "走行中に汚れた実行で DIRTY=yes の鮮度記録が書かれていない"
     fi
+
+    # 40-A2: 除外指定があっても、除外に一致しない走行中の汚れは警告する（終了時の再評価が除外を
+    # 適用したうえで残りを名指す側。39-J1 は「警告しない」側だけを縛る）。起動時からある除外対象は
+    # 走行中の汚れの一覧に出さない。probe は走行中に midrun を 21 件作り、一覧は 20 行で打ち切る。
+    # 除外対象は status の並びで midrun より前に来る名前（aa-）にする — 後ろに並ぶ名前だと、除外を
+    # 適用しない変異でも打ち切りで表示から落ち、下の「一覧に出さない」が空振りする（2026-12-09 実測）
+    rm -f "$_dg_rec" "$_dg_fx"/repo/tests/dirty-guard-probe/midrun-*.txt
+    : > "$_dg_fx/repo/tests/aa-keep-preview.txt"
+    _dg_run_split -u FF_RUN_ALL_ALLOW_DIRTY FF_GATE_RECORD_IGNORE_UNTRACKED='tests/aa-keep-preview.txt'
+    expect_rc 0 "40-A2: 除外指定つきでも終了コードは suite の結果だけで決まる"
+    expect_stdout_has '^FIXTURE-DIRTY-GUARD-EXECUTED$' "40-A2: 起動時は除外対象だけなので suite は走る"
+    expect_err_has '作業ツリーが走行中に汚れたため、この実行は鮮度記録の証拠になりません' "40-A2: 除外に一致しない走行中の汚れは警告する"
+    expect_err_has 'dirty-guard-probe/midrun-01\.txt' "40-A2: 走行中に汚れたパスを名指しする"
+    expect_err_lacks '^    ?? tests/aa-keep-preview\.txt$' "40-A2: 起動時からある除外対象は走行中の汚れの一覧に出さない"
+    expect_err_has '… 他 1 件' "40-A2: 打ち切りの残件数にも除外対象を数えない（midrun 21 件だけ）"
+    if [ -f "$_dg_rec" ] && grep -qxF 'DIRTY=yes' "$_dg_rec" && grep -qxF 'IGNORED_UNTRACKED_COUNT=1' "$_dg_rec"; then
+      ok "40-A2: 記録は DIRTY=yes で、除外した 1 件も残す"
+    else
+      bad "40-A2: 記録が DIRTY=yes と除外 1 件を持たない: $(cat "$_dg_rec" 2>/dev/null | tr '\n' ' ')"
+    fi
+    rm -f "$_dg_fx/repo/tests/aa-keep-preview.txt"
 
     # 40-B: clean のまま完走した回に追加の出力を出さない（誤検知しない側）。
     rm -f "$_dg_rec"

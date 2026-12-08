@@ -82,7 +82,11 @@ probe_recorder() (
   while IFS= read -r git_env_name; do
     unset "$git_env_name"
   done <<< "$git_env_names"
-  unset CDPATH FF_GATE_RECORD_FILE
+  # FF_GATE_RECORD_IGNORE_UNTRACKED は利用者の除外指定。probe は未追跡ファイル `untracked` で
+  # DIRTY=yes になることを確かめる。`untracked` に一致する指定（'**' など）や不正な指定が漏れると、
+  # 正しい記録器でも probe が落ち、記録器の故障として誤診断される（指定の誤りは下の開始判定が
+  # 理由付きで止める）
+  unset CDPATH FF_GATE_RECORD_FILE FF_GATE_RECORD_IGNORE_UNTRACKED
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE
   unset GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
   export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -142,6 +146,23 @@ if start_status="$(git status --porcelain --untracked-files=normal 2>/dev/null)"
   else
     start_dirty=no
   fi
+fi
+# 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED）がある回は、記録器と同じ述語で
+# 開始時の汚れを判定する。従来の述語のままだと、記録は DIRTY=no なのに開始時は yes と出て、
+# 照合の手順が食い違う。clean な木でも問い合わせ、指定の誤りはゲートを回す前に止める
+# （回しても記録が書けない）。開始時の状態を読めなかった回は unverified のまま残す。
+if [[ "$start_dirty" != unverified && -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" ]]; then
+  if ! start_query="$(bash "$recorder" --print-dirty)"; then
+    printf '%s\n' 'FF_GATE_RECORD_IGNORE_UNTRACKED を適用した汚れの判定ができません（理由は上の record-gate-head の出力）。指定を直すか外してから再実行してください。' >&2
+    exit 2
+  fi
+  case "$(printf '%s\n' "$start_query" | sed -n 's/^DIRTY=//p' | head -n 1)" in
+    no) start_dirty=no ;;
+    yes) start_dirty=yes ;;
+    *) start_dirty=unverified ;;
+  esac
+  printf 'GATE_RECORD_START_IGNORED_UNTRACKED=%s\n' \
+    "$(printf '%s\n' "$start_query" | sed -n 's/^IGNORED_UNTRACKED_COUNT=//p' | head -n 1)" >&2
 fi
 printf 'GATE_RECORD_START_DIRTY=%s\n' "$start_dirty" >&2
 

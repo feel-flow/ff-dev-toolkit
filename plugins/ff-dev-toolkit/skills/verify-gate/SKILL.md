@@ -46,3 +46,5 @@ record_metadata="$(LC_ALL=C TZ=UTC stat -c '%i %y %z' -- "$record_path" 2>/dev/n
 終了コードが0で、`GATE_RECORD_START_DIRTY=no`、記録の `COMMIT` が `GATE_HEAD` と一致し、`DIRTY=no` かつ `STATUS` が `partial` または `pass` であることを確認する。`GATE_DIRTY_AT_START`、`GATE_STATUS`、`GATE_SUITES` が出る場合はそれらとも照合する。実行前は記録がなかった（`missing`）か、前後とも照合値を取得できて値が変わっていれば、検証後に同じ HEAD と範囲の記録を確認できたと報告する。共有の記録先では、前後差があっても書き込み元は特定できない。
 
 同じ HEAD の既存記録が保持された場合は、今回の検証結果と記録が保持されたことを伝える。それ以外で変更を確認できなければ、記録の更新を確認できなかったと伝える。開始時の変更、`DIRTY=yes`、記録の読み取りや書き込みの失敗などがあれば、検証結果と確認できた記録の状態を伝える。
+
+本人が意図して置いている未追跡ファイル（プレビュー設定や素材など）だけで汚れ扱いになる場合は、`FF_GATE_RECORD_IGNORE_UNTRACKED`（`:` 区切り・リポジトリルート基準の glob）で汚れの判定から外せる。追跡ファイルの変更は外せない。指定した回のうち開始時の状態を読めた回は、実行スクリプトが標準エラーに `GATE_RECORD_START_IGNORED_UNTRACKED`（除外した件数）を出す。記録の `IGNORED_UNTRACKED` に除外したパスが残るので、報告にそのパスを添える。一覧は先頭 50 件で打ち切られ、全件の数は `IGNORED_UNTRACKED_COUNT` にある。両者が食い違う回は、打ち切りがあったことも報告に添える。

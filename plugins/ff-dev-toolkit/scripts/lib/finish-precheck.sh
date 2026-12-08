@@ -960,8 +960,34 @@ cmd_precheck() {
       exit 2
       ;;
   esac
+  # 汚れの判定から外した未追跡ファイル（record-gate-head.sh の FF_GATE_RECORD_IGNORE_UNTRACKED。
+  # Issue `#3211`）を記録から読み、一致・判定不能のどちらの報告にも載せる。DIRTY=no の根拠に
+  # 除外があったことを、マージ前の報告から後で追えるようにする。キーを持たない旧版の記録・
+  # 除外 0 件の記録では何も足さない。
+  local fresh_ignored_count="" fresh_ignored_patterns="" fresh_ignored_list="" fresh_ignored_listed=0
+  if [[ "$FRESH_STATUS" -eq 2 ]]; then
+    assert_bundled_shebang_lf "${FRESHNESS}"
+    FRESH_RECORD="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${FRESHNESS}" --print-record ${print_record_args[@]+"${print_record_args[@]}"} 2>/dev/null || true)"
+  fi
+  fresh_ignored_count="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^IGNORED_UNTRACKED_COUNT=//p' | head -n 1)"
+  case "$fresh_ignored_count" in
+    ''|0|*[!0-9]*) ;;
+    *)
+      fresh_ignored_patterns="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^IGNORE_UNTRACKED_PATTERNS=//p' | head -n 1)"
+      # 記録は TAB 区切り（パスの TAB は git が引用するので区切りにしか現れない）。報告は 1 行に
+      # 貼るので読点で並べる。BSD sed は \t を TAB と解釈しないので awk で区切る。
+      fresh_ignored_list="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^IGNORED_UNTRACKED=//p' | head -n 1 \
+        | awk -F '\t' '{ out = $1; for (i = 2; i <= NF; i++) out = out "、" $i; print out }')"
+      fresh_ignored_listed="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^IGNORED_UNTRACKED=//p' | head -n 1 \
+        | awk -F '\t' '{ print ($0 == "" ? 0 : NF) }')"
+      [[ "${fresh_ignored_listed:-0}" -ge "$fresh_ignored_count" ]] \
+        || fresh_ignored_list="${fresh_ignored_list} ほか $((fresh_ignored_count - fresh_ignored_listed)) 件"
+      FRESH_REPORT="${FRESH_REPORT} — 汚れの判定から除外した未追跡ファイル ${fresh_ignored_count} 件（FF_GATE_RECORD_IGNORE_UNTRACKED='${fresh_ignored_patterns}'）: ${fresh_ignored_list}"
+      ;;
+  esac
   echo "FRESH_STATUS=${FRESH_STATUS}"
   echo "FRESH_REPORT=${FRESH_REPORT}"
+  [[ -z "$fresh_ignored_list" ]] || echo "FRESH_IGNORED_UNTRACKED_COUNT=${fresh_ignored_count}"
   # ── 6. 判定不能のとき全件ゲートを回し直すか ──
   local rerun="" rerun_reason="" diff_covered=0
   if [[ "$FRESH_STATUS" -eq 2 ]]; then

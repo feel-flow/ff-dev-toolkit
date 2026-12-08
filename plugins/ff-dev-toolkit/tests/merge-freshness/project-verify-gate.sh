@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 未追跡ファイルの除外（Issue `#3211`）で、run.sh が除外指定を無視する変異は開始時 DIRTY=no の検査で、汚れた木でしか記録器へ問い合わせない変異は clean な木の不正パターンが exit 2 にならず、いずれも rc 1（2026-12-08 macOS 実測）。
+# 空振り検出: 記録器の probe から除外指定の unset を外す変異は、'**' を指定した回の probe が落ちて exit 2（2026-12-09 macOS 実測）。
 # 空振り検出: 空・別のスキル、異なるホスト実体、別名マニフェスト、空・欠落した記録器、symlink の scripts に対し、pnpm が起動せず exit 2 になることを検査する。
 set -euo pipefail
 
@@ -74,6 +76,42 @@ FIXTURE_REPLACE_RECORD=1 bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$f
 grep -Fx "GATE_RECORD_BEFORE=$record_metadata | $record_checksum" "$fixture/status"
 test "$(record_stat "$FF_GATE_RECORD_FILE")" != "$record_metadata"
 test "$(cksum < "$FF_GATE_RECORD_FILE")" = "$record_checksum"
+
+# 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）: 開始時の汚れ判定も
+# 記録器と同じ規則で外し、不正なパターンは clean な木でも pnpm を起動する前に止める。
+git_project="$fixture/git project"
+mkdir -p "$git_project/marks"
+(
+  cd -- "$git_project"
+  git init -q --template= .
+  git -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null -c commit.gpgSign=false \
+    commit -q --allow-empty -m init
+  : > marks/logo.png
+  FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_DIRTY=no' "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_IGNORED_UNTRACKED=1' "$fixture/status"
+  bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_DIRTY=yes' "$fixture/status"
+  if grep -qF 'GATE_RECORD_START_IGNORED_UNTRACKED=' "$fixture/status"; then
+    echo '除外を指定しない回に GATE_RECORD_START_IGNORED_UNTRACKED が出た' >&2
+    exit 1
+  fi
+  : > other.txt
+  FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_DIRTY=yes' "$fixture/status"
+  # 記録器の probe（未追跡ファイル `untracked` で DIRTY=yes を確かめる）へ利用者の指定を漏らさない。
+  # '**' は `untracked` にも一致するので、漏れると正しい記録器でも probe が落ちて exit 2 になる
+  FF_GATE_RECORD_IGNORE_UNTRACKED='**' bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_DIRTY=no' "$fixture/status"
+  grep -Fx 'GATE_RECORD_START_IGNORED_UNTRACKED=2' "$fixture/status"
+  rm -f -- other.txt marks/logo.png
+  rm -f -- "$PNPM_CALLED"
+  status=0
+  FF_GATE_RECORD_IGNORE_UNTRACKED='/marks/**' bash "$skill/scripts/run.sh" > "$fixture/output" 2>&1 || status=$?
+  test "$status" -eq 2
+  test ! -e "$PNPM_CALLED"
+  grep -F 'FF_GATE_RECORD_IGNORE_UNTRACKED' "$fixture/output"
+)
 
 assert_stops() {
   local recorded_status=0

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# 空振り検出: 未追跡ファイルの除外（Issue `#3211`、FF_GATE_RECORD_IGNORE_UNTRACKED）は対照 396/0。記録器で除外中に追跡ファイルの変更を捨てる変異は 2 件（AC3）、残った側の status を `--untracked-files=normal` へ戻す変異は 1 件（残りを 1 ファイルずつ名指す針。汚れの有無は normal でも同じで、この針を足す前は 395/0 で素通りした）、除外した側を normal へ戻す変異は 4 件（件数 3 と TAB 区切りの一覧）が赤（2026-12-08 macOS / git 2.49 実測、各変異の bash 構文 rc 0）。
+# 空振り検出: 同じ除外のレビュー 1 巡目の追加（pathspec の解釈を変える環境変数・core.ignorecase・サブモジュール・一覧の 50 件打ち切り・記録の前の削除）は対照 414/0。記録器の問い合わせから環境変数の unset を外す変異は 5 件、追跡側を `--untracked-files=no` で取り直す変異は 2 件（サブモジュール）、外した一覧を一致の pathspec で別に問い合わせる変異は 3 件、一覧の上限を 51 にする変異は 2 件が赤（2026-12-09 macOS / git 2.49 実測、各変異の bash 構文 rc 0）。
+# 空振り検出: 同じ除外のレビュー 2 巡目の追加（問い合わせの順。全件の問い合わせの直前に一致しないファイルを作る git の差し替えで、2 回の問い合わせの間に増えた状態を再現する）は対照 418/0。問い合わせを除外後 → 全件の順へ戻す変異で 3 件が赤（間に増えたファイルを「外した」と記録して DIRTY=no へ倒れる。2026-12-09 macOS / git 2.49 実測、変異の bash 構文 rc 0）。
 # 空振り検出: 記録なし・別ブランチ記録の ACTION 案内（別 checkout の --gate-record / --record-from-other-checkout 経路）。check-merge-freshness.sh の単独変異 2 種（drop-missing-record-hint で記録なし案内 2 件赤、drop-other-branch-hint で別ブランチ案内 2 件赤。SURVIVED 0、2026-12-06 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0、無変異 361 件緑）。
 # 空振り検出: 鮮度赤の --checks 分岐（--checks none / passed / 不正値）。check-merge-freshness.sh の単独変異 2 種（drop-checks-none で --checks none 案内が赤、drop-checks-allowlist で --checks invalid 拒否が赤。SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: verify-gate の fixture で不一致のホスト実体・symlink の scripts を渡すと pnpm 起動前に exit 2。fixture を空にしても完了マーカー不在で赤。
@@ -751,6 +754,187 @@ out_has "$OUT" "FRESHNESS=UNDETERMINED" "未追跡を含む実測は同じ HEAD 
 [[ "$(git_q config status.showUntrackedFiles)" = no ]] && ok "利用者の未追跡表示設定を書き換えない" || bad "未追跡表示設定が変わりました"
 rm -f untracked.txt ignored-only.txt
 git_q config --unset status.showUntrackedFiles
+
+# FF_GATE_RECORD_IGNORE_UNTRACKED（Issue `#3211`）: 本人が意図して置いている未追跡ファイルだけを
+# 汚れの判定から外し、外したパスを記録に残す。追跡ファイルの変更は外さない。
+run_record_ign() { # <パターン> <記録器の引数...>
+  local errfile="$WORK/.stderr" pat="$1"
+  shift
+  RC=0
+  OUT="$(FF_GATE_RECORD_IGNORE_UNTRACKED="$pat" bash "$RECORD" "$@" 2>"$errfile")" || RC=$?
+  ERR="$(cat "$errfile")"
+  rm -f "$errfile"
+}
+IGN_REC="$WORK/record-ignore"
+IGN_PAT='.claude/launch.json:marks/**'
+mkdir -p .claude marks/sub
+: > .claude/launch.json
+: > marks/a.png
+: > marks/sub/b.png
+# AC1: 除外パターンに一致する未追跡ファイルだけなら DIRTY=no、除外したパスが記録に残る。
+# .claude/ と marks/ は丸ごと未追跡のディレクトリ。汚れの有無は `--untracked-files=normal` でも
+# 同じだが、normal は `?? marks/` のように畳むので、外した件数とパスがディレクトリ単位に縮む
+# （除外した側を normal へ戻す変異は下の件数 3 と TAB 区切りの一覧が赤になる）。
+run_record_ign "$IGN_PAT" --gate g --record "$IGN_REC"
+[[ "$RC" -eq 0 && -z "$ERR" ]] && ok "除外指定つきの記録は exit 0・無出力" || bad "除外指定つきの記録で exit ${RC}: ${ERR}"
+contains "$IGN_REC" "DIRTY=no" "除外パターンに一致する未追跡ファイルだけなら DIRTY=no（AC1）"
+contains "$IGN_REC" "IGNORE_UNTRACKED_PATTERNS=${IGN_PAT}" "除外したパターンを記録に残す（AC1）"
+contains "$IGN_REC" "IGNORED_UNTRACKED_COUNT=3" "除外した未追跡ファイルの件数を記録に残す（AC1）"
+contains "$IGN_REC" "IGNORED_UNTRACKED=.claude/launch.json	marks/a.png	marks/sub/b.png" \
+  "除外したパスを 1 ファイルずつ TAB 区切りで記録に残す（AC1）"
+run_check --remote-head "$HEAD_B" --record "$IGN_REC"
+[[ "$RC" -eq 0 && -z "$OUT" ]] && ok "除外だけが残る木の記録は鮮度一致（exit 0）" || bad "除外だけの記録の鮮度照合で exit ${RC}: ${OUT}"
+run_check --print-record --record "$IGN_REC"
+out_has "$OUT" "IGNORED_UNTRACKED=.claude/launch.json" "--print-record が除外したパスを写す（報告の材料）"
+out_has "$OUT" "IGNORE_UNTRACKED_PATTERNS=${IGN_PAT}" "--print-record が除外したパターンを写す"
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=3" "--print-record が除外した件数を写す"
+# AC2: 同じ未追跡ディレクトリの兄弟でも、パターンに一致しないファイルがあれば DIRTY=yes。
+# 以降の各回は記録を消してから書かせる（書けなかった回が前の記録の内容で通らないように）。
+: > .claude/other.txt
+rm -f "$IGN_REC"
+run_record_ign "$IGN_PAT" --gate g --record "$IGN_REC"
+contains "$IGN_REC" "DIRTY=yes" "除外パターンに一致しない未追跡ファイルが残れば DIRTY=yes（AC2。同じディレクトリの兄弟）"
+contains "$IGN_REC" "IGNORED_UNTRACKED_COUNT=3" "汚れのままの回も、除外した分は記録に残す"
+# 残った汚れは 1 ファイルずつ名指す。normal の `?? .claude/` は外した launch.json まで含むように
+# 読めるので、起動ガードの停止一覧が誤導する（残った側を normal へ戻す変異はここが赤になる）。
+run_record_ign "$IGN_PAT" --print-dirty
+out_has "$OUT" "DIRTY_ENTRY=?? .claude/other.txt" "残った未追跡ファイルを畳まずに 1 ファイルずつ返す（外したファイルと同じディレクトリでも）"
+rm -f .claude/other.txt
+: > top-level.txt
+rm -f "$IGN_REC"
+run_record_ign "$IGN_PAT" --gate g --record "$IGN_REC"
+contains "$IGN_REC" "DIRTY=yes" "別の場所の未追跡ファイルは DIRTY=yes（AC2）"
+rm -f top-level.txt
+# AC3: 追跡ファイルの変更は、そのパスが除外パターンに含まれていても汚れとして数える。
+echo change >> a.txt
+rm -f "$IGN_REC"
+run_record_ign "a.txt:${IGN_PAT}" --gate g --record "$IGN_REC"
+contains "$IGN_REC" "DIRTY=yes" "追跡ファイルの変更は除外パターンに一致しても DIRTY=yes（AC3）"
+git_q checkout -q -- a.txt >/dev/null 2>&1
+echo staged > staged-new.txt
+git_q add staged-new.txt >/dev/null 2>&1
+rm -f "$IGN_REC"
+run_record_ign "staged-new.txt:${IGN_PAT}" --gate g --record "$IGN_REC"
+contains "$IGN_REC" "DIRTY=yes" "stage 済みの新規ファイルは未追跡ではないので除外しない（AC3）"
+git_q rm -q --cached staged-new.txt >/dev/null 2>&1
+rm -f staged-new.txt
+# 指定なしの回は従来どおり（未追跡ファイルで DIRTY=yes。除外のキーは常に書き、パターンと一覧は
+# 空、件数は 0）
+rm -f "$IGN_REC"
+run_record --gate g --record "$IGN_REC"
+contains "$IGN_REC" "DIRTY=yes" "除外を指定しない回は従来どおり未追跡ファイルで DIRTY=yes"
+contains "$IGN_REC" "IGNORED_UNTRACKED_COUNT=0" "除外を指定しない回も IGNORED_UNTRACKED_COUNT= 行を書く"
+contains "$IGN_REC" "IGNORE_UNTRACKED_PATTERNS=" "除外を指定しない回も IGNORE_UNTRACKED_PATTERNS= 行を書く"
+# --print-dirty: 記録せずに同じ述語で判定する（起動ガード・verify-gate の開始判定が使う）
+rm -f "$IGN_REC"
+run_record_ign "$IGN_PAT" --print-dirty
+[[ "$RC" -eq 0 ]] && ok "--print-dirty は exit 0" || bad "--print-dirty で exit ${RC}: ${ERR}"
+out_has "$OUT" "DIRTY=no" "--print-dirty が除外後の判定を返す"
+out_has "$OUT" "IGNORED_UNTRACKED_ENTRY=.claude/launch.json" "--print-dirty が除外したパスを 1 件ずつ返す"
+[[ ! -e "$IGN_REC" ]] && ok "--print-dirty は記録を書かない" || bad "--print-dirty が記録を書いた"
+run_record --print-dirty
+out_has "$OUT" "DIRTY=yes" "--print-dirty は指定なしなら従来の述語（未追跡で yes）"
+out_has "$OUT" "DIRTY_ENTRY=?? .claude/" "--print-dirty が汚れとして残った porcelain 行を返す"
+# 設定と実挙動が黙って食い違うパターンは、記録せずに止める（fail-closed）
+for IGN_BAD in ':marks/**' 'marks/**:' 'a::b' ' marks/**' 'marks/** ' 'logs/[0-9]*' '.' '/' '/marks/**'; do
+  rm -f "$IGN_REC"
+  run_record_ign "$IGN_BAD" --gate g --record "$IGN_REC"
+  if [[ "$RC" -eq 2 && ! -e "$IGN_REC" && "$ERR" == *FF_GATE_RECORD_IGNORE_UNTRACKED* ]]; then
+    ok "不正な除外パターン '${IGN_BAD}' は記録せずに exit 2（変数名を名指しする）"
+  else
+    bad "不正な除外パターン '${IGN_BAD}' の扱いが違う（rc=${RC} / 記録=$([[ -e "$IGN_REC" ]] && echo あり || echo なし)）: ${ERR}"
+  fi
+done
+run_record_ign '**' --gate g --record "$IGN_REC"
+[[ "$RC" -eq 0 ]] && ok "全一致パターン '**' は明示の選択として記録する" || bad "'**' で exit ${RC}"
+out_has "$ERR" "事実上無効化" "全一致パターン '**' は警告する"
+run_record_ign '**/*' --gate g --record "$IGN_REC"
+[[ "$RC" -eq 0 ]] && ok "全一致パターン '**/*' は明示の選択として記録する" || bad "'**/*' で exit ${RC}"
+out_has "$ERR" "事実上無効化" "全一致パターン '**/*' も警告する"
+rm -rf .claude marks
+
+# 利用者の環境の pathspec 解釈の切り替え・大文字小文字・サブモジュールに、判定と一覧を左右させない。
+# 一覧の上限（50 件）も縛る。REPO_B の後続の検査を汚さないよう別のリポジトリで実測する。
+ps_dirty() { # <env の代入...> — PS_REPO で記録器の --print-dirty を回す
+  RC=0
+  OUT="$(cd "$PS_REPO" && env "$@" bash "$RECORD" --print-dirty 2>/dev/null)" || RC=$?
+}
+PS_REPO="$(new_repo pathspec-env)"
+mkdir -p "$PS_REPO/marks"
+: > "$PS_REPO/marks/a.png"
+: > "$PS_REPO/top-level.txt"
+# GIT_LITERAL_PATHSPECS=1 は ':(exclude,glob,top)' の magic ごと文字どおりのパスにし、一致しない
+# top-level.txt まで消して DIRTY=no へ倒していた（git 2.49 実測）
+ps_dirty FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' GIT_LITERAL_PATHSPECS=1
+out_has "$OUT" "DIRTY=yes" "GIT_LITERAL_PATHSPECS=1 でも一致しない未追跡ファイルを汚れとして残す"
+out_has "$OUT" "DIRTY_ENTRY=?? top-level.txt" "GIT_LITERAL_PATHSPECS=1 でも残った未追跡ファイルを名指す"
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=1" "GIT_LITERAL_PATHSPECS=1 でも除外は glob として効く"
+# 大文字小文字を区別しないファイルシステム（macOS の既定）では、一致の pathspec 'Marks/**' が
+# marks/ の中身を返す一方で除外側は外さない。外した一覧を別の問い合わせで作ると、汚れとして残った
+# ファイルを「外した」と記録していた（git 2.49 / APFS 実測）。設定を明示して、区別するファイル
+# システムの CI でも同じ非対称を作る
+git_q -C "$PS_REPO" config core.ignorecase true
+ps_dirty FF_GATE_RECORD_IGNORE_UNTRACKED='Marks/**'
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=0" "外していないファイルを外したと記録しない（一覧は除外が実際に外したものだけ）"
+out_has "$OUT" "DIRTY_ENTRY=?? marks/a.png" "大文字小文字の違うパターンでは外さず汚れとして残す"
+ps_dirty FF_GATE_RECORD_IGNORE_UNTRACKED='Marks/**' GIT_ICASE_PATHSPECS=1
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=0" "GIT_ICASE_PATHSPECS=1 でも大文字小文字を区別する"
+out_has "$OUT" "DIRTY_ENTRY=?? marks/a.png" "GIT_ICASE_PATHSPECS=1 でも 'Marks/**' は marks/ を外さない"
+# サブモジュール内の未追跡ファイルは、除外指定があっても汚れとして残す（追跡側を
+# --untracked-files=no で取り直すと ` M vendor/lib` ごと消えていた。git 2.49 実測）
+rm -f "$PS_REPO/top-level.txt"
+git_q init -q "$PS_REPO/vendor/lib" >/dev/null 2>&1
+git_q -C "$PS_REPO/vendor/lib" commit -q --allow-empty -m inner >/dev/null 2>&1
+git_q -C "$PS_REPO" add vendor/lib >/dev/null 2>&1
+git_q -C "$PS_REPO" commit -qm "add submodule" >/dev/null 2>&1
+: > "$PS_REPO/vendor/lib/new.txt"
+ps_dirty FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**'
+out_has "$OUT" "DIRTY=yes" "サブモジュール内の未追跡ファイルは除外指定があっても汚れとして残す"
+out_has "$OUT" "DIRTY_ENTRY= M vendor/lib" "サブモジュールの汚れを名指す"
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=1" "サブモジュールがあっても除外した分は数える"
+# 一覧は先頭 50 件で打ち切り、件数は全件を数える
+rm -f "$PS_REPO/vendor/lib/new.txt"
+rm -rf "$PS_REPO/marks"
+mkdir -p "$PS_REPO/bulk"
+PS_I=1
+while [[ "$PS_I" -le 51 ]]; do
+  : > "$PS_REPO/bulk/f$(printf '%02d' "$PS_I").txt"
+  PS_I=$((PS_I + 1))
+done
+PS_REC="$WORK/record-pathspec-env"
+RC=0
+(cd "$PS_REPO" && FF_GATE_RECORD_IGNORE_UNTRACKED='bulk/**' bash "$RECORD" --gate g --record "$PS_REC" >/dev/null 2>&1) || RC=$?
+[[ "$RC" -eq 0 ]] && ok "51 件の除外でも記録は exit 0" || bad "51 件の除外の記録で exit ${RC}"
+contains "$PS_REC" "DIRTY=no" "除外に一致する 51 件だけなら DIRTY=no"
+contains "$PS_REC" "IGNORED_UNTRACKED_COUNT=51" "件数は一覧の上限を超えても全件を数える"
+PS_LISTED="$(awk -F '\t' '/^IGNORED_UNTRACKED=/ { print NF }' "$PS_REC" 2>/dev/null)"
+[[ "$PS_LISTED" == 50 ]] && ok "一覧は先頭 50 件で打ち切る" || bad "一覧の件数が 50 ではない: ${PS_LISTED:-なし}"
+contains "$PS_REC" "bulk/f50.txt" "50 件目までは一覧に残す"
+if grep -qF 'bulk/f51.txt' "$PS_REC"; then bad "51 件目が一覧に残っている（打ち切りが効いていない）"; else ok "51 件目は一覧に載せない"; fi
+# 問い合わせの順（全件 → 除外後）: 間に増えた指定外のファイルは汚れに残し、外した側に載せない。git の
+# 包みで、全件の問い合わせ（pathspec なしの --untracked-files=all）の直前にファイルを作る。逆順の実装では
+# 除外後の問い合わせの後に増えたファイルが全件の側にだけ現れ、差で「外した」ことになって DIRTY=no へ
+# 倒れた（codex-cli の 2 巡目レビューの再現）
+PS_SHIM="$WORK/git-race-shim"
+mkdir -p "$PS_SHIM"
+PS_REAL_GIT="$(command -v git)"
+cat > "$PS_SHIM/git" <<SHIM
+#!/usr/bin/env bash
+race=0
+case " \$* " in *" status "*" --untracked-files=all"*) race=1 ;; esac
+for a in "\$@"; do [ "\$a" = "--" ] && race=0; done
+if [ "\$race" -eq 1 ]; then : > "$PS_REPO/outside-race.txt"; fi
+exec "$PS_REAL_GIT" "\$@"
+SHIM
+chmod +x "$PS_SHIM/git"
+RC=0
+OUT="$(cd "$PS_REPO" && PATH="$PS_SHIM:$PATH" FF_GATE_RECORD_IGNORE_UNTRACKED='bulk/**' bash "$RECORD" --print-dirty 2>/dev/null)" || RC=$?
+[[ "$RC" -eq 0 && -e "$PS_REPO/outside-race.txt" ]] && ok "git の包みが全件の問い合わせの直前にファイルを作った" \
+  || bad "git の包みが動かず、競合を作れていない（rc=${RC}）"
+out_has "$OUT" "DIRTY=yes" "問い合わせの間に増えた指定外のファイルは汚れに残す（全件を先に問い合わせる）"
+out_has "$OUT" "DIRTY_ENTRY=?? outside-race.txt" "問い合わせの間に増えた指定外のファイルを名指す"
+out_has "$OUT" "IGNORED_UNTRACKED_COUNT=51" "問い合わせの間に増えたファイルを外した側に数えない"
+rm -f "$PS_REPO/outside-race.txt"
 
 git_q -C "$REPO_B" commit -q --allow-empty -m c2 >/dev/null 2>&1
 HEAD_B2="$(git_q rev-parse HEAD)"

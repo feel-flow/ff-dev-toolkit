@@ -10,6 +10,7 @@
 #                       [--result <文字列>]
 #                       [--expect-head <SHA40>] [--record <パス>]
 #   record-gate-head.sh --print-path
+#   record-gate-head.sh --print-dirty
 #
 #   --status       pass    … ゲートが定める検査一式が丸ごと通った
 #                  partial … 名指しした一部だけを実行して通った。照合側は**一致しても
@@ -52,6 +53,40 @@
 #                  **`fail` 以外のすべての status に掛ける**。`partial` を素通しにすると、
 #                  「一度も読んでいないツリーに部分緑が付く」という同じ false green の
 #                  入口が、部分記録の側へそっくり移るだけになる。
+#   --print-dirty  記録せず、作業ツリーの汚れを下の「作業ツリーが汚れている場合」と同じ述語で
+#                  判定して stdout へ出す。ゲートの起動前・終了時に同じ述語で判定したい呼び出し側
+#                  （tests/run-all.sh の起動ガード、verify-gate の開始判定）が使う。出力:
+#                    DIRTY=yes|no
+#                    IGNORE_UNTRACKED_PATTERNS=<FF_GATE_RECORD_IGNORE_UNTRACKED の値>
+#                    IGNORED_UNTRACKED_COUNT=<除外した未追跡ファイルの件数>
+#                    DIRTY_ENTRY=<汚れとして残った git status --porcelain の行>（1 件ごと）
+#                    IGNORED_UNTRACKED_ENTRY=<除外した未追跡ファイルのパス>（1 件ごと）
+#                  終了コードは 0 = 判定できた / 2 = 判定できない（git の失敗・除外指定の誤り）。
+#
+# 環境変数:
+#   FF_GATE_RECORD_IGNORE_UNTRACKED
+#                  汚れの判定から外す**未追跡ファイル**のパターン。':' 区切りで、各要素は
+#                  リポジトリルート基準の glob（FF_MERGE_CLEANUP_IGNORE_PATHS /
+#                  FF_MULTI_AGENT_IGNORE_PATHS と同じ書式）。本人が意図して置いている未追跡ファイル
+#                  （プレビュー設定・デザイン素材など）だけで記録が DIRTY=yes になり、全件ゲートを
+#                  回し直すことになるのを避けるための指定（Issue `#3211`）。
+#                  **追跡ファイルの変更は除外しない**。パターンに一致するパスでも、追跡ファイルの
+#                  変更・stage 済みの新規ファイルは従来どおり汚れとして数える。除外できるのは
+#                  「コミットされた木の外にある」ことが確かな未追跡ファイルだけである。
+#                  merge-cleanup の変数を共有しないのは、あちらが追跡ファイルの変更まで無視する
+#                  意味で使われており、cleanup のために入れた設定が黙ってゲートの証拠を緩めるため。
+#                  除外したパターンと、実際に除外した未追跡ファイルは記録に残す
+#                  （IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED）。
+#                  件数は全件を数え、パスの一覧は先頭 50 件で打ち切る（件数と一覧の件数が
+#                  食い違えば打ち切りがある）。
+#                  照合器が古い版のときは、記録は一致として通るが除外したパスは報告に出ない
+#                  （新しいキーを読み飛ばすため。判定は DIRTY=no / yes のままなので昇格は起きない）。
+#                  不正なパターンは記録せずに exit 2。空・前後の空白・'.' / '/' 単体・先頭の '/' は
+#                  何にも一致しないか全パスに一致して、設定と実挙動が食い違う。文字クラス [...] は
+#                  クラス内の ':' が区切りと衝突しうるので一律に拒否する。'**' と '**/*' は
+#                  全未追跡ファイルに一致するので、記録はするが stderr へ警告する。
+#                  除外の判定に使う git 呼び出しは、利用者の環境の pathspec 解釈の切り替え
+#                  （GIT_LITERAL_PATHSPECS など）を外して実行する（git_status_or_fail を参照）。
 #
 # 何のための記録か:
 #   ローカルで回した検証スイートの結果は、**その時点の特定コミットに対する実測**である。
@@ -112,16 +147,20 @@
 #   記録は書くが `DIRTY=yes` を立てる。汚れた木で測った結果は**どのコミットに対する
 #   実測でもない**ので、照合側はこれを一致と扱わない（判定不能として報告する）。
 #   記録を書かない選択もあり得るが、それだと「一度も測っていない」と区別が付かない。
+#   FF_GATE_RECORD_IGNORE_UNTRACKED に一致する未追跡ファイルだけが残っている木は
+#   DIRTY=no として記録し、除外したパスを記録に残す（上の「環境変数」）。
 #
 # 終了コード:
-#   0 = 記録した
-#   2 = 記録できない（git work tree の外・HEAD 未解決・書き込み不可・使い方の誤り）
+#   0 = 記録した（--print-path / --print-dirty では、出力できた / 判定できた）
+#   2 = 記録できない（git work tree の外・HEAD 未解決・書き込み不可・使い方の誤り・
+#       FF_GATE_RECORD_IGNORE_UNTRACKED の不正なパターン）
 #
 #   **呼び出し側は本スクリプトの失敗で自分の終了コードを変えないこと。** 記録の失敗は
 #   検証結果の失敗ではない。記録が無ければ照合側が「判定不能」として報告する。
 #
 # 出力:
-#   成功時は無出力（ゲートの出力へノイズを足さない）
+#   記録の成功時は無出力（ゲートの出力へノイズを足さない）。例外は '**' / '**/*' の除外指定への
+#   stderr の警告だけ。--print-path / --print-dirty は stdout へ結果を出す
 #   失敗時は stderr へ理由を出す（git の出力を引用する場合は複数行になりうる）
 #
 # 実装上の制約:
@@ -144,8 +183,14 @@ RESULT=""
 EXPECT_HEAD=""
 RECORD_PATH=""
 PRINT_PATH=0
+PRINT_DIRTY=0
 
 RECORD_VERSION=1
+
+# 記録へ書く除外済み未追跡ファイルの上限。件数（IGNORED_UNTRACKED_COUNT）は全件を数え、
+# 一覧（IGNORED_UNTRACKED）だけを打ち切る。数千件のディレクトリを除外した回に、1 行 1 キーの
+# 記録が数百 KB の 1 行になるのを避ける。
+IGNORED_LIST_LIMIT=50
 
 fail() {
   echo "record-gate-head: $*" >&2
@@ -195,6 +240,7 @@ while [[ $# -gt 0 ]]; do
     --expect-head) [[ $# -ge 2 ]] || fail "--expect-head に値がありません"; EXPECT_HEAD="$2"; shift 2 ;;
     --record) [[ $# -ge 2 ]] || fail "--record に値がありません"; RECORD_PATH="$2"; shift 2 ;;
     --print-path) PRINT_PATH=1; shift ;;
+    --print-dirty) PRINT_DIRTY=1; shift ;;
     -h|--help)
       # 行番号で切ると、ヘッダを 1 行足しただけで別の範囲が出る。マーカーで囲む。
       sed -n '/^# --- usage:start/,/^# --- usage:end/p' "$SELF"
@@ -225,6 +271,169 @@ TARGET="$(resolve_record_path)" || fail "git リポジトリの外では記録�
 
 if [[ "$PRINT_PATH" -eq 1 ]]; then
   printf '%s\n' "$TARGET"
+  exit 0
+fi
+
+# ── 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED）────────────────────
+#
+# 検証の規則は FF_MULTI_AGENT_IGNORE_PATHS（scripts/lib/multi-agent-prepare.sh の
+# parse_ignore_paths）に、先頭の '/' の拒否を足したもの（multi-agent / merge-cleanup 側は
+# 先頭の '/' を拒否しない）。設定と実挙動が黙って食い違う形を、記録を書く前に止める:
+#   - 空パターン（先頭・末尾・連続する ':'）… 空 pathspec は全パスに一致する。先頭に ':' を
+#     持つ pathspec magic の直書き（:(exclude)... など）もここへ落ちる
+#   - 前後の空白 … pathspec は空白も含めて照合するので何にも一致しない
+#   - 文字クラス [...] … クラス内の ':' が区切り文字と衝突して黙って分断される
+#   - '.' / '/' 単体 … glob magic では何にも一致しない（'/' は肯定形が rc=128 で落ちる）
+#   - 先頭の '/'（'/marks/**' など。.gitignore の書き方の流用）… 何にも一致しない（git 2.49 実測）
+# 全未追跡ファイルに一致する '**' / '**/*' は明示の選択でもありうるので止めずに警告する。
+# '*' は glob magic では '/' を跨がずリポジトリ直下にしか一致しないので警告しない
+# （FF_MERGE_CLEANUP_IGNORE_PATHS は '*' も警告するが、git 2.49 の実測では直下だけを除外した）。
+IGNORE_RAW="${FF_GATE_RECORD_IGNORE_UNTRACKED:-}"
+IGNORE_EXCLUDE_PATHSPECS=()
+
+parse_ignore_untracked() {
+  local rest item
+  [[ -n "$IGNORE_RAW" ]] || return 0
+  # 末尾の空要素も検出したいので、終端の ':' を足してから 1 要素ずつ剥がす
+  rest="${IGNORE_RAW}:"
+  while [[ -n "$rest" ]]; do
+    item="${rest%%:*}"
+    rest="${rest#*:}"
+    [[ -n "$item" ]] \
+      || fail "FF_GATE_RECORD_IGNORE_UNTRACKED に空のパターンがあります: '${IGNORE_RAW}' — 空パターンは全パスに一致して汚れの判定を無効化します（先頭・末尾・連続する ':' を確認してください。':' は区切り文字なので pathspec magic は書けません）"
+    case "$item" in
+      [[:space:]]*|*[[:space:]])
+        fail "FF_GATE_RECORD_IGNORE_UNTRACKED のパターンに前後の空白があります: '${item}' — pathspec は空白も含めて照合するため、この指定は何にも一致しません（':' の後に空白を入れていないか確認してください）"
+        ;;
+      *\[*|*\]*)
+        fail "FF_GATE_RECORD_IGNORE_UNTRACKED のパターンに文字クラス（[...]）があります: '${item}' — クラス内の ':' が区切り文字と衝突して黙って分断されるため使えません（'logs/**' のような前方一致の glob を使ってください）"
+        ;;
+      '.'|'/')
+        fail "FF_GATE_RECORD_IGNORE_UNTRACKED のパターン '${item}' は pathspec の glob では何にも一致しません。全未追跡ファイルを除外する意図なら '**' と明示してください"
+        ;;
+      /*)
+        # .gitignore の「ルートに固定する」書き方の流用。pathspec の glob では何にも一致せず
+        # （git 2.49 実測）、指定したのに DIRTY=yes のまま理由が見えない
+        fail "FF_GATE_RECORD_IGNORE_UNTRACKED のパターン '${item}' は先頭が '/' です。パターンはリポジトリルート基準なので先頭の '/' を外してください（'/' 付きは何にも一致しません）"
+        ;;
+      '**'|'**/*')
+        echo "record-gate-head: ⚠️ FF_GATE_RECORD_IGNORE_UNTRACKED のパターン '${item}' は全未追跡ファイルに一致し、未追跡ファイルによる汚れの判定を事実上無効化します（追跡ファイルの変更は従来どおり汚れとして数えます）" >&2
+        ;;
+    esac
+    IGNORE_EXCLUDE_PATHSPECS+=(":(exclude,glob,top)${item}")
+  done
+}
+
+# git status を実行し、失敗を空出力と区別する。stdout だけを返す（stderr を畳み込まない理由は
+# 下の compute_tree_state を参照）。失敗した回だけ、理由を取りにもう一度呼ぶ。
+# 利用者の環境の pathspec 解釈の切り替え（GIT_LITERAL_PATHSPECS / GIT_GLOB_PATHSPECS /
+# GIT_NOGLOB_PATHSPECS / GIT_ICASE_PATHSPECS）はコマンド置換のサブシェルの中で外す。
+# GIT_LITERAL_PATHSPECS=1 は ':(exclude,glob,top)' の magic ごと文字どおりのパスとして扱い、
+# 一致しない未追跡ファイルまで消して DIRTY=no へ倒す。GIT_ICASE_PATHSPECS=1 は 'Marks/**' で
+# 'marks/' を外す（いずれも git 2.49 実測）。
+# $1: 失敗時の説明に使うラベル / 残り: git の引数
+git_status_or_fail() {
+  local label="$1" out rc=0 err
+  shift
+  out="$(unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; git "$@" 2>/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    err="$(unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; git "$@" 2>&1 >/dev/null || true)"
+    fail "作業ツリーの状態を確認できません（${label}: ${err}）。clean と断定せずに記録を中止します"
+  fi
+  printf '%s\n' "$out"
+}
+
+# 作業ツリーの汚れを判定し、DIRTY / DIRTY_ENTRIES / IGNORED_ENTRIES / IGNORED_COUNT を設定する。
+#
+# 未追跡ファイルも汚れとして数える。新規 suite ディレクトリのように、追跡されて
+# いなくてもゲートの実行対象になるものがあるため。利用者の status.showUntrackedFiles
+# 設定に依存させず、ignored 以外の未追跡ファイルを明示的に表示する。
+#
+# **status の失敗を空出力と区別する**。`$(git status ... 2>/dev/null)` の空文字は
+# 「clean」と「status が失敗した」の両方を意味するので、区別せずに書くと
+# 「木の状態を確認できていないのに DIRTY=no」という偽の clean 記録ができる。
+# 確認できなかった回は記録せずに止める（直前の記録は残るが、それは実在したコミットに
+# 対する実測であって、偽の clean ではない）。
+# 判定は **stdout だけ**で行う。stderr を畳み込むと、clean な木でも git が警告を出した
+# 回（submodule の rmdir 警告・CRLF 変換警告・fsmonitor 警告など。いずれも exit 0）が
+# DIRTY=yes になり、「コミットするものが何も無い木に対して『コミットを確定させてから
+# 再実行しろ』」というもっともらしい誤診断でゲートが恒久的に止まる。
+#
+# 除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED）がある回は、上の status が非空のときだけ
+# 残りを 2 つに分けて判定し直す:
+#   追跡側   … 上の status（pathspec なし・`--untracked-files=normal`）の `??` 以外の行。除外
+#              パターンに一致するパスの追跡ファイルの変更も汚れに残す（除外は未追跡ファイル
+#              だけ）。`--untracked-files=no` で取り直さないのは、サブモジュール内の未追跡
+#              ファイル（` M vendor/lib`）まで消え、除外と無関係な汚れを見落とすため（git 2.49 実測）
+#   未追跡側 … `--untracked-files=all` に除外の pathspec を重ねた結果の `??` 行。汚れの有無は
+#              `normal` でも同じだが（git 2.49 実測）、`normal` は残りを `?? .claude/` のように
+#              畳み、外したファイルまで含むように読める。`all` なら残った側も外した側も
+#              1 ファイルずつ名指せる（外した件数もディレクトリ単位に縮まない）
+#   外した側 … pathspec なしの `--untracked-files=all` の `??` 行から、未追跡側に残った行を引いた差。
+#              一致の pathspec で別に問い合わせない。core.ignorecase=true（macOS の既定）では
+#              一致側 ':(glob,top)Marks/**' だけが 'marks/' に大文字小文字を無視して一致し、除外側は
+#              外さないので、汚れとして残ったファイルを「外した」と記録してしまう（git 2.49 実測）。
+#              差を取れば、一覧は除外が実際に外したものと必ず一致する
+#   問い合わせの順 … 全件を先、除外後を後にする。間に増えたファイルは除外後の問い合わせにだけ現れ、
+#              一致しなければ汚れに残る。逆順だと、除外後の問い合わせの後に増えた指定外のファイルが
+#              全件の側にだけ現れ、差で「外した」ことになって DIRTY=no へ倒れる（git の応答を
+#              差し替えた実測）。間に消えたファイルは外した側に載りうるが、汚れの判定は緩めない
+# 除外指定が無い回の判定は、上の status 1 回だけで従来と同じ。
+STATUS_RC=0
+compute_tree_state() {
+  local status_out tracked_out rest_out all_out rest_untracked all_untracked nl=$'\n'
+  STATUS_RC=0
+  status_out="$(git status --porcelain --untracked-files=normal 2>/dev/null)" || STATUS_RC=$?
+  if [[ "$STATUS_RC" -ne 0 ]]; then
+    # 失敗した回だけ、理由を取りにもう一度呼ぶ（成功経路に余計な実行を足さない）
+    STATUS_ERR="$(git status --porcelain --untracked-files=normal 2>&1 >/dev/null || true)"
+    fail "作業ツリーの状態を確認できません（${STATUS_ERR}）。clean と断定せずに記録を中止します"
+  fi
+  DIRTY_ENTRIES="$status_out"
+  IGNORED_ENTRIES=""
+  IGNORED_COUNT=0
+  if [[ -n "$status_out" && "${#IGNORE_EXCLUDE_PATHSPECS[@]}" -gt 0 ]]; then
+    # git_status_or_fail の fail はコマンド置換のサブシェルで exit するので、ここで明示的に伝播させる
+    # （set -e に任せると、関数が条件文の中から呼ばれた回に黙って続行する）
+    tracked_out="$(printf '%s\n' "$status_out" | sed '/^?? /d')"
+    # 全件 → 除外後の順に問い合わせる（入れ替えると汚れの判定が緩む向きの競合になる。上の注記）
+    all_out="$(git_status_or_fail "全未追跡ファイル" -c core.quotePath=false status --porcelain --untracked-files=all)" || exit 2
+    rest_out="$(git_status_or_fail "除外後の未追跡ファイル" -c core.quotePath=false status --porcelain --untracked-files=all -- ':(top)' "${IGNORE_EXCLUDE_PATHSPECS[@]}")" || exit 2
+    rest_untracked="$(printf '%s\n' "$rest_out" | sed -n '/^?? /p')"
+    all_untracked="$(printf '%s\n' "$all_out" | sed -n '/^?? /p')"
+    # 行はどれも '?? ' で始まるので、区切りの行と取り違えない
+    IGNORED_ENTRIES="$({ printf '%s\n' "$rest_untracked"; printf '%s\n' '__FF_SPLIT__'; printf '%s\n' "$all_untracked"; } \
+      | awk '$0 == "__FF_SPLIT__" { phase = 1; next }
+             phase == 0 { if ($0 != "") seen[$0] = 1; next }
+             $0 != "" && !($0 in seen) { print substr($0, 4) }')"
+    if [[ -n "$IGNORED_ENTRIES" ]]; then
+      IGNORED_COUNT="$(printf '%s\n' "$IGNORED_ENTRIES" | awk 'END { print NR + 0 }')"
+    fi
+    DIRTY_ENTRIES="$tracked_out"
+    if [[ -n "$rest_untracked" ]]; then
+      if [[ -n "$DIRTY_ENTRIES" ]]; then
+        DIRTY_ENTRIES="${DIRTY_ENTRIES}${nl}${rest_untracked}"
+      else
+        DIRTY_ENTRIES="$rest_untracked"
+      fi
+    fi
+  fi
+  if [[ -n "$DIRTY_ENTRIES" ]]; then
+    DIRTY="yes"
+  else
+    DIRTY="no"
+  fi
+}
+
+parse_ignore_untracked
+
+if [[ "$PRINT_DIRTY" -eq 1 ]]; then
+  compute_tree_state
+  printf 'DIRTY=%s\n' "$DIRTY"
+  printf 'IGNORE_UNTRACKED_PATTERNS=%s\n' "$(printf '%s' "$IGNORE_RAW" | tr '\r\n' '  ')"
+  printf 'IGNORED_UNTRACKED_COUNT=%s\n' "$IGNORED_COUNT"
+  [[ -z "$DIRTY_ENTRIES" ]] || printf '%s\n' "$DIRTY_ENTRIES" | sed 's/^/DIRTY_ENTRY=/'
+  [[ -z "$IGNORED_ENTRIES" ]] || printf '%s\n' "$IGNORED_ENTRIES" | sed 's/^/IGNORED_UNTRACKED_ENTRY=/'
   exit 0
 fi
 
@@ -302,31 +511,19 @@ fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 [[ -n "$BRANCH" ]] || BRANCH="(unknown)"
 
-# 未追跡ファイルも汚れとして数える。新規 suite ディレクトリのように、追跡されて
-# いなくてもゲートの実行対象になるものがあるため。利用者の status.showUntrackedFiles
-# 設定に依存させず、ignored 以外の未追跡ファイルを明示的に表示する。
-#
-# **status の失敗を空出力と区別する**。`$(git status ... 2>/dev/null)` の空文字は
-# 「clean」と「status が失敗した」の両方を意味するので、区別せずに書くと
-# 「木の状態を確認できていないのに DIRTY=no」という偽の clean 記録ができる。
-# 確認できなかった回は記録せずに止める（直前の記録は残るが、それは実在したコミットに
-# 対する実測であって、偽の clean ではない）。
-# 判定は **stdout だけ**で行う。stderr を畳み込むと、clean な木でも git が警告を出した
-# 回（submodule の rmdir 警告・CRLF 変換警告・fsmonitor 警告など。いずれも exit 0）が
-# DIRTY=yes になり、「コミットするものが何も無い木に対して『コミットを確定させてから
-# 再実行しろ』」というもっともらしい誤診断でゲートが恒久的に止まる。
-STATUS_RC=0
-STATUS_OUT="$(git status --porcelain --untracked-files=normal 2>/dev/null)" || STATUS_RC=$?
-if [[ "$STATUS_RC" -ne 0 ]]; then
-  # 失敗した回だけ、理由を取りにもう一度呼ぶ（成功経路に余計な実行を足さない）
-  STATUS_ERR="$(git status --porcelain --untracked-files=normal 2>&1 >/dev/null || true)"
-  fail "作業ツリーの状態を確認できません（${STATUS_ERR}）。clean と断定せずに記録を中止します"
+# 汚れの判定（述語と、status の失敗を clean と区別する理由は compute_tree_state を参照）
+compute_tree_state
+
+# 除外した未追跡ファイルの一覧は 1 行 1 キーの記録へ TAB 区切りで書く。git status の
+# porcelain（-z なし）は TAB・改行などの制御文字を含むパスを C 形式で引用するので、TAB は
+# パスの区切りとしてだけ現れる。上限を超えた分は件数（IGNORED_UNTRACKED_COUNT）にだけ数える。
+IGNORED_LIST=""
+if [[ -n "$IGNORED_ENTRIES" ]]; then
+  IGNORED_LIST="$(printf '%s\n' "$IGNORED_ENTRIES" \
+    | awk -v limit="$IGNORED_LIST_LIMIT" 'NR <= limit { printf "%s%s", (NR > 1 ? "\t" : ""), $0 }')"
 fi
-if [[ -n "$STATUS_OUT" ]]; then
-  DIRTY="yes"
-else
-  DIRTY="no"
-fi
+# パターンの値に混じった CR/LF は --suites と同じく空白へ畳む（記録は 1 行 1 キー）
+IGNORE_PATTERNS_REC="$(printf '%s' "$IGNORE_RAW" | tr '\r\n' '  ')"
 
 RECORDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -349,6 +546,9 @@ TMP="${TARGET}.tmp.$$"
   printf 'COMMIT=%s\n' "$COMMIT"
   printf 'BRANCH=%s\n' "$BRANCH"
   printf 'DIRTY=%s\n' "$DIRTY"
+  printf 'IGNORE_UNTRACKED_PATTERNS=%s\n' "$IGNORE_PATTERNS_REC"
+  printf 'IGNORED_UNTRACKED_COUNT=%s\n' "$IGNORED_COUNT"
+  printf 'IGNORED_UNTRACKED=%s\n' "$IGNORED_LIST"
   printf 'GATE=%s\n' "$GATE"
   printf 'MODE=%s\n' "$MODE"
   printf 'SUITES=%s\n' "$SUITES"

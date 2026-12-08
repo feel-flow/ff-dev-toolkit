@@ -99,6 +99,104 @@ expect_lacks '別の作業の計画書なら触れずに' "55-L3: 混在時は�
 [ -e "$_c55_sync_ok" ] && ok "55-L3(mixed): 待機ログ出力後に混在注入・解除が同期実行された" || bad "55-L3(mixed): 同期が成立しなかった"
 rm -f "$_c55_sync_ok"
 
+# 55-L4: 起動時から置いてある除外対象（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）だけの木は、
+# 待機明けの再確認でも止めない（起動ガードと同じく記録器の述語で外す）
+_c55_sync_ok="$_c55_fx/l4i-synced"
+rm -f "$_c55_sync_ok" "$_c55_rec"
+mkdir -p "$_c55_fx/repo/marks"
+: > "$_c55_fx/repo/marks/logo.png"
+printf '4194307|1|bash /x/run-all.sh\n' > "$_c55_fake_ps"
+_c55_prepare_log
+(
+  if _c55_wait_for_log "4194307:/x/run-all.sh" 160 "$_c55_run_log"; then
+    : > "$_c55_sync_ok"
+    : > "$_c55_fake_ps"
+  fi
+) &
+_c55_bg_pids="$!"
+_c55_run_log_prepared=0
+if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
+  FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
+  bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
+RUN_OUT="$(cat "$_c55_run_log" 2>/dev/null || true)"
+_c55_kill_bg
+: > "$_c55_fake_ps"
+expect_rc 0 "55-L4: 除外対象だけの木は待機明けも止めずに rc=0"
+expect_lacks '待機中に作業ツリーが変更された' "55-L4: 起動時からある除外対象を待機中の変更と言わない"
+expect_has 'FIXTURE-C55-OK' "55-L4: 待機明けに suite を実行する"
+[ -e "$_c55_sync_ok" ] && ok "55-L4(ignore): 待機ログ出力後に解除が同期実行された" || bad "55-L4(ignore): 同期が成立しなかった"
+rm -f "$_c55_sync_ok"
+
+# 55-L5: 除外指定があっても、待機中に増えた一致しない未追跡ファイルでは止め、残りだけを名指す
+_c55_sync_ok="$_c55_fx/l5i-synced"
+rm -f "$_c55_sync_ok" "$_c55_rec"
+printf '4194307|1|bash /x/run-all.sh\n' > "$_c55_fake_ps"
+_c55_prepare_log
+(
+  if _c55_wait_for_log "4194307:/x/run-all.sh" 160 "$_c55_run_log"; then
+    printf 'outside\n' > "$_c55_fx/repo/wait-outside.txt"
+    : > "$_c55_sync_ok"
+    : > "$_c55_fake_ps"
+  fi
+) &
+_c55_bg_pids="$!"
+_c55_run_log_prepared=0
+if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
+  FF_GATE_RECORD_IGNORE_UNTRACKED='marks/**' \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
+  bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
+RUN_OUT="$(cat "$_c55_run_log" 2>/dev/null || true)"
+_c55_kill_bg
+: > "$_c55_fake_ps"
+rm -rf "$_c55_fx/repo/marks" "$_c55_fx/repo/wait-outside.txt"
+expect_rc 1 "55-L5: 除外指定があっても待機中に増えた一致しない未追跡ファイルでは rc=1 で止まる"
+expect_has '待機中に作業ツリーが変更された' "55-L5: 待機中の変更として診断する"
+expect_has '^    ?? wait-outside\.txt$' "55-L5: 待機中に増えた一致しない未追跡ファイルを名指しする"
+expect_lacks '?? marks/' "55-L5: 除外対象を汚れの一覧へ戻さない"
+expect_lacks 'FIXTURE-C55-OK' "55-L5: suite を実行しない"
+[ -e "$_c55_sync_ok" ] && ok "55-L5(ignore): 待機ログ出力後に注入・解除が同期実行された" || bad "55-L5(ignore): 同期が成立しなかった"
+rm -f "$_c55_sync_ok"
+
+# 55-L6: 除外指定がある回の待機明けの計画書だけの案内は、記録器が返した残りで判定する（状態を
+# 読み直すと、外した計画書が停止理由の一覧へ戻る。codex-cli の 2 巡目レビューの再現）
+_c55_sync_ok="$_c55_fx/l6i-synced"
+rm -f "$_c55_sync_ok" "$_c55_rec"
+mkdir -p "$_c55_fx/repo/.claude/plans"
+printf '# keep\n' > "$_c55_fx/repo/.claude/plans/keep.md"
+printf '4194307|1|bash /x/run-all.sh\n' > "$_c55_fake_ps"
+_c55_prepare_log
+(
+  if _c55_wait_for_log "4194307:/x/run-all.sh" 160 "$_c55_run_log"; then
+    printf '# plan added during wait\n' > "$_c55_fx/repo/.claude/plans/wait-plan.md"
+    : > "$_c55_sync_ok"
+    : > "$_c55_fake_ps"
+  fi
+) &
+_c55_bg_pids="$!"
+_c55_run_log_prepared=0
+if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
+  FF_GATE_RECORD_IGNORE_UNTRACKED='.claude/plans/keep.md' \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
+  bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
+RUN_OUT="$(cat "$_c55_run_log" 2>/dev/null || true)"
+_c55_kill_bg
+: > "$_c55_fake_ps"
+rm -rf "$_c55_fx/repo/.claude"
+expect_rc 1 "55-L6: 外した計画書のほかに待機中に計画書が増えれば rc=1 で止まる"
+expect_has '^    ?? \.claude/plans/wait-plan\.md$' "55-L6: 待機中に増えた計画書を名指しする"
+expect_lacks '^    ?? \.claude/plans/keep\.md$' "55-L6: 外した計画書を停止理由の一覧へ戻さない"
+expect_has '別の作業の計画書なら触れずに' "55-L6: 残りが計画書だけなら計画書の 2 択を出す"
+expect_lacks 'FIXTURE-C55-OK' "55-L6: suite を実行しない"
+[ -e "$_c55_sync_ok" ] && ok "55-L6(ignore): 待機ログ出力後に注入・解除が同期実行された" || bad "55-L6(ignore): 同期が成立しなかった"
+rm -f "$_c55_sync_ok"
+
 rm -f "$_c55_rec"
 _c55_sync_ok="$_c55_fx/l2-synced"
 rm -f "$_c55_sync_ok"

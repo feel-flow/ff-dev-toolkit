@@ -146,6 +146,8 @@
 #     id は GraphQL の PullRequestReviewThread ノード ID で、返信は addPullRequestReviewThreadReply へ渡す）
 #   PR_SNAPSHOT=unchanged|changed  PR_SNAPSHOT_DIFF=<差のあったフィールド名,…>（changed のとき）
 #   FRESH_STATUS=0|2  FRESH_REPORT=<報告へ貼る文言>  FRESH_REASON= FRESH_ACTION=（2 のとき）
+#   FRESH_IGNORED_UNTRACKED_COUNT=<件数>（記録が汚れの判定から未追跡ファイルを除外していたときだけ。
+#     除外したパターンとパスは FRESH_REPORT に添える。record-gate-head.sh の FF_GATE_RECORD_IGNORE_UNTRACKED）
 #   RERUN_FULL_GATE=no|yes|see-action  RERUN_REASON=
 #   BASE_HELD_BY=<path> HEAD_HELD_BY=<path>（別 worktree が保持しているとき）
 #   DELETE_BRANCH_MODE=delete-branch|separate-cleanup|separate-consumer

@@ -239,6 +239,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_ACE_TS_RUNNER`
 - `FF_DEV_TOOLKIT_SKIP`（上の節と同じ変数。鍵 `codex-auto-update` で `multi-agent.sh` が dispatch 前に古い codex-cli を自動更新するのを止め、鍵 `commit-identity` で定型コミット（knowledge など）を作るスクリプトが、検査用の合成 git identity のままのコミットを止める判定を外す）
 - `FF_GATE_RECORD_FILE`（`record-gate-head.sh` の記録先を指定する。既定は作業ツリーの Git ディレクトリ配下の `ff-dev-toolkit/gate-record`。`verify-gate` スキルは導入先の指定を引き継ぐ）
+- `FF_GATE_RECORD_IGNORE_UNTRACKED`（`record-gate-head.sh` が汚れの判定から外す未追跡ファイルのパターン。`:` 区切り・リポジトリルート基準の glob。追跡ファイルの変更は外さない。除外したパスは記録の `IGNORED_UNTRACKED`（先頭 50 件。件数は `IGNORED_UNTRACKED_COUNT` に全件）と `finish.sh precheck` の鮮度報告に残る。全件ゲートの起動ガードと `verify-gate` の開始判定も同じ規則で外す）
 - `FF_JEV_MODE`
 - `FF_JEV_POINTS`
 - `FF_PRINCIPLES_GLOB`

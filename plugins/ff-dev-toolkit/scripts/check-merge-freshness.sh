@@ -115,8 +115,12 @@
 #     ACTION=<日本語>
 #
 #   `--print-record` の契約:
-#     exit 0 … 既知のキー（RECORD_VERSION / STATUS / COMMIT / BRANCH / DIRTY / GATE / MODE /
-#              SUITES / RESULT / RECORDED_AT / COVERS_DIFF / UNVERIFIED_STEPS）を `KEY=値` で出力する
+#     exit 0 … 既知のキー（RECORD_VERSION / STATUS / COMMIT / BRANCH / DIRTY /
+#              IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED / GATE / MODE /
+#              SUITES / RESULT / RECORDED_AT / COVERS_DIFF / UNVERIFIED_STEPS）を `KEY=値` で出力する。
+#              IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED は、汚れの
+#              判定から外した未追跡ファイルのパターン・件数・パス（record-gate-head.sh の
+#              FF_GATE_RECORD_IGNORE_UNTRACKED）で、照合には使わない
 #     exit 2 … 記録が無い / 版を解釈できない / 既知のキーが 1 つも無い。
 #              FRESHNESS=UNDETERMINED + REASON + ACTION を出す
 #
@@ -397,7 +401,10 @@ if [[ "$PRINT_RECORD" -eq 1 ]]; then
   # 既知のキーだけを写す（記録に無関係な行が混ざっても報告へ流し込まない）。
   # `sed` の BRE で交替（バックスラッシュ + 縦棒）を使わない — BSD sed はこれを
   # 交替として解釈せず、**無出力のまま exit 0** になる（macOS が主対象なので致命的）。
-  RECORD_BODY="$(LC_ALL=C awk '/^(RECORD_VERSION|STATUS|COMMIT|BRANCH|DIRTY|GATE|MODE|SUITES|RESULT|RECORDED_AT|COVERS_DIFF|UNVERIFIED_STEPS)=/ { print }' "$RECORD_PATH")"
+  # IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED は、汚れの判定から
+  # 外した未追跡ファイル（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）。照合には使わず、
+  # 報告に「何を外して DIRTY=no にしたか」を載せる材料として写す。
+  RECORD_BODY="$(LC_ALL=C awk '/^(RECORD_VERSION|STATUS|COMMIT|BRANCH|DIRTY|IGNORE_UNTRACKED_PATTERNS|IGNORED_UNTRACKED_COUNT|IGNORED_UNTRACKED|GATE|MODE|SUITES|RESULT|RECORDED_AT|COVERS_DIFF|UNVERIFIED_STEPS)=/ { print }' "$RECORD_PATH")"
   if [[ -z "$RECORD_BODY" ]]; then
     printf 'FRESHNESS=UNDETERMINED\n'
     printf 'REASON=%s\n' "記録に既知のキーがありません: ${RECORD_PATH}"

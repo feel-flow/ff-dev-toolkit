@@ -224,6 +224,12 @@
 # （`git status --porcelain` の stdout が非空）で、ずれると「ガードは通ったのに
 # DIRTY=yes」が起きる。明示引数の実行と検査専用モード（宣言ダンプ・登録照合のみ）は
 # 対象外。詳細は docs/04-quality/TESTING.md。
+#   未追跡ファイルの除外: FF_GATE_RECORD_IGNORE_UNTRACKED（':' 区切りの glob）に一致する
+#                 未追跡ファイルだけが残る木は止めない。判定は記録器の `--print-dirty` に任せ、
+#                 起動ガード・待機明けの再確認・終了時の再評価・記録が同じ規則で外す（追跡ファイルの
+#                 変更は外さない。除外したパスは記録と finish.sh precheck の報告に残る。指定がある回は
+#                 明示引数・FF_RUN_ALL_ALLOW_DIRTY=1 の実行でも、clean な木でも起動時に問い合わせ、
+#                 不正なパターンを suite を 1 つも回さずに止める。Issue `#3211`）
 #
 # **この述語を当てるのは起動時の 1 回だけではない**。起動ガードが clean と断定できた回は、
 # サマリー出力の直後・鮮度記録を書く前に同じ述語をもう一度当てて、走行中に汚れていれば
@@ -2624,6 +2630,44 @@ ff_collect_untracked_plans_only() {
   }
 }
 
+# 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）がある回の汚れを、
+# 記録器（scripts/record-gate-head.sh --print-dirty）に問い合わせて判定する。起動時の問い合わせ・
+# 待機明けの再確認・終了時の再評価・記録が同じ述語で判定するため、除外の規則（追跡ファイルの変更は外さない・
+# 未追跡ファイルを 1 ファイルずつ名指す・不正なパターンを止める）をここへ複製しない。
+# 指定が無い回は呼ばない（従来の述語 1 回のまま。記録器を持たない fixture 複製でも動く）。
+#   成功（rc 0）: GATE_DIRTY_REMAIN … 汚れとして残った porcelain 行（clean なら空）
+#                 GATE_DIRTY_IGNORED_N / GATE_DIRTY_IGNORED … 除外した未追跡ファイルの件数 / パス（改行区切り）
+#   rc 3: 記録器が無い / rc 1: 判定できない（記録器が stderr へ理由を出す）
+ff_gate_dirty_with_ignore() {
+  local recorder="$SCRIPT_DIR/../scripts/record-gate-head.sh" q="" d=""
+  GATE_DIRTY_REMAIN=""
+  GATE_DIRTY_IGNORED_N=0
+  GATE_DIRTY_IGNORED=""
+  [[ -f "$recorder" ]] || return 3
+  q="$(cd "$SCRIPT_DIR" && bash "$recorder" --print-dirty)" || return 1
+  d="$(printf '%s\n' "$q" | sed -n 's/^DIRTY=//p' | head -n 1)"
+  GATE_DIRTY_IGNORED_N="$(printf '%s\n' "$q" | sed -n 's/^IGNORED_UNTRACKED_COUNT=//p' | head -n 1)"
+  case "$GATE_DIRTY_IGNORED_N" in ''|*[!0-9]*) return 1 ;; esac
+  GATE_DIRTY_IGNORED="$(printf '%s\n' "$q" | sed -n 's/^IGNORED_UNTRACKED_ENTRY=//p')"
+  case "$d" in
+    no) ;;
+    yes)
+      GATE_DIRTY_REMAIN="$(printf '%s\n' "$q" | sed -n 's/^DIRTY_ENTRY=//p')"
+      # 汚れと言いながら行が無い出力は解釈できない（clean へ倒さない）
+      [[ -n "$GATE_DIRTY_REMAIN" ]] || return 1
+      ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# 汚れで止まった回に、未追跡ファイルの除外指定という逃げ道を名指しする。止まった理由が
+# 本人の置いている未追跡ファイル（プレビュー設定・素材・別作業の計画書）だけのとき、
+# clean な worktree で回し直す（数十分）より安い。
+ff_emit_ignore_untracked_hint() {
+  echo "  本人が意図して置いている未追跡ファイルなら、FF_GATE_RECORD_IGNORE_UNTRACKED（':' 区切り・リポジトリルート基準の glob）で汚れの判定から外して回せます（除外したパスは鮮度記録と finish.sh precheck の報告に残ります。追跡ファイルの変更は外せません）。" >&2
+}
+
 ff_emit_untracked_plans_gate_guidance() {
   echo "  未コミット変更は未追跡の計画書（.claude/plans/*.md）だけです。計画書はリポジトリの方針で版管理の対象であり、.gitignore へは追加しません。" >&2
   echo "  次のどちらかを選んでください:" >&2
@@ -2631,6 +2675,59 @@ ff_emit_untracked_plans_gate_guidance() {
   echo "    (2) 別の作業の計画書なら触れずに、\$TMPDIR の外へ同じ commit の clean な detached worktree を作ってゲートを回し、finish.sh precheck <PR番号> --gate-record <worktree の gate-record パス> で照合する（照合・マージ完了まで worktree と gate-record を消さない）" >&2
   echo "  記録を捨ててよい試し実行なら FF_RUN_ALL_ALLOW_DIRTY=1 を付けて再実行できます。" >&2
 }
+
+# 除外指定つきの判定（ff_gate_dirty_with_ignore）を問い合わせ、判定できなければ suite を回さずに
+# 止める。起動時の問い合わせと、起動ガードの問い合わせ直しが共有する（止め方と案内を 1 か所に置く）。
+ff_gate_dirty_with_ignore_or_exit() {
+  local rc=0
+  ff_gate_dirty_with_ignore || rc=$?
+  [[ "$rc" -ne 0 ]] || return 0
+  if [[ "$rc" -eq 3 ]]; then
+    echo "✗ FF_GATE_RECORD_IGNORE_UNTRACKED を指定していますが、記録器（scripts/record-gate-head.sh）が見つからないため除外を適用できません（suite は 1 つも実行していません）" >&2
+  else
+    echo "✗ FF_GATE_RECORD_IGNORE_UNTRACKED を適用した汚れの判定ができません（理由は上の record-gate-head の出力。suite は 1 つも実行していません）" >&2
+  fi
+  echo "  指定を直すか外してから再実行してください。指定のまま回しても鮮度記録は書けず、前回の記録がそのまま残ります。" >&2
+  ff_wait_cleanup_state
+  exit 1
+}
+
+# 除外指定がある回の「未追跡の計画書だけか」の判定（Issue `#3211`）。状態を読み直さず、記録器が
+# 返した残りの行（1 ファイル 1 行）だけを見る — 読み直すと、外したと名指した計画書が停止理由の
+# 一覧へ戻る。基準は ff_collect_untracked_plans_only と同じ（.claude/plans/ 直下の <名>.md だけで
+# 1 件以上）。記録器の行は core.quotePath=false の porcelain なので、空白などを含むパスは引用符付きに
+# なる。その行は計画書と断定せず従来の案内へ倒す（判定を緩めない側）。該当すれば一覧を stdout へ返す。
+ff_plans_only_in_lines() {
+  printf '%s\n' "${1-}" | {
+    local line="" rel="" found=0
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      case "$line" in
+        '?? .claude/plans/'?*.md)
+          rel="${line#'?? .claude/plans/'}"
+          if [[ "$rel" == */* || "$rel" == *[[:cntrl:]]* ]]; then
+            exit 1
+          fi
+          found=1
+          ;;
+        *) exit 1 ;;
+      esac
+    done
+    [[ "$found" -eq 1 ]]
+  } || return 1
+  printf '%s\n' "$1"
+}
+
+# 未追跡ファイルの除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）がある回は、既定一覧か・
+# FF_RUN_ALL_ALLOW_DIRTY=1 かに関係なく、suite を回す前に記録器へ 1 回問い合わせる。不正なパターンは
+# 記録器の parse が拒むので、ここで聞かないと suite を回し終えた後の記録の段で初めて失敗する。
+# 記録が書けないと赤い実行でも同じコミットの前回の記録（pass）が残り、マージ前の照合がそれを読む。
+# clean な木でも問い合わせる（ここでは指定の検査が目的。起動ガードは自分の status の後に問い合わせ直す）。
+GATE_IGNORE_QUERIED=0
+if [[ -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" ]]; then
+  ff_gate_dirty_with_ignore_or_exit
+  GATE_IGNORE_QUERIED=1
+fi
 
 if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_DIRTY" != "1" ]]; then
   # 汚れの判定は**このランナーが在るリポジトリ**へ掛ける（記録側の基準と同じ。呼び出し元の
@@ -2649,12 +2746,36 @@ if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_DIRTY" != "1" ]]; then
     ff_wait_cleanup_state
     exit 1
   fi
+  # 未追跡ファイルの除外指定がある回は、記録器と同じ述語の残りで判定し直す（Issue `#3211`）。
+  # ここで外さないと「記録なら DIRTY=no になる木」をガードが止め、除外の指定が働かない。
+  # 起動時の問い合わせの結果は流用しない: その後この status までの間に木が変わると、古い結果で
+  # 直近の変更（追跡ファイルの変更を含む）を捨てる。この status が汚れを返した回だけ問い合わせ直す
+  # （clean なら外すものも無い）。
+  if [[ "$GATE_IGNORE_QUERIED" -eq 1 && -n "$DIRTY_OUT" ]]; then
+    ff_gate_dirty_with_ignore_or_exit
+    DIRTY_OUT="$GATE_DIRTY_REMAIN"
+    if [[ "$GATE_DIRTY_IGNORED_N" -gt 0 ]]; then
+      echo "○ FF_GATE_RECORD_IGNORE_UNTRACKED に一致した未追跡ファイル ${GATE_DIRTY_IGNORED_N} 件を汚れの判定から外しました（鮮度記録と finish.sh precheck の報告に残ります）" >&2
+      printf '%s\n' "$GATE_DIRTY_IGNORED" | sed -n '1,20p' | sed 's/^/    /' >&2
+      if [[ "$GATE_DIRTY_IGNORED_N" -gt 20 ]]; then
+        echo "    … 他 $(( GATE_DIRTY_IGNORED_N - 20 )) 件" >&2
+      fi
+    fi
+  fi
   if [[ -n "$DIRTY_OUT" ]]; then
     echo "✗ 未コミットの変更がある作業ツリーでは既定一覧のゲートを実行しません（suite は 1 つも実行していません）" >&2
     # 未追跡ディレクトリの畳み込み（?? .claude/plans/）と空白・非 ASCII クォートを避けてファイル単位で判定する。
     DIRTY_ALL_OUT=""
     DIRTY_PLANS_ONLY=0
-    if DIRTY_ALL_OUT="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
+    # 除外指定がある回は、記録器が返した残りだけで計画書かを判定する（ff_plans_only_in_lines の注記）
+    if [[ "$GATE_IGNORE_QUERIED" -eq 1 ]]; then
+      if DIRTY_ALL_OUT="$(ff_plans_only_in_lines "$DIRTY_OUT")"; then
+        DIRTY_PLANS_ONLY=1
+        DIRTY_SHOW="$DIRTY_ALL_OUT"
+      else
+        DIRTY_SHOW="$DIRTY_OUT"
+      fi
+    elif DIRTY_ALL_OUT="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
       DIRTY_PLANS_ONLY=1
       DIRTY_SHOW="$DIRTY_ALL_OUT"
     else
@@ -2674,6 +2795,7 @@ if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_DIRTY" != "1" ]]; then
       echo "  変更をコミットしてから再実行してください。" >&2
       echo "  記録を捨ててよい試し実行なら FF_RUN_ALL_ALLOW_DIRTY=1 を付けて再実行できます。" >&2
     fi
+    ff_emit_ignore_untracked_hint
     ff_wait_cleanup_state
     exit 1
   fi
@@ -3827,11 +3949,28 @@ ff_startup_stop_if_concurrent() {
         if [[ "$STARTED_CLEAN" == "1" ]]; then
           _post_dirty_rc=0
           _post_dirty_out="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" || _post_dirty_rc=$?
+          # 未追跡ファイルの除外指定がある回は、起動ガードと同じく記録器の述語で残りを判定し直す
+          # （Issue `#3211`）。外さないと、起動時から置いてある除外対象を「待機中の変更」と誤って止める。
+          # 判定できなかった回は「状態を確認できません」へ倒す（clean と断定しない）
+          _post_ignore_applied=0
+          if [[ "$_post_dirty_rc" -eq 0 && -n "$_post_dirty_out" && -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" ]]; then
+            if ff_gate_dirty_with_ignore; then
+              _post_dirty_out="$GATE_DIRTY_REMAIN"
+              _post_ignore_applied=1
+            else
+              _post_dirty_rc=1
+            fi
+          fi
           if [[ "$_post_dirty_rc" -ne 0 ]] || [[ -n "$_post_dirty_out" ]]; then
             echo "✗ 待機中に作業ツリーが変更されたか状態を確認できません（suite は 1 つも実行していません）" >&2
             _post_all_out=""
             _post_plans_only=0
-            if [[ "$_post_dirty_rc" -eq 0 ]] && _post_all_out="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
+            # 除外を適用した回は残りの行だけで計画書かを判定する（読み直すと外した計画書が一覧へ戻る）
+            if [[ "$_post_dirty_rc" -eq 0 && "$_post_ignore_applied" -eq 1 ]]; then
+              if _post_all_out="$(ff_plans_only_in_lines "$_post_dirty_out")"; then
+                _post_plans_only=1
+              fi
+            elif [[ "$_post_dirty_rc" -eq 0 ]] && _post_all_out="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
               _post_plans_only=1
             fi
             if [[ "$_post_plans_only" -eq 1 ]]; then
@@ -4293,6 +4432,8 @@ ff_consume() { # <name> <kind: run|missing|notexec|gone> <script> <rc>。本文�
 #                         自分の git dir ではなく親の指定先へ書いて偽赤になる（OBS-414。tests/finish の GR0〜GR2）
 #   FF_GATE_RECORD=0    … 最終記録を止める指定。suite が入れ子で回すランナーの記録まで止まり、記録を
 #                         実測する検査（tests/merge-freshness の抽出した記録ブロック・case 39-C）が赤になる
+#   FF_GATE_RECORD_IGNORE_UNTRACKED … 未追跡ファイルの除外指定（Issue `#3211`）。fixture の記録器が
+#                         開発者の指定を拾うと、未追跡ファイルで DIRTY=yes を期待する検査が赤になる
 #   GIT_CONFIG_GLOBAL / GIT_CONFIG_NOSYSTEM / GIT_AUTHOR_* / GIT_COMMITTER_* / EMAIL …
 #                         開発者の ~/.gitconfig（user.name / user.email / core.excludesFile 等）や
 #                         システム設定、既定の $XDG_CONFIG_HOME/git/ignore、OS アカウントからの自動推測を
@@ -4306,7 +4447,7 @@ ff_consume() { # <name> <kind: run|missing|notexec|gone> <script> <rc>。本文�
 #                         （この複製経路では user.useConfigOnly / core.excludesFile=/dev/null は掛からない）。
 # suite が内部で明示した指定はそのまま効く。
 ff_suite_env_isolate() {
-  unset FF_GATE_RECORD_FILE FF_GATE_RECORD FF_RUN_ALL_WAIT FF_RUN_ALL_WAIT_MAX_SECONDS FF_RUN_ALL_WAIT_DIR FF_RUN_ALL_WAIT_POLL_INTERVAL FF_RUN_ALL_ALLOW_TMPDIR_ROOT
+  unset FF_GATE_RECORD_FILE FF_GATE_RECORD FF_GATE_RECORD_IGNORE_UNTRACKED FF_RUN_ALL_WAIT FF_RUN_ALL_WAIT_MAX_SECONDS FF_RUN_ALL_WAIT_DIR FF_RUN_ALL_WAIT_POLL_INTERVAL FF_RUN_ALL_ALLOW_TMPDIR_ROOT
   if [[ "${FF_ORIG_GIT_CONFIG_SAVED:-0}" != "1" ]]; then
     export FF_ORIG_GIT_CONFIG_SAVED=1
     if [[ -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
@@ -5087,8 +5228,9 @@ fi
 # で書かれ、照合側が判定不能として報告する — 黙って緑にはならない。
 #
 # 述語は起動ガード・記録側と同じ（`git status --porcelain` の stdout が非空。未追跡も数える）。
-# 記録側 scripts/record-gate-head.sh は述語を関数として公開していないので、共有 API を新設
-# せずここで最小の再評価に留める（起動ガードの述語も同じ理由でこのファイルに直書きされている）。
+# 除外指定（FF_GATE_RECORD_IGNORE_UNTRACKED）が無い回はここで最小の再評価に留める（起動ガードの
+# 述語も同じ理由でこのファイルに直書きされている。記録器を持たない fixture 複製でも動くように）。
+# 指定がある回だけ、記録器の `--print-dirty` に同じ述語で問い合わせる（ff_gate_dirty_with_ignore）。
 #
 # 旗が立つのは「起動ガードが clean と断定できた既定一覧の回」だけ。明示引数の実行と
 # `FF_RUN_ALL_ALLOW_DIRTY=1` の回は元から証拠にならず、後者で「走行中に汚れた」と言うのは
@@ -5096,6 +5238,15 @@ fi
 if [[ "$STARTED_CLEAN" == "1" ]]; then
   END_DIRTY_RC=0
   END_DIRTY_OUT="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" || END_DIRTY_RC=$?
+  # 未追跡ファイルの除外指定がある回は、起動ガードと同じく記録器の述語で残りを判定し直す
+  # （Issue `#3211`）。判定できなかった回は「確認できませんでした」へ倒す（clean と断定しない）。
+  if [[ "$END_DIRTY_RC" -eq 0 && -n "$END_DIRTY_OUT" && -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" ]]; then
+    if ff_gate_dirty_with_ignore; then
+      END_DIRTY_OUT="$GATE_DIRTY_REMAIN"
+    else
+      END_DIRTY_RC=1
+    fi
+  fi
   if [[ "$END_DIRTY_RC" -ne 0 ]]; then
     # 起動時は読めた木が終了時に読めない（リポジトリごと消えた等）。clean と断定できない
     # 以上、無言で済ませない。

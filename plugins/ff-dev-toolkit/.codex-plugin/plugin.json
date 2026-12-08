@@ -1,6 +1,6 @@
 {
   "name": "ff-dev-toolkit",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "AI仕様駆動開発（AI-SDD）の公式実装。Agent Skills・MCP・hooks で対話型の初期構築からレビュー・テスト・ナレッジ蓄積までを支援する。Codex CLI 向けに hooks/hooks.codex.json を参照する。",
   "author": {
     "name": "FeelFlow Inc.",
