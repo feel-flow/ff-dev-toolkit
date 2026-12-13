@@ -158,15 +158,15 @@ EOF
     printf 'precommit-suite: %s %s/%s/verify.sh' "$1" "$rel" "$2"
   }
 
-  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B と C の 5 suite を含める ----
+  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B・C・J の 5 suite を含める ----
   ps_reset
   r="$(ps_new ac1)"
   printf '#!/usr/bin/env bash\necho hook\n' >"$r/plugins/ff-dev-toolkit/hooks/new.sh"
   printf 'echo changed\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add -A
   ps_run "$r"
-  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C の 5 suite を一覧に含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line C run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C・J の 5 suite を一覧に含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
   ps_check '1b. 既存 suite の修正（M）だけでは G を足さない' eval '! has_text "$OUT" "precommit-suite: G "'
   ps_check '1c. 公開除外名簿に無い suite のコメント以外の変更は I（public-layout）を足し suite 名を渡す' eval \
     'has_line "$OUT" "$(ps_suite_line I public-layout)" && has_text "$OUT" "public-layout suites: alpha（"'
@@ -180,6 +180,66 @@ EOF
   ps_run "$r" --run
   ps_check '1e. プラグイン外の shell だけでも横断検査が回り、赤を名指す' eval \
     '[ "$RC" -eq 1 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/repository-test-contracts/verify.sh"'
+  ps_check '1e2. プラグイン外の shell だけの --run は C の 2 本を回し、J の run-all は回さない（Issue `#3228`）' eval \
+    'grep -qx repository-test-contracts "$ctl/ran" && grep -qx shellcheck "$ctl/ran" && [ "$(wc -l <"$ctl/ran" | tr -d " ")" = 2 ] && ! grep -qx run-all "$ctl/ran" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
+
+  # 種別 J の境界（Issue `#3228`）: 接頭辞が似た外のパス・途中に現れるパス・他プラグイン・oss/・直下の scripts/ は J に当てない。
+  # 否定だけで緑にしないよう、同じ回に C の 2 行と件数（run 2）を要求する
+  ps_reset
+  r="$(ps_new shell-outside-boundary)"
+  mkdir -p "$r/plugins/ff-dev-toolkit-x" "$r/plugins/feelflow-design-guidelines/scripts" "$r/oss/ff-dev-toolkit" "$r/scripts" \
+    "$r/x/plugins/ff-dev-toolkit"
+  for k in plugins/ff-dev-toolkit-x/a.sh plugins/feelflow-design-guidelines/scripts/a.sh oss/ff-dev-toolkit/a.sh scripts/a.sh outside.sh \
+    x/plugins/ff-dev-toolkit/a.sh; do
+    printf '#!/usr/bin/env bash\necho outside\n' >"$r/$k"
+  done
+  git -C "$r" add -A
+  ps_run "$r"
+  ps_check '1f. プラグイン ff-dev-toolkit の外の shell だけの一覧は C の 2 本で、J の run-all を含めない（run 2）' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "precommit-suites: run 2" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
+
+  # 種別 J の当たり（Issue `#3228`）: プラグイン ff-dev-toolkit の中の shell は 1 本だけ stage しても J に当たる
+  ps_reset
+  r="$(ps_new shell-inside-plugin)"
+  mkdir -p "$r/plugins/ff-dev-toolkit/skills/x/scripts"
+  for k in plugins/ff-dev-toolkit/tests/probe.sh plugins/ff-dev-toolkit/scripts/lib/probe.sh plugins/ff-dev-toolkit/skills/x/scripts/probe.sh; do
+    printf '#!/usr/bin/env bash\necho inside\n' >"$r/$k"
+    git -C "$r" add -- "$k"
+    ps_run "$r"
+    ps_check "1g. プラグイン ff-dev-toolkit の中の shell（${k}）は J の run-all と C の 2 本を一覧に含める" eval \
+      '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+    git -C "$r" rm -q --cached -- "$k"; rm -f "$r/$k"
+  done
+
+  # 種別 J はプラグインの中の *.sh 以外（設定・fixture）と、外へ移した削除側も数える（Issue `#3228`）。
+  # C に当たらない回（*.sh が無い回）は従来どおり J も当てない
+  ps_reset
+  printf '#!/usr/bin/env bash\necho outside\n' >"$r/outside.sh"
+  printf '[user]\n\tuseConfigOnly = true\n' >"$r/$rel/lib/probe.gitconfig"
+  git -C "$r" add -- outside.sh "$rel/lib/probe.gitconfig"
+  ps_run "$r"
+  ps_check '1h. 外の shell とプラグインの中の *.sh 以外を一緒に stage した回は J の run-all を含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+  git -C "$r" rm -q --cached -- outside.sh; rm -f "$r/outside.sh"
+  ps_run "$r"
+  ps_check '1h2. プラグインの中の *.sh 以外だけの回は C も J も当てない（B は当てる）' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && ! has_text "$OUT" "precommit-suite: C " && ! has_text "$OUT" "precommit-suite: J "'
+  git -C "$r" rm -q --cached -- "$rel/lib/probe.gitconfig"; rm -f "$r/$rel/lib/probe.gitconfig"
+  mkdir -p "$r/scripts"
+  git -C "$r" mv plugins/ff-dev-toolkit/scripts/lib/wsl-notice.sh scripts/wsl-notice.sh
+  ps_run "$r"
+  ps_check '1h3. プラグインの中の shell を外へ移した回（--no-renames で D と A）は J の run-all を含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)"'
+  git -C "$r" reset -q --hard
+  # 種別変更（T）は ACDMR に入らない。プラグインの中の staged が T だけの回でも J を当てることを固定する（レビュー 2 巡目）
+  printf '#!/usr/bin/env bash\necho outside\n' >"$r/outside.sh"
+  rm -f "$r/plugins/ff-dev-toolkit/scripts/lib/wsl-notice.sh"
+  ln -s ../../../../outside.sh "$r/plugins/ff-dev-toolkit/scripts/lib/wsl-notice.sh"
+  git -C "$r" add -- outside.sh plugins/ff-dev-toolkit/scripts/lib/wsl-notice.sh
+  ps_run "$r"
+  ps_check '1h4. 外の shell とプラグインの中の種別変更（T。symlink への置き換え）を一緒に stage した回は J の run-all を含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+  git -C "$r" reset -q --hard; rm -f "$r/outside.sh"
 
   # ---- PS2（AC2）: staged が空 → 対象なし、削除だけの回に回す判定器は評価する ----
   ps_reset
@@ -289,7 +349,7 @@ EOF
   git -C "$r" add -A
   ps_run "$r"
   ps_check '5. skills/**/*.md は A と B' eval \
-    'has_line "$OUT" "$(ps_suite_line A docs-gates)" && has_line "$OUT" "$(ps_suite_line A plugin-root-contract)" && has_line "$OUT" "$(ps_suite_line A skill-references-existence)" && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && ! has_text "$OUT" "precommit-suite: C "'
+    'has_line "$OUT" "$(ps_suite_line A docs-gates)" && has_line "$OUT" "$(ps_suite_line A plugin-root-contract)" && has_line "$OUT" "$(ps_suite_line A skill-references-existence)" && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && ! has_text "$OUT" "precommit-suite: C " && ! has_text "$OUT" "precommit-suite: J " && has_line "$OUT" "precommit-suites: run 5"'
   git -C "$r" reset -q --hard
   git -C "$r" rm -q docs/README.md
   ps_run "$r"
@@ -528,9 +588,9 @@ EOF
   printf 'echo changed\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add -A
   RC=0
-  OUT="$( precommit_suites_table() { printf '%s\n' 'A docs-gates' 'J new-suite'; }; precommit_suites_scan "$r" 2>"$TMP/ps-err" )" || RC=$?
+  OUT="$( precommit_suites_table() { printf '%s\n' 'A docs-gates' 'Z new-suite'; }; precommit_suites_scan "$r" 2>"$TMP/ps-err" )" || RC=$?
   ERR="$(cat "$TMP/ps-err")"
-  ps_check '8d. 固定表の写しに判定の無い種別があれば rc=2 で名指す' eval '[ "$RC" -eq 2 ] && has_text "$ERR" "種別 J の判定がありません"'
+  ps_check '8d. 固定表の写しに判定の無い種別があれば rc=2 で名指す' eval '[ "$RC" -eq 2 ] && has_text "$ERR" "種別 Z の判定がありません"'
   ps_reset
   r="$(ps_new conflict)"
   git -C "$r" checkout -q -b side
@@ -659,13 +719,13 @@ EOF
   ps_check '9b6. ログの skip 判定失敗（rc=2）は PASS にせず NOT-RUN・rc=2' eval \
     '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN ログの skip 判定に失敗（rc=2） $rel/rsh-fixture-selftest/verify.sh" && ! has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh"'
 
-  # AC3: 対の selftest を持たない suite（alpha）だけ stage → 対は出力に出ず既存 A〜I（run 6）は不変
+  # AC3: 対の selftest を持たない suite（alpha）だけ stage → 対は出力に出ず既存 A〜J（run 6）は不変
   git -C "$r" reset -q --hard
   printf 'echo no-pair\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add "$rel/alpha/verify.sh"
   ps_reset
   ps_run "$r"
-  ps_check '9c. 対の selftest を持たない suite だけ stage → 対は出ず既存種別 A〜I（run 6）は不変' eval \
+  ps_check '9c. 対の selftest を持たない suite だけ stage → 対は出ず既存種別 A〜J（run 6）は不変' eval \
     '[ "$RC" -eq 0 ] && has_line "$OUT" "selftest-pairs: none" && ! has_text "$OUT" "precommit-suite: selftest " && ! has_text "$OUT" "-selftest/verify.sh" && has_line "$OUT" "precommit-suites: run 6"'
 
   # 重複統合: 種別 G（adapter-env-isolation-selftest）と対の selftest が重なったら G,selftest で 1 回だけ実行

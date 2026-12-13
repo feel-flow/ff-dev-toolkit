@@ -150,6 +150,116 @@ git branch -q -D 'feature/#53-agent-unknown' 'feature/#54-agent-nomatch' \
   'feature/#55-agent-foreign-lock' 'feature/#56-agent-nolock' \
   'feature/#59-agent-toctou' 2>/dev/null || true
 
+# ---- 43b. (Issue 3224) status.showUntrackedFiles=no でも未追跡ファイルを守る ---------
+#
+# Step 5 の clean の確認が素の `git status --porcelain` だと、設定 no では未追跡ファイルが
+# 出力に出ず clean に見える。force なしの worktree remove も同じ設定に従うので、未追跡
+# ファイルごと消える。同じ run で次の 3 つを見る:
+#   43b.1 対象 PR の head を持つ worktree（未追跡ファイルだけ）は「未コミット変更あり」で残る
+#   43b.2 claude agent ロックの worktree に .review-results 以外の未追跡ファイルがあれば、
+#         ロックを解除せずに残す
+#   43b.3 対照: 同じ設定でも clean なマージ済み worktree は従来どおり削除する（守りすぎない）
+#   43b.4 対照: 同じ設定でも .review-results だけの claude agent worktree は従来どおり unlock + 削除する
+
+echo ""
+echo "== (Issue 3224) status.showUntrackedFiles=no の未追跡ファイル =="
+
+OID_UNTR66="$(make_agent_branch 'feature/#66-untracked-target' untracked66)"
+git branch -q 'feature/#66-untracked-target' "$OID_UNTR66"
+SKIP_SIMPLE_GIT_HOOKS=1 git push -qu origin 'feature/#66-untracked-target'
+git worktree add -q "$TMP/wt-66" 'feature/#66-untracked-target'
+echo scratch > "$TMP/wt-66/notes.txt"
+cat > "$MOCK/pr_view_66.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "feature/#66-untracked-target",
+  "headRefOid": "$OID_UNTR66",
+  "baseRefName": "develop",
+  "title": "untracked files under status.showUntrackedFiles=no",
+  "isCrossRepository": false
+}
+JSON
+register_merged_branch 'feature/#66-untracked-target'
+
+OID_UNTR67="$(make_agent_branch 'feature/#67-untracked-agent' untracked67)"
+setup_agent_worktree 'feature/#67-untracked-agent' "$OID_UNTR67" "$TMP/wt-67" 'claude agent worktree'
+echo scratch > "$TMP/wt-67/notes.txt"
+register_merged_branch 'feature/#67-untracked-agent'
+
+OID_UNTR69="$(make_agent_branch 'feature/#69-untracked-agent-disposable' untracked69)"
+setup_agent_worktree 'feature/#69-untracked-agent-disposable' "$OID_UNTR69" "$TMP/wt-69" 'claude agent worktree'
+register_merged_branch 'feature/#69-untracked-agent-disposable'
+
+OID_UNTR68="$(make_agent_branch 'feature/#68-untracked-clean' untracked68)"
+git branch -q 'feature/#68-untracked-clean' "$OID_UNTR68"
+SKIP_SIMPLE_GIT_HOOKS=1 git push -qu origin 'feature/#68-untracked-clean'
+git worktree add -q "$TMP/wt-68" 'feature/#68-untracked-clean'
+SKIP_SIMPLE_GIT_HOOKS=1 git push -q origin --delete 'feature/#68-untracked-clean'
+register_merged_branch 'feature/#68-untracked-clean'
+
+git config status.showUntrackedFiles no
+# 前提の実測: 設定 no では素の status が未追跡ファイルを出さない（出るなら本ケースは針にならない）
+if [ -z "$(git -C "$TMP/wt-66" status --porcelain)" ]; then
+  ok "前提: status.showUntrackedFiles=no では素の git status が未追跡ファイルを出さない"
+else
+  bad "前提が崩れている: status.showUntrackedFiles=no でも素の git status が未追跡ファイルを出す"
+fi
+
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" \
+  --worktree-branch 'feature/#67-untracked-agent' --worktree-branch 'feature/#68-untracked-clean' \
+  --worktree-branch 'feature/#69-untracked-agent-disposable' \
+  66 > "$TMP/run-3224.log" 2>&1
+EXIT_3224=$?
+set -e
+git config --unset status.showUntrackedFiles
+
+if [ "$EXIT_3224" -eq 2 ] \
+  && [ -f "$TMP/wt-66/notes.txt" ] \
+  && git show-ref -q "refs/heads/feature/#66-untracked-target" \
+  && grep -q "feature/#66-untracked-target: worktree に未コミット変更あり" "$TMP/run-3224.log" \
+  && awk 'index($0, "未コミット変更があります。削除をスキップします: ") && /\/wt-66$/ { n = NR } n && NR == n + 1 && /\?\? notes\.txt$/ { f = 1 } END { exit !f }' "$TMP/run-3224.log"; then
+  ok "設定 no でも未追跡ファイルだけを持つ対象 PR の worktree は「未コミット変更あり」で残る"
+else
+  bad "設定 no で対象 PR の worktree の未追跡ファイルが守られていない (exit=$EXIT_3224)"
+  tail -30 "$TMP/run-3224.log" >&2
+fi
+
+WT67_LOCK_LINE="$(git worktree list --porcelain | grep -A3 "worktree .*wt-67\$" | grep '^locked' || true)"
+if [ -f "$TMP/wt-67/notes.txt" ] \
+  && git show-ref -q "refs/heads/feature/#67-untracked-agent" \
+  && grep -q "feature/#67-untracked-agent: worktree に未コミット変更あり" "$TMP/run-3224.log" \
+  && ! grep -q "feature/#67-untracked-agent: マージ済みエージェント worktree を自動処理" "$TMP/run-3224.log" \
+  && case "$WT67_LOCK_LINE" in *"claude agent worktree"*) true ;; *) false ;; esac; then
+  ok "設定 no でも未知の未追跡ファイルを持つ claude agent ロックの worktree はロックを解除せずに残す"
+else
+  bad "設定 no で claude agent ロックの worktree が守られていない (lock=$WT67_LOCK_LINE)"
+fi
+
+if [ ! -d "$TMP/wt-68" ] \
+  && ! git show-ref -q "refs/heads/feature/#68-untracked-clean"; then
+  ok "設定 no でも clean なマージ済み worktree は従来どおり削除する"
+else
+  bad "設定 no で clean なマージ済み worktree が削除されていない"
+fi
+
+if [ ! -d "$TMP/wt-69" ] \
+  && ! git show-ref -q "refs/heads/feature/#69-untracked-agent-disposable" \
+  && grep -q "feature/#69-untracked-agent-disposable: マージ済みエージェント worktree を自動処理" "$TMP/run-3224.log"; then
+  ok "設定 no でも .review-results だけの claude agent worktree は従来どおり unlock + 削除する"
+else
+  bad "設定 no で .review-results だけの claude agent worktree の自動処理が期待どおりでない"
+fi
+
+# 失敗した回に残りうる fixture も片付け、後続のケースへ持ち越さない
+git worktree unlock "$TMP/wt-67" 2>/dev/null || true
+git worktree unlock "$TMP/wt-69" 2>/dev/null || true
+for _wt3224 in 66 67 68 69; do
+  git worktree remove --force "$TMP/wt-${_wt3224}" 2>/dev/null || true
+done
+git branch -q -D 'feature/#66-untracked-target' 'feature/#67-untracked-agent' \
+  'feature/#68-untracked-clean' 'feature/#69-untracked-agent-disposable' 2>/dev/null || true
+
 # ---- 44. (Issue 758 / 749) 呼び出し元が base でも PR head でもないブランチ --------
 #
 # 他セッションの作業ブランチを保持したまま実行しても、そのブランチを switch せずに

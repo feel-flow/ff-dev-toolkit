@@ -255,6 +255,9 @@ assert_deny "push-option-value-minus-h-not-help" "feat/#1-opt-h"
 run_bash "git switch -c feature/123-missing-hash" "$BASE_REPO"
 assert_deny "missing-hash-suggests-fixed" "feature/123-missing-hash" "feature/#123-missing-hash"
 
+run_bash "git switch -c feat/123-x" "$BASE_REPO"
+assert_deny "feat-missing-hash-suggests-feature-hash" "feat/123-x" "feature/#123-x"
+
 run_bash "git switch -c bugfix/#55-fix" "$BASE_REPO"
 assert_deny "bugfix-suggests-fix" "bugfix/#55-fix" "fix/#55-fix"
 

@@ -27,7 +27,18 @@
 #   --tests-dir <DIR> を渡した judge は、1 周の測定で上限を超えた suite だけを単独で測り直し
 #   （最大 REMEASURE_REPS 回。1 回目で上限内に入れば 2 回目は回さない）、成功かつ丸ごと skip ではない
 #   測り直しの最小値で判定する（測り直しに失敗・skip・計測不能だった回は元の超過測定を維持し赤にする）。
-#   測り直した suite ごとに `time-budget-remeasure:` 観測行へ元の値と測り直しの値の両方を出す。
+#   1 回目の測り直しが有効な測定で上限を超えたときだけ、2 回目の前に REMEASURE_WAIT_SEC 秒待つ
+#   （Issue `#3214`。ゲート直後の一時的な負荷 — 実測では sys CPU の跳ねが 1 分強続いた — を
+#   間を置かない 2 回目でも拾って赤のまま残るのを防ぐ）。待つのは 1 回の judge で 1 度だけ。
+#   待った後は較正も測り直し（`recal=` / `recalibration=`）、以後の測り直しはその値で正規化する（1 周の
+#   直後の較正値は同じ負荷で伸びていることがあり、待った後の測定をそれで割ると正規化した値が小さく出て
+#   予算が緩む）。測り直しの最小値は正規化した値で選ぶ。較正を測り直せなければ判定不能の rc=2。
+#   FF_TIME_BUDGET_CALIBRATION_MS で較正を固定した回は測り直さない。
+#   FF_TIME_BUDGET_REMEASURE_WAIT_SEC=<0〜9999 の整数> はこの秒数を差し替える（fixture 用。0 は待たない
+#   = 導入前の挙動で、予算は緩まない。範囲外・整数でなければ判定不能の rc=2）。待つ前に stderr へ予告を出し、
+#   sleep が失敗した回は待たずに測って ⚠ を出す（`wait=` は実際に待った秒数だけを名乗る）。
+#   測り直した suite ごとに `time-budget-remeasure:` 観測行へ元の値と測り直しの値の両方を出し、
+#   末尾に待った秒数（`wait=`）と、有効だった測り直しごとの user / sys の秒数（`cpu=`。判定には使わない）を足す。
 #   FF_TIME_BUDGET_CALIBRATION_MS=<整数> は judge の較正を測らずにその値を使う（fixture で
 #   正規化を決定的にするための口）。tests/run-all.sh はゲートの判定を呼ぶときにこの変数を
 #   必ず落とす（export したままのシェルで予算を素通りさせない）。
@@ -58,7 +69,8 @@
 # ── 終了コード ───────────────────────────────────────────────────────────────
 #   judge:          0 = 全 suite が上限内 / 1 = 上限超過あり / 2 = 判定できない
 #                   （基線が無い・読めない・空・形式違反、較正が取れない、計測値が取れない
-#                   suite がある、入力が空）。判定できない回を緑へ倒さない
+#                   suite がある、入力が空、FF_TIME_BUDGET_REMEASURE_WAIT_SEC が 0〜9999 の整数でない、
+#                   測り直しの前の待ちの後に較正を測り直せない）。判定できない回を緑へ倒さない
 #   report:         0（観測行を出すだけ。計測値が読めない suite は載せない）
 #   calibrate:      0 = 出力した / 2 = 測れなかった
 #   compare:        0 = 緩和なし / 1 = 緩和あり / 2 = どちらかの基線が読めない
@@ -83,6 +95,7 @@ set -uo pipefail
 SELF="${BASH_SOURCE[0]}"
 CALIBRATION_REPS=7
 REMEASURE_REPS=2
+REMEASURE_WAIT_SEC=120
 # print-baseline が上限を決める規則（取り直しのときだけ使う。判定は基線の値をそのまま使う）。
 # 上限 = max(切り上げ(正規化 CPU 秒 × MARGIN_PERCENT ÷ 100), FLOOR_SEC)
 MARGIN_PERCENT=150
@@ -104,6 +117,21 @@ times_line_to_ms() { # <line>
   ms="$(printf 'x\t%s\tpass\n' "$1" | measurements_to_ms | LC_ALL=C awk -F'\t' 'NR == 1 { print $2 }')"
   case "$ms" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s\n' "$ms"
+}
+
+# `times` の子プロセス行を "<user 秒><TAB><sys 秒>"（小数 1 桁。読めない列は `-`）にする。
+# 観測行の内訳だけに使う（判定は times_line_to_ms の合計で行う）。awk は入力を最後まで読む
+times_line_split() { # <line>
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    function sec(s,    m) {
+      gsub(/,/, ".", s)
+      if (s !~ /^[0-9]+m[0-9]+([.][0-9]+)?s$/) return "-"
+      m = s; sub(/m.*$/, "", m)
+      sub(/^[0-9]+m/, "", s); sub(/s$/, "", s)
+      return sprintf("%.1f", m * 60 + s)
+    }
+    NR == 1 { print ((NF == 2) ? sec($1) : "-") "\t" ((NF == 2) ? sec($2) : "-") }
+  '
 }
 
 # 較正の 1 回分の仕事。suite の大半と同じく、bash の起動・コマンド置換・パイプ越しの
@@ -281,10 +309,11 @@ remeasure_suite_env_isolate() { # <tests_dir>
   fi
 }
 
-# 超過した 1 suite を単独実行して CPU ミリ秒を返す（成功かつ丸ごと skip でない回だけ 0）。
+# 超過した 1 suite を単独実行して "<CPU ミリ秒><TAB><user 秒><TAB><sys 秒>" を返す
+# （成功かつ丸ごと skip でない回だけ 0。user / sys は観測行の内訳用で、読めなければ `-`）。
 # 一時ファイルを使わず、run-all.sh の逐次経路と同じ区切り行 + `times` で計測する。
-remeasure_suite() { # <tests_dir> <suite_name> -> stdout: ms
-  local tests_dir="$1" name="$2" script sentinel raw_out body times_line ms suite_rc=0
+remeasure_suite() { # <tests_dir> <suite_name> -> stdout: ms<TAB>user<TAB>sys
+  local tests_dir="$1" name="$2" script sentinel raw_out body times_line ms split suite_rc=0
   case "$name" in
     ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
@@ -311,7 +340,9 @@ remeasure_suite() { # <tests_dir> <suite_name> -> stdout: ms
   fi
   times_line="${raw_out##*$'\n'}"
   ms="$(times_line_to_ms "$times_line")" || return 1
-  printf '%s\n' "$ms"
+  split="$(times_line_split "$times_line")" || split=""
+  [[ -n "$split" ]] || split="-"$'\t'"-"
+  printf '%s\t%s\n' "$ms" "$split"
 }
 
 cmd_judge() {
@@ -320,6 +351,8 @@ cmd_judge() {
   local kind name ms lim src orig_raw orig_norm
   local script tries valid_tries attempt cand_ms min_ms passed_within
   local eval_out cand_over cand_raw cand_norm min_raw min_norm
+  local cand_line cand_user cand_sys cpu_detail prev_over wait_sec waited_any=0 suite_wait wait_note
+  local now0 recal="" recal_field cand_key min_key min_now
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --baseline) [[ $# -ge 2 && -n "$2" ]] || die_usage "--baseline に値がありません"; baseline="$2"; shift 2 ;;
@@ -338,6 +371,17 @@ cmd_judge() {
       return 2
     fi
   fi
+  wait_sec="$REMEASURE_WAIT_SEC"
+  if [[ -n "$tests_dir" && -n "${FF_TIME_BUDGET_REMEASURE_WAIT_SEC+x}" ]]; then
+    case "$FF_TIME_BUDGET_REMEASURE_WAIT_SEC" in
+      ''|*[!0-9]*|?????*)
+        echo "✗ 時間予算: FF_TIME_BUDGET_REMEASURE_WAIT_SEC は 0〜9999 の整数で渡してください: ${FF_TIME_BUDGET_REMEASURE_WAIT_SEC}" >&2
+        return 2
+        ;;
+    esac
+    # 先頭の 0 を 8 進数と読ませない
+    wait_sec=$((10#$FF_TIME_BUDGET_REMEASURE_WAIT_SEC))
+  fi
   table="$(measurements_to_ms)"
   emit_cpu_line "$table"
   table="$(printf '%s\n' "$table" | LC_ALL=C awk -F'\t' '$3 == "pass"')"
@@ -355,6 +399,8 @@ cmd_judge() {
     echo "✗ 時間予算: 較正（固定の仕事の CPU 時間）を測れませんでした。正規化できないので判定しません" >&2
     return 2
   fi
+  # 1 周の測定の判定に使った較正値。待ちの後に測り直した較正値（now）とは分けて報告する
+  now0="$now"
   eval1="$(LC_ALL=C awk -F'\t' -v now="$now" '
     FNR == NR {
       if ($1 == "@calibration-ms") ref = $2 + 0
@@ -400,9 +446,15 @@ cmd_judge() {
           min_ms=""
           min_raw=""
           min_norm=""
+          min_key=""
+          min_now=""
           tries=0
           valid_tries=0
           passed_within=0
+          cpu_detail=""
+          prev_over=0
+          suite_wait=0
+          recal_field=""
           script=""
           case "$name" in
             ''|.|..|*[!A-Za-z0-9._-]*) ;;
@@ -410,8 +462,35 @@ cmd_judge() {
           esac
           if [[ -n "$script" && -f "$script" && -r "$script" && -x "$script" ]]; then
             for ((attempt = 1; attempt <= REMEASURE_REPS; attempt++)); do
+              # 直前の測り直しが有効な測定で超えたときだけ、負荷が引くのを待ってから測る（judge 全体で 1 度）
+              if [[ "$attempt" -gt 1 && "$prev_over" -eq 1 && "$waited_any" -eq 0 && "$wait_sec" -gt 0 ]]; then
+                printf '時間予算: %s の 1 回目の測り直しが上限を超えたので、%d 秒待ってから 2 回目を測ります\n' "$name" "$wait_sec" >&2
+                waited_any=1
+                if sleep "$wait_sec"; then
+                  suite_wait="$wait_sec"
+                else
+                  # 待てなかった回に wait= を名乗らない（観測行は実際に待った秒数だけを出す）
+                  echo "⚠ 時間予算: 待ち（sleep ${wait_sec}）が失敗しました。待たずに 2 回目を測ります" >&2
+                fi
+                # 1 周の直後に測った較正値は同じ負荷で伸びていることがある。そのまま待った後の測定を
+                # 割ると正規化した値が小さく出て予算が緩むので、待った後に較正も測り直す（固定値の fixture は除く）
+                if [[ -z "${FF_TIME_BUDGET_CALIBRATION_MS:-}" ]]; then
+                  if ! recal="$(cmd_calibrate)"; then
+                    echo "✗ 時間予算: 測り直しの前の待ちの後に較正を測れませんでした。正規化できないので判定しません" >&2
+                    return 2
+                  fi
+                  now="$recal"
+                  recal_field=" recal=${recal}ms"
+                fi
+              fi
+              prev_over=0
               tries="$attempt"
-              if cand_ms="$(remeasure_suite "$tests_dir" "$name")"; then
+              if cand_line="$(remeasure_suite "$tests_dir" "$name")"; then
+                cand_ms=""
+                cand_user=""
+                cand_sys=""
+                IFS=$'\t' read -r cand_ms cand_user cand_sys < <(printf '%s\n' "$cand_line") || continue
+                case "$cand_ms" in ''|*[!0-9]*) continue ;; esac
                 eval_out="$(budget_eval_ms "$cand_ms" "$ref" "$now" "$lim")" || continue
                 cand_over=""
                 cand_raw=""
@@ -421,59 +500,71 @@ cmd_judge() {
                   continue
                 fi
                 valid_tries=$((valid_tries + 1))
-                if [[ -z "$min_ms" || "$cand_ms" -lt "$min_ms" ]]; then
+                cpu_detail="${cpu_detail}${cpu_detail:+,}${cand_user:--}u+${cand_sys:--}s"
+                # 最小値は正規化した値で選ぶ（待ちの後に較正を測り直した回は、測り直しごとに割る較正値が違う）。
+                # 上限内に収まった回はそれを報告する（整数へ丸めた比較で、超えた回が残らないように）
+                cand_key=$((cand_ms * 10#$ref / 10#$now))
+                if [[ "$cand_over" == "0" || -z "$min_key" || "$cand_key" -lt "$min_key" ]]; then
                   min_ms="$cand_ms"
+                  min_key="$cand_key"
                   min_raw="$cand_raw"
                   min_norm="$cand_norm"
+                  min_now="$now"
                 fi
                 if [[ "$cand_over" == "0" ]]; then
                   passed_within=1
                   break
                 fi
+                prev_over=1
               fi
             done
           fi
+          wait_note=""
+          [[ "$suite_wait" -eq 0 ]] || wait_note="、2 回目の前に ${suite_wait} 秒待機"
           if [[ "$passed_within" -eq 1 ]]; then
-            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=ok\n' \
-              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries"
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=ok wait=%ds%s cpu=%s\n' \
+              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries" "$suite_wait" "$recal_field" "$cpu_detail"
           elif [[ -n "$min_ms" ]]; then
             over=$((over + 1))
-            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=over\n' \
-              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries"
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=over wait=%ds%s cpu=%s\n' \
+              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries" "$suite_wait" "$recal_field" "$cpu_detail"
             if [[ "$valid_tries" -eq "$tries" ]]; then
-              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回の最小値、元の実測 %s 秒 / 生 %s 秒）\n' \
-                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$now" "$tries" "$orig_norm" "$orig_raw" >&2
+              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回の最小値、元の実測 %s 秒 / 生 %s 秒%s）\n' \
+                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$min_now" "$tries" "$orig_norm" "$orig_raw" "$wait_note" >&2
             else
-              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回中 %d 回有効の最小値、元の実測 %s 秒 / 生 %s 秒）\n' \
-                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$now" "$tries" "$valid_tries" "$orig_norm" "$orig_raw" >&2
+              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回中 %d 回有効の最小値、元の実測 %s 秒 / 生 %s 秒%s）\n' \
+                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$min_now" "$tries" "$valid_tries" "$orig_norm" "$orig_raw" "$wait_note" >&2
             fi
           elif [[ "$tries" -eq 0 ]]; then
             over=$((over + 1))
-            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=unavailable limit=%ss tries=0 result=over\n' \
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=unavailable limit=%ss tries=0 result=over wait=0s\n' \
               "$name" "$orig_raw" "$orig_norm" "$lim"
             printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直しの対象を実行できないため元の実測で判定）\n' \
-              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" >&2
+              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now0" >&2
           else
             over=$((over + 1))
-            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=failed limit=%ss tries=%d result=over\n' \
-              "$name" "$orig_raw" "$orig_norm" "$lim" "$tries"
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=failed limit=%ss tries=%d result=over wait=%ds%s\n' \
+              "$name" "$orig_raw" "$orig_norm" "$lim" "$tries" "$suite_wait" "$recal_field"
             printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回は失敗/skip/計測不能のため元の実測で判定）\n' \
-              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" "$tries" >&2
+              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now0" "$tries" >&2
           fi
         else
           over=$((over + 1))
           printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms）\n' \
-            "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" >&2
+            "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now0" >&2
         fi
         ;;
     esac
   done 3< <(printf '%s\n' "$eval1")
+  # calibration= は 1 周の測定の判定に使った較正値。待ちの後に測り直した回だけ recalibration= を足す
+  recal_field=""
+  [[ -z "$recal" ]] || recal_field=" recalibration=${recal}ms"
   if [[ "$remeasured" -gt 0 ]]; then
-    printf 'time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms remeasured=%d\n' \
-      "$judged" "$over" "$missing" "$now" "$ref" "$remeasured"
+    printf 'time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms remeasured=%d%s\n' \
+      "$judged" "$over" "$missing" "$now0" "$ref" "$remeasured" "$recal_field"
   else
     printf 'time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms\n' \
-      "$judged" "$over" "$missing" "$now" "$ref"
+      "$judged" "$over" "$missing" "$now0" "$ref"
   fi
   if [[ "$missing" -gt 0 ]]; then
     rc=2

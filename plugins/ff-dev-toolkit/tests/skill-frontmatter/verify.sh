@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 空振り検出: 実体の無い github エントリを下限ガードから外す分岐（Issue `#3033`）は、実体の有無を見ずに外さない形へ戻すと、実物の marketplace の該当エントリ（配布専用の別リポジトリから配るもの）が「skills/ がありません」で rc=1（2026-11-26 実測。正常 272 件 pass）。外すのは名簿（scripts/marketplace-external-github.tsv）に宣言した名前だけなので、ff-work-toolkit の生成元を消した写しでは「skills/ がありません」で rc=1（レビュー対応の後に実測）。
-# 空振り検出: 固定表と一括判定器の写しの双方向照合（Issue `#3027`）は、表に行 J を足す（表だけにある組で 1 件失敗）・写しから skill-references-existence を消す（1 件）・写しの suite 名を置換する（1 件）・写しの種別 E の判定関数を消す（判定の無い種別で 1 件）・表から種別 I の行を消す（行数・pin 2 件・判定器だけにある組の 4 件）の 5 変異と、ラベルに「種別」を含む行 J（「新しい検査（種別 C への条件付き追加）」）を表だけに足す変異（見出し行は見出しセルの完全一致で判定するので読み飛ばさない。1 件失敗）の計 6 変異がすべて rc=1。既存の種別 D の行を条件だけ変えて重複させる変異（組の照合では集約されて見えない）も種別の重複照合で rc=1（1 件失敗）。無害なコメント追記 1 件は rc=0（正常 272 件 pass、2026-11-26 実測）。
+# 空振り検出: 固定表と一括判定器の写しの双方向照合（Issue `#3027`）は、表に行 J を足す（表だけにある組で 1 件失敗）・写しから skill-references-existence を消す（1 件）・写しの suite 名を置換する（1 件）・写しの種別 E の判定関数を消す（判定の無い種別で 1 件）・表から種別 I の行を消す（行数・pin 2 件・判定器だけにある組の 4 件）の 5 変異と、ラベルに「種別」を含む行 J（「新しい検査（種別 C への条件付き追加）」）を表だけに足す変異（見出し行は見出しセルの完全一致で判定するので読み飛ばさない。1 件失敗）の計 6 変異がすべて rc=1（測定時は J が未使用の英字だった。2026-12-10 の Issue `#3228` 以降 J は実在の種別なので、同じ変異は未使用の英字で測る）。既存の種別 D の行を条件だけ変えて重複させる変異（組の照合では集約されて見えない）も種別の重複照合で rc=1（1 件失敗）。無害なコメント追記 1 件は rc=0（正常 272 件 pass、2026-11-26 実測）。
 # 空振り検出: 断片内容の条件行Eを消すと208件中2件、条件付き実行例の注記を消すと1件が赤。正常対照と無害なhelperコメントの追加は緑（2026-10-23、変異ハーネス実測）。
 # 空振り検出: 読み直しWARNの規定だけ/最終報告だけを別内容へ変える各変異もrc1で検出（2026-10-24実測、正常210件pass）。
 # 空振り検出: 種別 G の固定表行削除（3 件失敗）・docs-fact-drift 除去（1 件）・adapter-env-isolation-selftest 除去（1 件）・非実在 suite 名置換（2 件、実在照合含む）・既存 M/D 非追加規定削除（1 件）・diff-filter=A を ACMR へ弱める変異（1 件）・実行手順 G コメント削除（1 件）の 7 変異がすべて rc=1、無害追記 1 件のみ rc=0（SURVIVED=0 / FALSE-POSITIVE=0 / NOT-APPLIED=0、正常 227 件 pass、2026-11-14 mutation-harness 実測）。
 # 空振り検出: 種別 H の固定表行削除（3 件失敗）・skip-line-contract の非実在 suite 名置換（2 件、実在照合含む）・既存仕様への非追加規定削除（1 件）・実行手順 H コメント削除（1 件）・手順 6 の削除対象規定除去（1 件）・判定器呼出除去（1 件）・対象なし規定行削除（1 件）・未検査規定行削除（1 件）・出力テンプレート節削除（1 件）の 9 変異がすべて rc=1、無害追記 1 件のみ rc=0（10 件 / detected 9 / green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、正常 238 件 pass、2026-11-18 mutation-harness 実測）。
 # 空振り検出: 一律に 1 分未満とする文を戻す・複数 suite の起動 1 行を消す・種別 C が数分かかる文を消す、の 3 変異がすべて rc=1（各 1 件失敗）。無害なコメント追記 1 件は rc=0（245 件 pass、2026-11-21 実測）。
+# 空振り検出: 種別 J（Issue `#3228`）は、固定表から J の行を消す（4 件失敗）・J の行を消して run-all を C の行へ戻す（5 件）・staged がすべてプラグインの外にある回に回さない理由の箇条を消す（3 件）・実行例の「# J が当たった回だけ」行を消す（1 件）・J の行の ACDMRT を ACDMR へ戻す（1 件）・回す側の箇条から種別変更を消す（1 件）の 6 変異がすべて rc=1、無害な末尾追記 1 件は rc=0（284 件 pass、2026-12-10 macOS 実測）。
 # 空振り検出: suite コマンドの worktree 絶対パス文を相対パスへ戻す・600 秒を安全な上限にできない文を「600 秒で十分」へ変える、の 2 変異がすべて rc=1（各 1 件失敗）。無害なコメント追記 1 件は rc=0（249 件 pass、2026-11-21 実測）。
 # 空振り検出: run-all を親が background で起動する文だけを foreground へ変える・起動 1 行の引用符を外す、の 2 変異がすべて rc=1（各 1 件失敗）。無害なコメント追記 1 件は rc=0（250 件 pass、2026-11-22 実測）。
 # 空振り検出: shellcheck の「foreground で完了を待つ」を「background で起動する」へ変える変異が rc=1（1 件失敗）。無変異は 251 件 pass（2026-11-23 実測）。
@@ -212,14 +213,14 @@ if pre_commit_steps_body="$(section_scope_extract "$PRE_COMMIT_SKILL" "$PRE_COMM
 else
   bad "pre-commit-check — プリフライトの実行手順節を切り出せません（${pre_commit_steps_body}）"
 fi
-check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '種別 C の `run-all` と `shellcheck` は単体でも数分かかる' \
-  '種別 C の run-all と shellcheck は単体でも数分かかる実測'
-check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '種別 C は他の suite と分けて回す' \
-  '種別 C を他の suite と分けて回す起動'
+check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる' \
+  '種別 J の run-all と種別 C の shellcheck は単体でも数分かかる実測'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '種別 C・J は他の suite と分けて回す' \
+  '種別 C・J を他の suite と分けて回す起動'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '1 つでも非 0 なら非 0 で終わる' \
-  '種別 C 以外をまとめたスクリプトは 1 つでも非 0 なら非 0 で終わる'
+  '種別 C・J 以外をまとめたスクリプトは 1 つでも非 0 なら非 0 で終わる'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける' \
-  '種別 C 以外の合計が既定 timeout を超えるときは timeout を明示するか分ける'
+  '種別 C・J 以外の合計が既定 timeout を超えるときは timeout を明示するか分ける'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '親が、手順 6 を実行した worktree で、最初から background で起動し' \
   '親が run-all を手順 6 の worktree で最初から background で起動する'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" 'サブエージェントが回すときは、実測の数分を超える timeout をその呼び出しに明示する。foreground で完了を待つ' \
@@ -231,7 +232,7 @@ check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" 'path を変数に入れ
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" 'worktree のルート（`git rev-parse --show-toplevel` の絶対パス）' \
   'スクリプト内の suite コマンドを手順 6 の worktree ルートからの絶対パスにする'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '終了コードをそのまま `exit` する' \
-  '種別 C のスクリプトは suite の終了コードを丸めずに返す'
+  '種別 C・J のスクリプトは suite の終了コードを丸めずに返す'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" 'foreground の上限 600 秒を安全な上限にはできない' \
   'run-all は foreground の上限 600 秒を安全な上限にできない'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '`run-all` はサブエージェントへ委譲しない' \
@@ -380,6 +381,23 @@ check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '`git diff --cached --na
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '# G が当たった回だけ（新規の tests/<名>/verify.sh が A で無い回は C に追加しない）' \
   '新規 suite で無い回に C へ追加しない実行例'
 
+# 手順 8 の種別 J（ff-dev-toolkit を含む shell の回。Issue `#3228`）。run-all を種別 C から J へ移し、staged が
+# すべてプラグインの外にある回に回さない。行・名指し・回さない理由・条件を依存の宣言から導かない規定・実行例の条件コメントを pin する。
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` |' \
+  '固定表の種別 C がリポジトリ全体の shell に repository-test-contracts と shellcheck を名指しする'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| J. ff-dev-toolkit を含む shell の回（Cへの条件付き追加） | 種別 C に当たり、かつ staged（ACDMRT）に `plugins/ff-dev-toolkit/**` のパスがある回' \
+  '固定表の種別 J（ff-dev-toolkit を含む shell の回の条件付き追加）'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| `run-all` |' \
+  '種別 J が run-all を名指しする'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" 'staged がすべてプラグインの外にある回（他のプラグインのスクリプトだけを変えた回など）には拾える違反が無いので回さない' \
+  '種別 J が staged がすべてプラグインの外にある回に run-all を回さない理由'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '（`*.sh` でなくても、外へ移した削除側でも、symlink への置き換えのような種別変更でも）回す' \
+  '種別 J がプラグインの中の *.sh 以外・外へ移した削除側・種別変更も数える規定'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '条件は依存の宣言から導かず、固定の接頭辞で決める（監視 glob にしない）' \
+  '種別 J の条件を依存の宣言（監視 glob）から導かない規定'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '# J が当たった回だけ（staged がすべてプラグイン ff-dev-toolkit の外にある回は回さない）' \
+  'staged がすべてプラグインの外にある回に run-all を回さない実行例'
+
 # 手順 8 の種別 H（skip 理由行・許容表の変更、OBS-550）。
 PRE_COMMIT_SKIPLINE_HEADING='#### skip 理由行の判定'
 check_pre_commit_shell_step "$PRE_COMMIT_CONSISTENCY_HEADING" '「skip 理由行の判定」も 1) が 0 件でも回す' \
@@ -411,8 +429,8 @@ fi
 # 持たない行があるときは「照合対象ゼロで緑」にならないよう fail-closed で赤にする。
 # 外部コマンドは awk だけを使う（本 suite は一時領域も jq 以外の外部コマンドも要らない
 # 純粋なファイル検査である。here-doc / here-string は一時ファイルを要求するので使わない）。
-# 種別 A〜I（断片内容・fixture consumer・新規 suite・skip 理由行・公開配置の判定）。
-PRE_COMMIT_TABLE_MIN_ROWS=9
+# 種別 A〜J（断片内容・fixture consumer・新規 suite・skip 理由行・公開配置の判定・ff-dev-toolkit の shell）。
+PRE_COMMIT_TABLE_MIN_ROWS=10
 
 # want=rows: データ行数 / want=empty: suite 名を 1 つも持たない行番号 / want=names:
 # 重複除去した suite 名（空白区切り）。いずれも 1 行だけを返す。

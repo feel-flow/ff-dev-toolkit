@@ -43,3 +43,5 @@ ace-setupの更新経路は既存PLAYBOOK本文・ID・配置先を保全する�
 反映確認の機械境界: check-domain-distillation.ts はrepository・PR番号・ACE ID・反映先・期待ルール本文を受け取り、GitHubのMERGED、検証成功、変更対象、merge commitと現行baseの本文/出典を照合する。成功時はJSON receiptを返し、ファイルは変更しない。意味的な仕様承認はこの検査で代替しない。
 
 GitHubチェックが存在しない場合だけ、同じPR headで全件ゲートが機械生成したv1記録を `--local-gate <path>` で指定できる。STATUS=pass・DIRTY=no・head一致・SUITES空・passed正数・失敗/skip/未実行/除外0を必要とする。GATEは対象プロジェクトの全件ゲート名（非空）、MODEは補足情報で空でもよい。記録の生成元は認証しないため、エージェントは対象プロジェクトの実際の全件ゲートが機械生成した記録であることを確認する。手作成した記録は不可。失敗/保留のGitHubチェックを代替しない。反映先の同じ節に当該ACE IDの出典を一意に記載し、出典ACEファイルと一意な見出し/anchorもmerge SHAと現行base SHAで確認する。
+
+導入先の全件ゲートは `record-gate-head.sh` に `--result "passed=N failed=0 skipped=0 not-run=0 excluded=0"` の順で実測件数を渡す。全件成功時の N は成功件数（先頭に 0 を付けない正の整数）。検査名の一覧を渡していた場合はゲート側を修正し、同じ PR head で再実行する。記録の `RESULT=` 行は書き換えない。

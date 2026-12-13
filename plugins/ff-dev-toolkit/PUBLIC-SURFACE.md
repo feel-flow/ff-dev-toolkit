@@ -473,6 +473,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_TEST_PATH_PREFIX`
 - `FF_TEST_STUB_PAYLOAD`
 - `FF_TIME_BUDGET_CALIBRATION_MS`（時間予算の判定 CLI `tests/time-budget/budget.sh` へ較正値を固定して渡す fixture 用の口。`run-all.sh` はゲートの判定でこれを落とす）
+- `FF_TIME_BUDGET_REMEASURE_WAIT_SEC`（同じ CLI の、2 回目の単独測り直しの前に待つ秒数［既定 120］を差し替える fixture 用の口。0 は待たない。予算は緩まないのでゲートの判定でも落とさない）
 - `FF_TIMEOUT_REASON_EXIT_TRAP`
 - `FF_TIMEOUT`
 - `FF_TO`

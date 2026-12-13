@@ -44,6 +44,10 @@
 #                  （`UNVERIFIED_STEPS=`。行は値が無くても常に書く）。名前にコロンを含んでよい
 #                  （`test:review-cli-config`）。CR/LF は `--suites` と同じく空白へ畳む。
 #                  畳んだあとに名前が残らなければ記録しない。
+#   --result       domain の --local-gate に使う全件ゲートは、検査名の一覧ではなく
+#                  "passed=N failed=0 skipped=0 not-run=0 excluded=0" の順で実測件数を渡す。
+#                  N は先頭に 0 を付けない正の整数。失敗・省略などがあれば実数を記録し、
+#                  その記録は反映確認に使わない。記録器自体は書式を検査しない。
 #   --expect-head  ゲート開始時の HEAD。現在の HEAD と違えば**記録しない**。
 #                  長時間のゲートは実行中に HEAD が動きうる（別セッションの commit、
 #                  自分の commit）。終了時の HEAD をそのまま書くと、suite が一度も

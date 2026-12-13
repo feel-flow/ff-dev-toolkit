@@ -12,6 +12,7 @@
 # 空振り検出: 入口の「ファイルが無い」分岐を外した写しを与えると、「構成ファイルを読めない入口が削除前に止まっていない（mode=missing）」の 1 件だけが赤になる（2026-10-21 実測。成功は残り全部。判定は exit 1 のまま、針「がありません」が外れ、次の分岐の「が 0 バイトです」になる。削除へは進まない）。
 # 空振り検出: merge-cleanup-local.sh の WT_MERGED_MATCH != 1 ガードを `if false; then` に無効化した変異では、46.3 / 46.3b / 46.8 / 46.11a (GUARDS_OK=0) / 46.11b (先祖 OID 不一致) / 46.11c (mutant 対照) の 6 件が失敗し rc=1 になる（2026-11-14 macOS 実測、`#2791`）。
 # 空振り検出: 未追跡計画書ガード案内（32.13a〜32.13h、Issue `#3034`）は、計画書のみ（空白・日本語名・core.quotePath=true・status.showUntrackedFiles=no 含む）・検出パス限定除外による Step 3 保護・単引用符含む既存除外値の安全引用・外ファイル / 非 .md / サブディレクトリ / `.md` 単体 / staged / stderr 警告の fail-closed を固定し、`guarded_status_untracked_plans_only` を常時偽にする変異写し（32.13h）で 2 択が消えることを本 suite 内で常時実測する（2026-11-27 macOS 実測）。
+# 空振り検出: Step 5 の clean の確認を素の `git status --porcelain` へ戻した変異では、43b.1（対象 PR の worktree）と 43b.2（claude agent ロックの worktree）の 2 件が赤になる。設定 no で素の status が未追跡ファイルを出さない前提も同じ run で実測する（2026-12-11 Linux / git 実測、Issue `#3224`）。
 # worktree一覧の不在・空・警告とremote照合失敗はfixtureでskip理由と残存を実測する。
 #
 # 一時 git リポジトリ（bare origin + clone）と mock gh で以下を検証する:
@@ -139,6 +140,9 @@
 #  36. (43.x / Issue 914) マージ済みエージェント worktree（(名前, OID) が MERGED head と
 #      一致 + claude agent ロック + untracked は .review-results のみ）は unlock + 削除
 #      して PARTIAL にしない。条件が 1 つでも欠ければ従来どおり保護する
+#  36b. (43b.x / Issue 3224) status.showUntrackedFiles=no でも、未追跡ファイルを持つ
+#      対象 PR の worktree と claude agent ロックの worktree は「未コミット変更あり」で残し、
+#      clean なマージ済み worktree は従来どおり削除する
 #  37. (44.x / Issue 758 / 749) 呼び出し元が base でも PR head でもないブランチにいる
 #      場合は switch せずに掃除を完遂し、base 保持 worktree は報告のみ（detach しない）。
 #      dirty でも中断せず、未実施項目（base 復帰・pull）をサマリーで名指しする

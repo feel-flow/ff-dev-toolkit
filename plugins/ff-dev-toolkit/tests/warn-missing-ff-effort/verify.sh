@@ -8,7 +8,8 @@
 #
 # 空振り検出: 警告句 ff-effort ブロックがありません を hook から消すと、検査本文の前に rc=1 で止まる（2026-10-30 実測: 句の不在で rc=1）。
 # 空振り検出: hook ファイルの不在と読取不能（chmod a-r）は、検査本文に入る前に rc=1 で止まる（2026-10-30 実測: 不在 rc=1、chmod a-r rc=1）。
-# 空振り検出: ff_branch_hash_hint の呼び出しを外すと `#` の案内の検査 5 件が赤になる（2026-11-05 実測）。
+# 空振り検出: hook の ff_branch_hash_hint 呼び出し（案内の候補の有無の確認）を外すと `#` の案内の検査 15 件が赤になる（2026-12-09 再実測。2026-11-05 の初回は 5 件）。
+# 空振り検出: 案内する名前はガードの走査（tests/lib/branch-name-scan.sh の ff_branch_name_hints）が決める。次の 5 変異がそれぞれ赤になる（2026-12-09 実測、Issue `#3215`）: ガードが通す名前かを確かめずに集める 16 件・解決した作業先を捨てて呼び出し時の cwd の規約で判定する 11 件・宣言ファイルを読めない回と作業先を確定できない回も案内する 2 件・hook がガードの走査を通さず候補を素通しする（修正前の挙動）19 件・走査へガードと違う cwd（存在しなければ pwd）を渡す 1 件。
 # 空振り検出: /knowledge-lookup ベース案内削除・同セッション ACE 参照削除・既束縛 SHA 除外削除・不正 session_id 拒否削除・dangling symlink 拒否削除・knowledge-commit.sh 側記録呼び出し削除・lookup 側 symlink ガード削除の 7 変異を mutation-harness.sh で実測し、全 7 件 detected（SURVIVED 0 / NOT-APPLIED 0、対照 PASS=117 FAIL=0。2026-11-21 実測）。
 set -euo pipefail
 
@@ -446,6 +447,193 @@ if [ -f "$GROK_SHIM" ]; then
   assert_hint 'grok の入力もシム経由で同じ案内を出す' 'feature/#274-x'
 else
   bad "シムがありません: ${GROK_SHIM}"
+fi
+
+# ---- 案内する名前は branch-name ガードを通るものだけ（Issue `#3215`） ----
+# 案内の候補（ff_branch_hash_hint）は種類を見ないので、ガードが止める release/#… も作る。
+# 案内と同じ名前で `git branch -m` したときにガードが止めないことを、ガード hook を実際に通して確かめる。
+GUARD="$PLUGIN_ROOT/hooks/guard-branch-name.sh"
+GOUT=""
+run_guard() { # <command> <cwd>
+  GOUT="$(jq -n --arg c "$1" --arg d "$2" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d, hook_event_name:"PreToolUse"}' \
+    | env PATH="$WITH_GH" HOME="$FAKE_HOME" FF_DEV_TOOLKIT_STATE_DIR="$TEST_STATE_DIR" bash "$GUARD" 2>/dev/null)" || true
+}
+guard_denies() {
+  printf '%s' "$GOUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1
+}
+hinted_name() {
+  local ctx
+  ctx="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null)" || ctx=""
+  case "$ctx" in
+    *'Issue の作業なら '*' の形にしてください'*) ;;
+    *) return 0 ;;
+  esac
+  ctx="${ctx#*Issue の作業なら }"
+  printf '%s' "${ctx%% の形にしてください*}"
+}
+if [ ! -f "$GUARD" ]; then
+  bad "ガード hook がありません: ${GUARD}"
+else
+  # 対照: 絞り込む前の候補 release/#8435-auth-screens をガードが止める（ガードが生きていて、この環境で判定している）
+  run_guard 'git branch -m release/#8435-auth-screens' "$TEST_TMP"
+  if guard_denies; then
+    ok '対照: ガードは release/#… を止める'
+  else
+    bad "対照: ガードが release/#… を止めない（往復の検査が空振りする） out=[${GOUT}]"
+  fi
+  run_hook PostToolUse Bash 'git switch -c release/8435-auth-screens origin/main' "$WITH_GH"
+  assert_silent 'release/<番号>-… ではガードの止める release/#… を案内しない'
+  run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH"
+  assert_hint 'feature/<番号>-… は従来どおり # 付きの形を案内する' 'feature/#123-foo'
+  # 往復: 案内が出た名前は、その名前への git branch -m がガードに止められない
+  hinted_count=0
+  for name in feature/123-foo fix/404-page hotfix/9-x chore/77-x docs/8-y test/3-z \
+    release/8435-auth-screens release/1-x feat/12-x bugfix/13-y foo/5-y knowledge/14-x; do
+    run_hook PostToolUse Bash "git switch -c ${name}" "$WITH_GH"
+    hint="$(hinted_name)"
+    [ -n "$hint" ] || continue
+    hinted_count=$((hinted_count + 1))
+    run_guard "git branch -m ${hint}" "$TEST_TMP"
+    if guard_denies; then
+      bad "案内した名前をガードが止める: ${name} → ${hint} out=[${GOUT}]"
+    else
+      ok "案内した名前はガードを通る: ${name} → ${hint}"
+    fi
+  done
+  if [ "$hinted_count" -ge 6 ]; then
+    ok "往復の検査が案内 ${hinted_count} 件を通した"
+  else
+    bad "往復の検査で案内が ${hinted_count} 件しか出ない（6 件以上を期待。検査が空振りしている）"
+  fi
+  if command -v git >/dev/null 2>&1; then
+    # shellcheck source=../lib/git-fixture.sh
+    . "$PLUGIN_ROOT/tests/lib/git-fixture.sh"
+    # 宣言ファイルが `#` を許さないリポジトリでは、# 付きの形を案内しない
+    POL_REPO="$TEST_TMP/policy-no-hash"
+    ff_git_fixture_init "$POL_REPO" "Test Runner" "test-runner@feelflow.local" >/dev/null
+    mkdir -p "$POL_REPO/.github"
+    printf '%s\n' '{"version":1,"allow_patterns":["^feature/[0-9]+-[a-z0-9-]+$"]}' > "$POL_REPO/.github/ff-branch-name.json"
+    run_guard 'git branch -m feature/#123-foo' "$POL_REPO"
+    if guard_denies; then
+      ok '対照: 宣言ファイルのリポジトリでガードは feature/#… を止める'
+    else
+      bad "対照: 宣言ファイルのリポジトリでガードが feature/#… を止めない out=[${GOUT}]"
+    fi
+    run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH" "$POL_REPO"
+    assert_silent '宣言ファイルが # を許さないリポジトリでは # 付きの形を案内しない'
+    # 宣言ファイルが不正な回は、通るかを確かめられないので案内しない（宣言を直すと止まる名前を勧めない）
+    BAD_REPO="$TEST_TMP/policy-invalid"
+    ff_git_fixture_init "$BAD_REPO" "Test Runner" "test-runner@feelflow.local" >/dev/null
+    mkdir -p "$BAD_REPO/.github"
+    printf '%s\n' '{' > "$BAD_REPO/.github/ff-branch-name.json"
+    run_hook PostToolUse Bash 'git switch -c release/8435-auth-screens' "$WITH_GH" "$BAD_REPO"
+    assert_silent '宣言ファイルが不正なリポジトリでは release/#… を案内しない'
+    run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH" "$BAD_REPO"
+    assert_silent '宣言ファイルが不正なリポジトリでは feature/#… も案内しない'
+    # 作業先を静的に確定できない回（移動先が実行時の変数）も、通るかを確かめられないので案内しない
+    run_hook PostToolUse Bash 'cd "$REPO_FROM_ENV" && git switch -c feature/123-foo' "$WITH_GH"
+    assert_silent '作業先を確定できない区間では案内しない'
+    # 作業先はガードと同じ走査で決める: hook の cwd（既定規約）から # を許さないリポジトリへ移った区間では案内しない
+    HOME_POL="$FAKE_HOME/pol"
+    ff_git_fixture_init "$HOME_POL" "Test Runner" "test-runner@feelflow.local" >/dev/null
+    mkdir -p "$HOME_POL/.github"
+    cp "$POL_REPO/.github/ff-branch-name.json" "$HOME_POL/.github/ff-branch-name.json"
+    HINT_FROM='switch -c feature/123-foo'
+    HINT_TO='branch -m feature/#123-foo'
+    for c in "cd ${POL_REPO} && git switch -c feature/123-foo" \
+      "( cd ${POL_REPO}; git switch -c feature/123-foo )" \
+      "{ cd ${POL_REPO}; git switch -c feature/123-foo; }" \
+      "builtin cd ${POL_REPO} && git switch -c feature/123-foo" \
+      "git --git-dir=${POL_REPO}/.git --work-tree=${POL_REPO} switch -c feature/123-foo" \
+      "GIT_DIR=${POL_REPO}/.git GIT_WORK_TREE=${POL_REPO} git switch -c feature/123-foo" \
+      'git -C ~/pol switch -c feature/123-foo' \
+      'cd "$HOME/pol" && git switch -c feature/123-foo'; do
+      run_hook PostToolUse Bash "$c" "$WITH_GH"
+      assert_silent "移動先の規約で判定し、# を許さない移動先では案内しない: ${c}"
+      # 対照: 同じ文脈での # 付きへの改名をガード自身が止める（無音の期待がガードの判定に当たっていること）
+      gc="${c/"$HINT_FROM"/$HINT_TO}"
+      run_guard "$gc" "$TEST_TMP"
+      if guard_denies; then
+        ok "対照: 同じ文脈でガードは # 付きへの改名を止める: ${gc}"
+      else
+        bad "対照: 同じ文脈でガードが # 付きへの改名を止めない（無音の検査が空振りする）: ${gc} out=[${GOUT}]"
+      fi
+    done
+    # export した GIT_DIR は、ガードの判定に従う（追うかどうかはガードの範囲）。案内が出るなら同じ文脈で通ること
+    for pre in "export GIT_DIR=${POL_REPO}/.git GIT_WORK_TREE=${POL_REPO};" "export GIT_DIR=${POL_REPO}/.git;"; do
+      run_hook PostToolUse Bash "${pre} git switch -c feature/123-foo" "$WITH_GH"
+      hint="$(hinted_name)"
+      if [ -z "$hint" ]; then
+        ok "export の文脈で案内しない: ${pre}"
+        continue
+      fi
+      run_guard "${pre} git branch -m ${hint}" "$TEST_TMP"
+      if guard_denies; then
+        bad "export の文脈で案内した名前を、同じ文脈でガードが止める: ${pre} ${hint} out=[${GOUT}]"
+      else
+        ok "export の文脈で案内した名前は、同じ文脈でガードを通る: ${pre} ${hint}"
+      fi
+    done
+    # 入力の cwd が存在しない回も、走査へはガードと同じ cwd を渡す（hook のプロセスの pwd の規約で判定しない）
+    pushd "$POL_REPO" >/dev/null
+    run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH" "$TEST_TMP/no-such-dir"
+    hint="$(hinted_name)"
+    run_guard "git branch -m feature/#123-foo" "$TEST_TMP/no-such-dir"
+    popd >/dev/null
+    if guard_denies; then
+      bad "対照: 存在しない cwd でガードが feature/#… を止める（この検査の前提が崩れた） out=[${GOUT}]"
+    elif [ "$hint" = 'feature/#123-foo' ]; then
+      ok '存在しない cwd でも、ガードが通す名前を案内する（hook の pwd の規約で黙らない）'
+    else
+      bad "存在しない cwd で、ガードが通す名前を案内しない（hook の pwd の規約で判定している） hint=[${hint}] out=[${OUT}]"
+    fi
+    # GIT_DIR だけの回は git の規則で作業ツリーが cwd 側になり、ガードもその規約で判定する。案内が出るなら、
+    # 同じ文脈での改名をガードが通すこと（案内とガードが同じ判定であることの往復）
+    run_hook PostToolUse Bash "GIT_DIR=${POL_REPO}/.git git switch -c feature/123-foo" "$WITH_GH"
+    hint="$(hinted_name)"
+    if [ -z "$hint" ]; then
+      bad "GIT_DIR だけの回に案内が出ない（作業ツリーは cwd 側で既定規約のはず） out=[${OUT}]"
+    else
+      run_guard "GIT_DIR=${POL_REPO}/.git git branch -m ${hint}" "$TEST_TMP"
+      if guard_denies; then
+        bad "GIT_DIR だけの回に案内した名前を、同じ文脈でガードが止める: ${hint} out=[${GOUT}]"
+      else
+        ok "GIT_DIR だけの回に案内した名前は、同じ文脈でガードを通る: ${hint}"
+      fi
+    fi
+    # 逆向き: # を許さないリポジトリ（hook の cwd）から既定規約の場所へ移った区間では案内する（抑止ではなく追跡）
+    run_hook PostToolUse Bash "cd ${TEST_TMP} && git switch -c feature/123-foo" "$WITH_GH" "$POL_REPO"
+    assert_hint '既定規約の移動先では cwd が # を許さなくても案内する' 'feature/#123-foo'
+    run_hook PostToolUse Bash "git -C ${TEST_TMP} switch -c feature/123-foo" "$WITH_GH" "$POL_REPO"
+    assert_hint 'git -C の移動先でも同じ' 'feature/#123-foo'
+    # 同じ名前を cd の前後で作っても、前の区間（既定規約）の案内は残る
+    run_hook PostToolUse Bash "git switch -c feature/123-foo && cd ${POL_REPO} && git switch -c feature/123-foo" "$WITH_GH"
+    assert_hint '後ろの区間の同名ブランチは前の区間の案内を消さない' 'feature/#123-foo'
+    # 対照: cd が後ろにあるだけなら、その前の git は hook の cwd の規約で判定して案内する
+    run_hook PostToolUse Bash "git switch -c feature/123-foo && cd ${POL_REPO}" "$WITH_GH"
+    assert_hint '対照: 後ろの cd は前の区間の案内を止めない' 'feature/#123-foo'
+  else
+    bad 'git が無いため宣言ファイルの検査を実施できません'
+  fi
+  # 判定ヘルパを読めない回は、通るかを確かめられないので案内しない
+  HELPERLESS="$TEST_TMP/helperless"
+  mkdir -p "$HELPERLESS/tests/lib"
+  cp -R "$PLUGIN_ROOT/hooks" "$PLUGIN_ROOT/scripts" "$HELPERLESS/"
+  for lib in heredoc-strip.sh review-shell-lex.sh shell-cwd-track.sh branch-name-scan.sh; do
+    cp "$PLUGIN_ROOT/tests/lib/${lib}" "$HELPERLESS/tests/lib/"
+  done
+  SAVED_TARGET="$TARGET"
+  TARGET="$HELPERLESS/hooks/warn-missing-ff-effort.sh"
+  run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH"
+  assert_hint '対照: 隔離コピーでも判定ヘルパがあれば案内する' 'feature/#123-foo'
+  rm -f "$HELPERLESS/tests/lib/branch-name-scan.sh"
+  run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH"
+  assert_silent '判定ヘルパを読めないときは案内しない'
+  cp "$PLUGIN_ROOT/tests/lib/branch-name-scan.sh" "$HELPERLESS/tests/lib/"
+  rm -f "$HELPERLESS/tests/lib/review-shell-lex.sh"
+  run_hook PostToolUse Bash 'git switch -c feature/123-foo' "$WITH_GH"
+  assert_silent '判定ヘルパの依存（字句解析）を読めないときも案内しない'
+  TARGET="$SAVED_TARGET"
 fi
 
 # ---- 同一セッション ACE 知見の記録・束縛・参照（実 git リポジトリで検証） ----

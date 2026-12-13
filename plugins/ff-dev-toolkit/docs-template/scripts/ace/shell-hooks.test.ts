@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { verifyLocalGateRecord } from "./check-domain-distillation";
 
 type ShellHookTestLayout = {
   readonly executionRoot: string;
@@ -211,6 +212,27 @@ exit 99
 function writeDateStub(bin: string, body: string): void {
   writeExecutable(join(bin, "date"), body);
 }
+
+it.skipIf(TEST_LAYOUT === null)(`record-gate-head.sh → --local-gate${SKIP_SUFFIX}`, () => {
+  const cwd = makeTempDir("ace-local-gate-");
+  const options = { cwd, env: sanitizedEnv({ FF_GATE_RECORD_IGNORE_UNTRACKED: "scratch.txt" }), timeout: PROCESS_TIMEOUT_MS };
+  execFileSync("git", ["init", "-q"], options);
+  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "init", "--allow-empty"], options);
+  const head = execFileSync("git", ["rev-parse", "HEAD"], options).toString().trim();
+  writeFileSync(join(cwd, "scratch.txt"), "local");
+  const recorder = resolve(TEST_LAYOUT!.docsTemplateRoot, "../scripts/record-gate-head.sh");
+  const path = join(cwd, ".git", "gate-record");
+  const result = "passed=2 failed=0 skipped=0 not-run=0 excluded=0";
+  execFileSync("bash", [recorder, "--record", path, "--gate", "project", "--status", "pass",
+    "--expect-head", head, "--result", result], options);
+  const record = readFileSync(path, "utf8");
+  const lines = record.trimEnd().split(/\r?\n/u);
+  expect(lines).toEqual(expect.arrayContaining([
+    "IGNORE_UNTRACKED_PATTERNS=scratch.txt", "IGNORED_UNTRACKED_COUNT=1", "IGNORED_UNTRACKED=scratch.txt",
+    "STALE_ONLY_FAILED=", "COVERS_DIFF=", "UNVERIFIED_STEPS=",
+  ]));
+  expect(verifyLocalGateRecord(record, head)).toMatchObject({ gate: "project", commit: head, result });
+}, TEST_TIMEOUT_MS);
 
 describe.skipIf(TEST_LAYOUT === null)(`post-merge.ace.sample.sh${SKIP_SUFFIX}`, () => {
   it("git rev-parse --show-toplevel が失敗したら runner 欠落扱いで握り潰さず fail-loud に失敗する", () => {

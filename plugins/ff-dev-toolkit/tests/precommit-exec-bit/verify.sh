@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 空振り検出: 対の selftest 統合（Issue `#3194`、対照 261/0）。precommit-suites.sh の selftest_pairs_list 呼び出しを外す変異は PS 9a〜9d7b・9d5 の 21 件以上が赤（rc=1）、判定エラー（rc=2）を none（rc=1）へ倒す変異は PS 9d1〜9d6・9d5 が赤（rc=1）、precommit-selftest-pairs.sh の接尾辞を -invalid へ変える変異は PS 9a〜9d6 が赤（rc=1）。対が導出されない異常入力（diff --cached --raw の失敗・書式不正・短縮 OID・未解決衝突・lib 不在・件数不一致・契約外行/..・未 stage 編集/未追跡/未 stage 削除・実行前後の consumer/対改変・skip 判定 awk 失敗・CRLF/stderr 連結 SKIP）はいずれも rc=2（2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 固定表の種別 C から repository-test-contracts を外す変異で、プラグイン外の shell のみを stage した PS 1e を含む 6 件が赤（無変異 235 件 pass、2026-11-29 macOS）。
+# 空振り検出: 種別 J（Issue `#3228`。run-all を、種別 C に当たり staged（ACDMRT）にプラグイン ff-dev-toolkit の中のパスがある回だけに当てる）は無変異 270/0。J を常に偽にする変異で PS 1・1d・1g×3・1h・1h3・1h4・3 系など 19 件、C に当たる条件を外す変異で 1h2・5 の 2 件、C に当たれば当てる（位置を問わない）変異で 1e2・1f の 2 件、中の *.sh だけに限る変異で 1h・1h3・1h4 の 3 件、削除と種別変更を数えない（ACMR）変異で 1h3・1h4 の 2 件、種別変更だけを数えない（ACDMR）変異で 1h4 の 1 件、接頭辞の末尾 / を外す変異と先頭固定を外す変異でそれぞれ 1f の 1 件が赤（各 rc=1。2026-12-10 macOS / bash 3.2 実測、各変異の bash 構文 rc 0）。外だけの回は run-all の不在に加えて C の 2 行と件数（run 2 / ran 2 本）を同じ回に要求し、出力が空の回を緑にしない。
 #
 # /pre-commit-check 手順 8 の lib 由来の先行検査を隔離 git fixture で直接叩く。
 #   - 実行ビット検査（tests/lib/exec-bit-guard.sh の exec_bit_scan。Issue `#1741` / bundle `#1758` / OBS-206）

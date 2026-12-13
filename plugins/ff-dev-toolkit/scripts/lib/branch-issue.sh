@@ -69,8 +69,9 @@ ff_branches_of_issue() {
 }
 
 # `<type>/<番号>-…` の形なら、`#` を足した名前を _branch_hash_hint へ置く（該当しなければ空）。
-# `fix/404-page` のように形だけでは Issue 番号と区別できない名前も候補になる。注意は止めないので、
-# 誤って案内しても作業を妨げない。常に rc 0。
+# `fix/404-page` のように形だけでは Issue 番号と区別できない名前も候補になる。種類（release など）や
+# リポジトリの宣言ファイルは見ないので、候補が branch-name ガードを通るとは限らない。利用者へ勧める側は
+# tests/lib/branch-name-scan.sh の ff_branch_name_hints を通す（Issue `#3215`）。常に rc 0。
 ff_branch_hash_hint() {
   _branch_hash_hint=""
   local re='^([A-Za-z0-9_.-]+)/([0-9]+)([-_/].*)?$'

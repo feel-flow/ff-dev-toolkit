@@ -19,6 +19,12 @@
 #       （action = create | rename | push | push-refspec、source = default | origin-head | worktree）
 #       （補助通知がある場合は `note\t<message>` 行も続けて出す）
 #     note の 2 行目は解析・宣言読込・リポジトリ特定できなかった理由。rc は常に 0。
+#   ff_branch_name_hints <command> <cwd>
+#     ff_branch_name_judge と同じ走査（字句解析・cwd 追跡・作業先の解決）で、作成・改名するブランチごとに
+#     その作業先のポリシーで通る `#` 付きの名前（ff_branch_hash_hint の候補）を `<branch>\t<hint>` の行で
+#     出す（hooks/warn-missing-ff-effort.sh の案内用。Issue `#3215`）。通る名前が無い・作業先やポリシーを
+#     確定できないブランチは出さない。区間先頭の ACK は見ない（案内した名前への改名は ACK なしで通す必要が
+#     あるため）。rc は常に 0。
 #
 # 宣言ファイル（リポジトリ固有ルール、.github/ff-branch-name.json）:
 #   解決順: (1) refs/remotes/origin/HEAD:.github/ff-branch-name.json（既定ブランチ正本、blob かつ 4096 B 以下）
@@ -518,47 +524,41 @@ ff_bn_branch_allowed() { # <branch>
   return 1
 }
 
+# 読み込み済みのポリシー（BN_POL_*）で通る `#` 付きの名前だけを _bn_allowed_hint へ置く（無ければ空）。
+# ff_branch_hash_hint の候補をこの判定に通すのは、停止文の修正候補と Issue 番号の案内
+# （ff_branch_name_hints）の両方がここを使うため。案内だけが候補を直に勧めると、ガードの止める
+# 名前（release/#… など）を勧めて食い違う（Issue `#3215`）。常に rc 0。
+ff_bn_allowed_hash_hint() { # <branch>
+  _bn_allowed_hint=""
+  declare -F ff_branch_hash_hint >/dev/null 2>&1 || return 0
+  ff_branch_hash_hint "${1-}"
+  if [ -n "${_branch_hash_hint:-}" ] && ff_bn_branch_allowed "$_branch_hash_hint"; then
+    _bn_allowed_hint="$_branch_hash_hint"
+  fi
+  return 0
+}
+
 # 違反ブランチ名から、現行ポリシーを通過する修正候補を 1 つ組み立てる（無ければ空）
 ff_bn_suggest_branch() { # <branch>
-  local br="${1-}" cand="" rest=""
+  local br="${1-}" cand=""
   case "$br" in
-    feat/*)
-      rest="${br#feat/}"
-      cand="feature/${rest}"
-      if ff_bn_branch_allowed "$cand"; then
-        printf '%s' "$cand"
-        return 0
-      fi
-      if declare -F ff_branch_hash_hint >/dev/null 2>&1; then
-        ff_branch_hash_hint "$cand"
-        if [ -n "${_branch_hash_hint:-}" ] && ff_bn_branch_allowed "$_branch_hash_hint"; then
-          printf '%s' "$_branch_hash_hint"
-          return 0
-        fi
-      fi
-      ;;
-    bugfix/*)
-      rest="${br#bugfix/}"
-      cand="fix/${rest}"
-      if ff_bn_branch_allowed "$cand"; then
-        printf '%s' "$cand"
-        return 0
-      fi
-      if declare -F ff_branch_hash_hint >/dev/null 2>&1; then
-        ff_branch_hash_hint "$cand"
-        if [ -n "${_branch_hash_hint:-}" ] && ff_bn_branch_allowed "$_branch_hash_hint"; then
-          printf '%s' "$_branch_hash_hint"
-          return 0
-        fi
-      fi
-      ;;
+    feat/*) cand="feature/${br#feat/}" ;;
+    bugfix/*) cand="fix/${br#bugfix/}" ;;
   esac
-  if declare -F ff_branch_hash_hint >/dev/null 2>&1; then
-    ff_branch_hash_hint "$br"
-    if [ -n "${_branch_hash_hint:-}" ] && ff_bn_branch_allowed "$_branch_hash_hint"; then
-      printf '%s' "$_branch_hash_hint"
+  if [ -n "$cand" ]; then
+    if ff_bn_branch_allowed "$cand"; then
+      printf '%s' "$cand"
       return 0
     fi
+    ff_bn_allowed_hash_hint "$cand"
+    if [ -n "$_bn_allowed_hint" ]; then
+      printf '%s' "$_bn_allowed_hint"
+      return 0
+    fi
+  fi
+  ff_bn_allowed_hash_hint "$br"
+  if [ -n "$_bn_allowed_hint" ]; then
+    printf '%s' "$_bn_allowed_hint"
   fi
   return 0
 }
@@ -866,12 +866,32 @@ ff_bn_set_repo_ctx() { # <repo_c> <git_dir> <work_tree> <unresolved>
 ff_bn_check_branch() { # <action> <branch> <acked>
   local action="$1" br="$2" acked="$3"
   [ -n "$br" ] || return 0
+  if [ "${BN_COLLECT_HINTS:-0}" -eq 1 ]; then
+    case "$action" in
+      create | rename) ff_bn_collect_hint "$br" ;;
+    esac
+    return 0
+  fi
   [ "$acked" -eq 0 ] || return 0
   ff_bn_load_policy
   [ "$BN_POL_STATE" = "ok" ] || return 0
   if ! ff_bn_branch_allowed "$br"; then
     ff_bn_record_violation "$action" "$br"
   fi
+}
+
+# 案内の収集（ff_branch_name_hints）: いまの作業先のポリシーで通る `#` 付きの名前を BN_HINTS へ足す
+ff_bn_collect_hint() { # <branch>
+  local br="${1-}" pair
+  ff_bn_load_policy
+  [ "$BN_POL_STATE" = "ok" ] || return 0
+  ff_bn_allowed_hash_hint "$br"
+  [ -n "$_bn_allowed_hint" ] || return 0
+  pair="$(ff_bn_sanitize "$br")"$'\t'"$(ff_bn_sanitize "$_bn_allowed_hint")"
+  case $'\n'"${BN_HINTS:-}" in
+    *$'\n'"${pair}"$'\n'*) return 0 ;;
+  esac
+  BN_HINTS="${BN_HINTS:-}${pair}"$'\n'
 }
 
 # git switch の引数（BN_ARG）を解析する
@@ -1943,8 +1963,7 @@ ff_bn_scan_script() { # <script> <depth> [<inh_gd>] [<inh_wt>] [<inh_unres>] [<i
 }
 
 # 公開入口
-ff_branch_name_judge() { # <command> <cwd>
-  local cmd="${1-}" cwd="${2-}"
+ff_bn_reset_scan_state() {
   BN_VIOLATIONS=""
   BN_VIOLATION_KEYS=""
   BN_NOTES=""
@@ -1952,6 +1971,27 @@ ff_branch_name_judge() { # <command> <cwd>
   BN_VLIST_OPS=""
   BN_OR_POOL=""
   BN_IN_OR=0
+  BN_HINTS=""
+  BN_COLLECT_HINTS=0
+}
+
+ff_branch_name_hints() { # <command> <cwd>
+  local cmd="${1-}" cwd="${2-}"
+  ff_bn_reset_scan_state
+  case "$cmd" in
+    *$'\001'*) return 0 ;;
+  esac
+  BN_COLLECT_HINTS=1
+  ff_cwd_init "${cwd:-$PWD}" "$cmd"
+  ff_bn_scan_script "$cmd" 0
+  BN_COLLECT_HINTS=0
+  printf '%s' "$BN_HINTS"
+  return 0
+}
+
+ff_branch_name_judge() { # <command> <cwd>
+  local cmd="${1-}" cwd="${2-}"
+  ff_bn_reset_scan_state
 
   case "$cmd" in
     *$'\001'*)

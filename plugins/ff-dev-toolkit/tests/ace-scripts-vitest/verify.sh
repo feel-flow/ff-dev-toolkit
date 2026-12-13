@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: record-gate-head.sh の実記録を拡張キー未対応のチェッカーに渡すと shell-hooks.test.ts が invalid or duplicate local gate record key で赤（rc=1、2026-12-13 実測）。
 # 空振り検出: 休眠在庫候補（ADR-098、ace-dormant-stock.test.ts 8 件・対照 1148/0）。ace-dormant-stock.ts / ace-refine-report.ts の単独変異 4 種（m1-drop-promote-upper-bound / m2-drop-changelog-activity / m3-drop-domain-safe / m4-drop-dormant-live-filter）は全件赤（SURVIVED 0、2026-11-30 macOS 実測）。
 # 空振り検出: skip拒否除去・陰性fixture不在・空化は本suiteでrc=1。Linuxの通常skip混入もrc=1、修正後Linux/Darwinの開発元は1049/1050件passでskipなし（2026-10-29実測）。
 # 空振り検出: allowlist認識器を厳密shape検査へ戻す変異はVite読込み後にinit再実行の針が赤（rc=1）。check-entry-format正常対照110件pass（2026-10-29実測）。
@@ -29,7 +30,7 @@
 # run-all-depends: docs-template/scripts/ace/ /scripts/ace/
 # run-all-depends: docs-template/.claude/hooks/post-merge.ace.sample.sh docs-template/.claude/agents/ace-capture.md
 # run-all-depends: docs-template/05-operations/deployment/ace-domain.md docs-template/08-knowledge/playbook/
-# run-all-depends: scripts/lib/knowledge-read-acl.ps1
+# run-all-depends: scripts/lib/knowledge-read-acl.ps1 scripts/record-gate-head.sh
 
 set -euo pipefail
 

@@ -4,6 +4,7 @@
  * An optional anchor requires a standalone <a id="anchor"></a> immediately before its ATX heading.
  * --local-gate accepts a project-gate-generated v1 clean/pass exact-head record only when
  * GitHub statusCheckRollup is empty. Never hand-create a record; remote failures cannot be overridden.
+ * The gate must pass --result "passed=N failed=0 skipped=0 not-run=0 excluded=0" (N > 0).
  * This proves GitHub merge/check/content evidence, not business-rule correctness or ACE eligibility.
  */
 import { readFileSync } from "node:fs";
@@ -132,14 +133,18 @@ export function verifySourceEntry(content: string, id: string): void {
 
 /** Consume record-gate-head.sh v1 as data; this does not authenticate its writer. */
 export function verifyLocalGateRecord(content: string, headSha: string) {
-  const keys = ["RECORD_VERSION", "STATUS", "COMMIT", "BRANCH", "DIRTY", "GATE", "MODE", "SUITES", "RESULT", "RECORDED_AT"];
+  const required = ["RECORD_VERSION", "STATUS", "COMMIT", "BRANCH", "DIRTY", "GATE", "MODE", "SUITES", "RESULT", "RECORDED_AT"];
+  // Older v1 writers omit these extensions. Only non-pass records may populate the status details.
+  const statusDetails = ["STALE_ONLY_FAILED", "COVERS_DIFF", "UNVERIFIED_STEPS"];
+  const keys = [...required, ...statusDetails, "IGNORE_UNTRACKED_PATTERNS", "IGNORED_UNTRACKED_COUNT", "IGNORED_UNTRACKED"];
   const values = new Map<string, string>();
   for (const line of content.trimEnd().split(/\r?\n/u)) {
     const match = /^([A-Z_]+)=(.*)$/u.exec(line);
     if (!match || !keys.includes(match[1]) || values.has(match[1])) throw new Error("invalid or duplicate local gate record key");
     values.set(match[1], match[2]);
   }
-  if (values.size !== keys.length || values.get("RECORD_VERSION") !== "1" ||
+  if (required.some(key => !values.has(key)) || values.get("RECORD_VERSION") !== "1" ||
+      statusDetails.some(key => values.get(key)) ||
       values.get("STATUS") !== "pass" || values.get("DIRTY") !== "no" ||
       values.get("COMMIT") !== headSha || !values.get("BRANCH") ||
       !values.get("GATE")?.trim() || values.get("SUITES") !== "") {
@@ -147,7 +152,7 @@ export function verifyLocalGateRecord(content: string, headSha: string) {
   }
   const result = values.get("RESULT") ?? "";
   if (!/^passed=[1-9]\d* failed=0 skipped=0 not-run=0 excluded=0$/u.test(result)) {
-    throw new Error("local gate must verify at least one suite with no failures, skips or exclusions");
+    throw new Error('local gate requires --result "passed=N failed=0 skipped=0 not-run=0 excluded=0" (N > 0)');
   }
   const recordedAt = values.get("RECORDED_AT") ?? "";
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(recordedAt) ||

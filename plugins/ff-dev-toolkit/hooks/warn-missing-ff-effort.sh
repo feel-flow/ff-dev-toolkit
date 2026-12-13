@@ -21,11 +21,14 @@
 # - 知見検索とセッション ACE 案内: ブランチ名から Issue 番号（scripts/lib/branch-issue.sh）を読めたときは、
 #   ff-effort ブロックの有無や gh の有無に関わらず、対象リポジトリごとに 1 回 `/knowledge-lookup` 案内と
 #   同一セッションで記録した確定 ACE 知見 ID（ある場合のみ）を `hookSpecificOutput.additionalContext` へ返す。
-# - `#` だけが欠けた形（`<type>/<n>-<slug>`）は、実測が Issue に紐づかないことを gh の有無に関わらず返す。
+# - `#` だけが欠けた形（`<type>/<n>-<slug>`）は、実測が Issue に紐づかないことと `#` 付きの形を gh の有無に関わらず
+#   返す。勧める名前は branch-name ガードの走査（tests/lib/branch-name-scan.sh の ff_branch_name_hints）で、ガードと同じ
+#   作業先（cd・--git-dir・GIT_DIR=・~ などの解決もガードと同じ）の規約を通るものだけにする（Issue `#3215`）。
 # 記録専用の record-effort-wallclock.sh には出力を足さない（あちらは無出力のまま）。
 #
 # fail-soft: 解析できない形、jq 不在または出力失敗、heredoc 除去の失敗、状態ファイルの検証・読み書き失敗は
-# 本流を止めない（jq 失敗時も無音で exit 0）。新しい環境変数は置かない。
+# 本流を止めない（jq 失敗時も無音で exit 0）。判定ヘルパ（tests/lib の字句解析・cwd 追跡・branch-name-scan.sh）を
+# 読めないときは `#` の案内だけを出さない。新しい環境変数は置かない。
 # bash 3.2（stock macOS）互換。連想配列は使わない。
 
 input=""
@@ -456,20 +459,51 @@ fi
 
 [ -n "$branch_list" ] || exit 0
 
-note=""
+# `#` の案内は、branch-name ガード（hooks/guard-branch-name.sh）の走査そのものに求める。この hook の作業先の
+# 読み取り（`git -C` だけ）で判定すると、cd・--git-dir 等の後でガードと別のリポジトリの規約を使い、ガードが
+# 止める名前（既定規約の release/#… や、宣言ファイルが `#` を許さないリポジトリの名前）を勧める（Issue `#3215`）。
+# 走査は `#` の欠けた候補がある回だけ行い、判定ヘルパを読めなければ確かめられないので案内しない。
+hint_candidate=0
 while IFS= read -r record; do
   [ -n "$record" ] || continue
-  branch_name="${record#*$'\t'}"
-  [ -n "$branch_name" ] || continue
-  ff_branch_hash_hint "$branch_name"
-  [ -n "$_branch_hash_hint" ] || continue
-  line="ブランチ名 ${branch_name} からは Issue 番号を読めないので、経過時間などの実測が Issue に紐づきません。Issue の作業なら ${_branch_hash_hint} の形にしてください（git branch -m で付け替えられます）。"
+  ff_branch_hash_hint "${record#*$'\t'}"
+  if [ -n "$_branch_hash_hint" ]; then
+    hint_candidate=1
+    break
+  fi
+done <<EOF
+$branch_list
+EOF
+hint_pairs=""
+if [ "$hint_candidate" -eq 1 ]; then
+  hint_libs_ok=1
+  for hint_lib in review-shell-lex.sh shell-cwd-track.sh branch-name-scan.sh; do
+    hint_lib="${BASH_SOURCE[0]%/*}/../tests/lib/${hint_lib}"
+    # shellcheck disable=SC1090
+    if [ ! -f "$hint_lib" ] || [ ! -r "$hint_lib" ] || ! . "$hint_lib" 2>/dev/null; then
+      hint_libs_ok=0
+      break
+    fi
+  done
+  if [ "$hint_libs_ok" -eq 1 ] && declare -F ff_branch_name_hints >/dev/null 2>&1; then
+    # 走査へ渡す cwd はガードと同じ取り出し方にする（上の CWD は存在しなければ pwd へ置き換えるので、
+    # そのまま渡すとガードと別のリポジトリの規約で判定しうる）
+    hint_cwd="$(printf '%s' "$input" | jq -r 'if (.cwd | type) == "string" then .cwd else "" end' 2>/dev/null)" || hint_cwd=""
+    hint_cwd="${hint_cwd//$'\r'/}"
+    hint_pairs="$(ff_branch_name_hints "$cmd" "$hint_cwd" 2>/dev/null)" || hint_pairs=""
+  fi
+fi
+
+note=""
+while IFS=$'\t' read -r branch_name hinted; do
+  [ -n "$branch_name" ] && [ -n "$hinted" ] || continue
+  line="ブランチ名 ${branch_name} からは Issue 番号を読めないので、経過時間などの実測が Issue に紐づきません。Issue の作業なら ${hinted} の形にしてください（git branch -m で付け替えられます）。"
   case " $note " in
     *" $line "*) continue ;;
   esac
   note="${note:+$note }$line"
 done <<EOF
-$branch_list
+$hint_pairs
 EOF
 
 missing_list=""

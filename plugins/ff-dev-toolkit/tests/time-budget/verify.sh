@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # time-budget — suite ごとの時間予算（Issue `#3005`・`#3026`。親 `#2989`）の基線・判定 CLI・ランナーへの配線を検査する。
-# 空振り検出: 基線が空（suite の行が 0 件）・形式違反・計測値の無い suite・空の入力を与えると F5 が赤になり、測り直し無効化変異（REMEASURE_REPS=0）で F14g が赤、run-all.sh の --tests-dir 配線除去変異で W11 が赤になる（判定不能・空振りを緑にしない）。
+# 空振り検出: 基線が空（suite の行が 0 件）・形式違反・計測値の無い suite・空の入力を与えると F5 が赤になり、測り直し無効化変異（REMEASURE_REPS=0）で F14g が赤、run-all.sh の --tests-dir 配線除去変異で W11 が赤になる。待ち秒数の差し替え口（FF_TIME_BUDGET_REMEASURE_WAIT_SEC）が 0〜9999 の整数でないと F14n が rc=2 を求め、2 回目の前の待ちを除く変異（budget.sh の sleep 呼び出しの削除）では F14k / F14m / F14o / F14p / F14q / F14r / F14t が赤、待った後の較正の測り直しを外す変異では F14o / F14p / F14q が赤、較正の差し替えが当たらない写しでは F14p / F14q が赤になる（`#3214` で実測。判定不能・空振りを緑にしない）。
 #
 # 判定の正本は tests/time-budget/budget.sh の先頭コメント、運用は docs/04-quality/TESTING.md「suite の時間予算」。
 #
@@ -9,7 +9,9 @@
 #   L2. 実体の基線を、merge-base(origin/HEAD, HEAD) 時点の版から緩めていない
 #       （比較 base を決められない checkout では L2 だけを部分 skip）
 #   F1〜F14. budget.sh の振る舞い（較正は FF_TIME_BUDGET_CALIBRATION_MS で固定して決定的にする。
-#       F14 は超過 suite の単独測り直しの両分岐・最小値・失敗/skip/不正名の fail-closed・変異検出）
+#       F14 は超過 suite の単独測り直しの両分岐・最小値・失敗/skip/不正名の fail-closed・変異検出、
+#       F14k〜F14t は 2 回目の前の待ち［記録用の sleep で確かめる］・待った後の較正の測り直し［差し替えた
+#       較正で決定的に確かめる］・sleep の失敗と、観測行の wait= / recal= / cpu=）
 #   W1〜W9. tests/run-all.sh を写した木（git 管理外の一時領域）で既定一覧を回し、
 #       予算超過・判定不能（計測値の無い通過 suite・基線なし）がゲートを赤にすること、明示引数の
 #       実行は判定しないこと、較正値の差し込み口がゲートの判定では効かないこと、落ちた suite を
@@ -38,6 +40,9 @@ FAIL=0
 PASS=0
 ok() { echo "  ✓ $1"; PASS=$((PASS + 1)); }
 bad() { echo "  ✗ $1" >&2; FAIL=$((FAIL + 1)); }
+# 2 回目の測り直しへ進む既存のケース（F14b・F14b2・F14c など）に、測り直しの前の待ち（既定 120 秒）を
+# 払わせない。待ちそのものは F14k〜F14t が記録用の sleep で確かめる
+export FF_TIME_BUDGET_REMEASURE_WAIT_SEC=0
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ff-time-budget-verify.XXXXXX")" || {
   echo "✗ time-budget: 一時領域を作れません" >&2
@@ -694,6 +699,203 @@ if [[ "$RRC" -eq 0 ]] && [[ "$REL_GCFG" == /*/rm-tests/lib/git-isolated.gitconfi
   ok "F14j: 相対パスの --tests-dir でも GIT_CONFIG_GLOBAL が物理絶対パスへ正規化される"
 else
   bad "F14j: 相対パスの --tests-dir で GIT_CONFIG_GLOBAL が絶対化されていない（rc=${RRC} cfg=${REL_GCFG}）"
+fi
+
+# F14k〜F14o: 2 回目の測り直しの前の待ち（Issue `#3214`）。sleep は外部コマンドなので、PATH の先頭へ
+# 引数を記録して即座に戻る sleep を置き、実時間を待たず・計らずに「何秒待とうとしたか」を確かめる
+SLEEP_BIN="$WORK/sleep-bin"
+mkdir -p "$SLEEP_BIN"
+cat >"$SLEEP_BIN/sleep" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$WORK/sleep.log"
+exit 0
+STUB
+chmod +x "$SLEEP_BIN/sleep"
+sleep_log() { cat "$WORK/sleep.log" 2>/dev/null || true; }
+remeasure_line() { printf '%s\n' "$OUT" | LC_ALL=C awk -v n="$1" '$1 == "time-budget-remeasure:" && $2 == n'; }
+CPU2_RE=' cpu=[0-9.]+u[+][0-9.]+s,[0-9.]+u[+][0-9.]+s$'
+
+rm -f "$WORK/recover.try1" "$WORK/sleep.log"
+run_cli -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B_MIN" --tests-dir "$RM" < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line recover-suite)"
+if [[ "$RC" -eq 0 ]] && [[ "$(sleep_log)" == "120" ]] \
+  && [[ "$_line" == *" tries=2 result=ok wait=120s cpu="* ]] && [[ "$_line" =~ $CPU2_RE ]]; then
+  ok "F14k: 1 回目の測り直しが有効な測定で超えたら、2 回目の前に既定 120 秒待ち、観測行に wait=120s と測り直しごとの user / sys を出す"
+else
+  bad "F14k: 2 回目の前の既定の待ちが無い、または観測行の wait= / cpu= が無い（rc=${RC} sleep=$(sleep_log)）: ${_line} ${ERR}"
+fi
+
+rm -f "$WORK/flaky.try1" "$WORK/sleep.log"
+run_cli FF_TIME_BUDGET_REMEASURE_WAIT_SEC=7 FF_TIME_BUDGET_CALIBRATION_MS=150 PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B" --tests-dir "$RM" < <(printf 'flaky-suite\t0m20.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line flaky-suite)"
+if [[ "$RC" -eq 0 ]] && [[ -z "$(sleep_log)" ]] && [[ "$_line" == *" tries=2 result=ok wait=0s cpu="* ]]; then
+  ok "F14l: 1 回目の測り直しが失敗した suite は待たずに 2 回目を測る（wait=0s）"
+else
+  bad "F14l: 失敗した 1 回目の後に待った、または wait=0s が無い（rc=${RC} sleep=$(sleep_log)）: ${_line} ${ERR}"
+fi
+
+rm -f "$WORK/recover.try1" "$WORK/minfirst.try1" "$WORK/sleep.log"
+run_cli FF_TIME_BUDGET_REMEASURE_WAIT_SEC=5 FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B_MIN" --tests-dir "$RM" \
+  < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\nmin-first-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line recover-suite)"
+_line2="$(remeasure_line min-first-suite)"
+if [[ "$RC" -eq 1 ]] && [[ "$(sleep_log)" == "5" ]] \
+  && [[ "$_line" == *" tries=2 result=ok wait=5s cpu="* ]] \
+  && [[ "$_line2" == *" tries=2 result=over wait=0s cpu="* ]] \
+  && has "$ERR" "✗ 時間予算: min-first-suite が上限 10 秒（基線）を超えました:"; then
+  ok "F14m: 2 つの suite が 2 回目へ進んでも待つのは judge 全体で 1 度だけ（2 つ目は wait=0s）"
+else
+  bad "F14m: 待ちを suite ごとに重ねた、または観測行の wait= が違う（rc=${RC} sleep=$(sleep_log)）: ${_line} / ${_line2} ${ERR}"
+fi
+
+rm -f "$WORK/sleep.log"
+run_cli FF_TIME_BUDGET_REMEASURE_WAIT_SEC=abc FF_TIME_BUDGET_CALIBRATION_MS=150 PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B" --tests-dir "$RM" < <(printf 'fast-suite\t0m20.000s 0m0.000s\tpass\n')
+_rc_abc="$RC"
+_err_abc="$ERR"
+run_cli FF_TIME_BUDGET_REMEASURE_WAIT_SEC=10000 FF_TIME_BUDGET_CALIBRATION_MS=150 PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B" --tests-dir "$RM" < <(printf 'fast-suite\t0m20.000s 0m0.000s\tpass\n')
+if [[ "$_rc_abc" -eq 2 ]] && [[ "$RC" -eq 2 ]] && [[ -z "$(sleep_log)" ]] \
+  && has "$_err_abc" "FF_TIME_BUDGET_REMEASURE_WAIT_SEC は 0〜9999 の整数で渡してください: abc" \
+  && has "$ERR" "FF_TIME_BUDGET_REMEASURE_WAIT_SEC は 0〜9999 の整数で渡してください: 10000"; then
+  ok "F14n: 待ち秒数の差し替え口が 0〜9999 の整数でなければ rc=2 で名指しする（黙って既定へ倒さない）"
+else
+  bad "F14n: 範囲外・整数でない待ち秒数を通した（rc=${_rc_abc}/${RC}）: ${_err_abc} / ${ERR}"
+fi
+
+# F14o: 較正を固定しない回は、待った後に較正も測り直す（1 周の直後の伸びた較正値で割って予算を緩めない）
+rm -f "$WORK/recover.try1" "$WORK/sleep.log"
+run_cli -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B_MIN" --tests-dir "$RM" < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line recover-suite)"
+RECAL_RE=' tries=2 result=ok wait=120s recal=[1-9][0-9]*ms cpu='
+SUMMARY_RE='^time-budget: judged=1 over=0 unmeasured=0 calibration=[1-9][0-9]*ms ref=15000ms remeasured=1 recalibration=[1-9][0-9]*ms$'
+_summary="$(printf '%s\n' "$OUT" | LC_ALL=C awk '$1 == "time-budget:"')"
+if [[ "$RC" -eq 0 ]] && [[ "$(sleep_log)" == "120" ]] && [[ "$_line" =~ $RECAL_RE ]] && [[ "$_summary" =~ $SUMMARY_RE ]]; then
+  ok "F14o: 較正を固定しない回は待った後に較正を測り直し、観測行に recal=・要約行に recalibration= を出す"
+else
+  bad "F14o: 待った後に較正を測り直していない、または recal= / recalibration= が無い（rc=${RC} sleep=$(sleep_log)）: ${_line} / ${_summary} ${ERR}"
+fi
+
+# F14p〜F14t の材料: 測り直すたびに較正の仕事を 2 回回す（毎回上限を超える）suite と、その基線
+mkdir -p "$RM/steady-over-suite"
+cat >"$RM/steady-over-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+exit 0
+PROBE
+chmod +x "$RM/steady-over-suite/verify.sh"
+RM_B_STEADY="$WORK/rm-base-steady.tsv"
+write_baseline "$RM_B_STEADY" "@calibration-ms:15000" "@default-limit:180" "steady-over-suite:10"
+
+# F14p / F14q: 待った後に測り直した較正値が正規化に使われること・測り直せない回の rc=2 を決定的に確かめる。
+# cmd_calibrate を「1 回目は FAKECAL_FIRST、2 回目以降は FAKECAL_SECOND（fail なら失敗）」を返す関数へ
+# 差し替えた写しで回す（本物は cmd_calibrate_real として残す。差し替えが当たらなければ赤）
+FAKECAL_CLI="$WORK/budget-fakecal.sh"
+FAKECAL_DEF="$WORK/fakecal-def.sh"
+cat >"$FAKECAL_DEF" <<'FAKE'
+cmd_calibrate() { # fake: time-budget verify F14p / F14q
+  local n=0
+  if [[ -f "$FAKECAL_COUNT" ]]; then n="$(cat "$FAKECAL_COUNT")"; fi
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$FAKECAL_COUNT"
+  if [[ "$n" -eq 1 ]]; then printf '%s\n' "$FAKECAL_FIRST"; return 0; fi
+  [[ "$FAKECAL_SECOND" != fail ]] || return 1
+  printf '%s\n' "$FAKECAL_SECOND"
+}
+FAKE
+LC_ALL=C awk -v def="$FAKECAL_DEF" '
+  $0 == "cmd_calibrate() {" {
+    while ((getline l < def) > 0) print l
+    close(def)
+    $0 = "cmd_calibrate_real() {"
+  }
+  { print }
+' "$CLI" >"$FAKECAL_CLI"
+run_fakecal() { local CLI="$FAKECAL_CLI"; run_cli "$@"; }
+if [[ "$(grep -c '^cmd_calibrate_real() {$' "$FAKECAL_CLI")" -ne 1 ]] \
+  || [[ "$(grep -c '^cmd_calibrate() { # fake: time-budget verify F14p / F14q$' "$FAKECAL_CLI")" -ne 1 ]]; then
+  bad "F14p / F14q: 較正の差し替え（cmd_calibrate → fake）が当たっていない（F14p / F14q は空振りする）"
+else
+  # 1 周の較正を本物の値、待った後の較正を 100 倍にする。2 回目の測り直しは 1 回目と同じ仕事なので、
+  # 測り直した較正で割れば上限内（正規化 30 秒前後 → 0.3 秒前後）、1 周の較正のままなら超えたまま
+  _recal_ms=$((CAL_MS * 100))
+  rm -f "$WORK/sleep.log" "$WORK/fakecal.count"
+  run_fakecal -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC FAKECAL_COUNT="$WORK/fakecal.count" \
+    FAKECAL_FIRST="$CAL_MS" FAKECAL_SECOND="$_recal_ms" PATH="$SLEEP_BIN:$PATH" -- \
+    judge --baseline "$RM_B_STEADY" --tests-dir "$RM" < <(printf 'steady-over-suite\t0m5.000s 0m0.000s\tpass\n')
+  _line="$(remeasure_line steady-over-suite)"
+  _summary="$(printf '%s\n' "$OUT" | LC_ALL=C awk '$1 == "time-budget:"')"
+  if [[ "$RC" -eq 0 ]] && [[ "$(sleep_log)" == "120" ]] && [[ "$(cat "$WORK/fakecal.count" 2>/dev/null)" == "2" ]] \
+    && [[ "$_line" == *" tries=2 result=ok wait=120s recal=${_recal_ms}ms cpu="* ]] \
+    && [[ "$_summary" == *" calibration=${CAL_MS}ms "*" recalibration=${_recal_ms}ms" ]]; then
+    ok "F14p: 待った後の測り直しは測り直した較正値（recal=）で正規化し、要約行は 1 周の較正と測り直しの較正を分けて出す"
+  else
+    bad "F14p: 待った後の測り直しが測り直した較正値で正規化されていない（rc=${RC} sleep=$(sleep_log) calls=$(cat "$WORK/fakecal.count" 2>/dev/null)）: ${_line} / ${_summary} ${ERR}"
+  fi
+
+  rm -f "$WORK/sleep.log" "$WORK/fakecal.count"
+  run_fakecal -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC FAKECAL_COUNT="$WORK/fakecal.count" \
+    FAKECAL_FIRST="$CAL_MS" FAKECAL_SECOND=fail PATH="$SLEEP_BIN:$PATH" -- \
+    judge --baseline "$RM_B_STEADY" --tests-dir "$RM" < <(printf 'steady-over-suite\t0m5.000s 0m0.000s\tpass\n')
+  if [[ "$RC" -eq 2 ]] && [[ "$(sleep_log)" == "120" ]] \
+    && has "$ERR" "✗ 時間予算: 測り直しの前の待ちの後に較正を測れませんでした。正規化できないので判定しません"; then
+    ok "F14q: 待った後に較正を測り直せなければ rc=2（1 周の較正値で割って判定を続けない）"
+  else
+    bad "F14q: 待った後の較正の失敗を rc=2 にしていない（rc=${RC} sleep=$(sleep_log)）: ${OUT} ${ERR}"
+  fi
+fi
+
+# F14r: 待っても超えたままなら赤のまま（観測行は wait=120s、✗ には待ったことを添える）
+rm -f "$WORK/sleep.log"
+run_cli -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B_STEADY" --tests-dir "$RM" < <(printf 'steady-over-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line steady-over-suite)"
+if [[ "$RC" -eq 1 ]] && [[ "$(sleep_log)" == "120" ]] \
+  && [[ "$_line" == *" tries=2 result=over wait=120s cpu="* ]] && [[ "$_line" =~ $CPU2_RE ]] \
+  && has "$ERR" "時間予算: steady-over-suite の 1 回目の測り直しが上限を超えたので、120 秒待ってから 2 回目を測ります" \
+  && has "$ERR" "✗ 時間予算: steady-over-suite が上限 10 秒（基線）を超えました:" \
+  && has "$ERR" "、2 回目の前に 120 秒待機）"; then
+  ok "F14r: 待つ前に予告し、待っても超えたままの suite は赤のまま（wait=120s、✗ に待ったことを添える）"
+else
+  bad "F14r: 待った後も超えた suite の報告が違う（rc=${RC} sleep=$(sleep_log)）: ${_line} ${ERR}"
+fi
+
+# F14s: 待ち 0 秒の回は、較正を固定しなくても待たず・較正も測り直さない（導入前と同じ挙動）
+rm -f "$WORK/recover.try1" "$WORK/sleep.log"
+run_cli FF_TIME_BUDGET_REMEASURE_WAIT_SEC=0 PATH="$SLEEP_BIN:$PATH" -- \
+  judge --baseline "$RM_B_MIN" --tests-dir "$RM" < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line recover-suite)"
+_summary="$(printf '%s\n' "$OUT" | LC_ALL=C awk '$1 == "time-budget:"')"
+if [[ "$RC" -eq 0 ]] && [[ -z "$(sleep_log)" ]] && [[ "$_line" == *" tries=2 result=ok wait=0s cpu="* ]] \
+  && [[ -n "$_summary" ]] && ! has "$_summary" "recalibration="; then
+  ok "F14s: 待ち 0 秒の回は待たず、較正も測り直さない（wait=0s、recalibration= なし）"
+else
+  bad "F14s: 待ち 0 秒の回に待った、または較正を測り直した（rc=${RC} sleep=$(sleep_log)）: ${_line} / ${_summary} ${ERR}"
+fi
+
+# F14t: sleep が失敗した回は待ったと名乗らない（⚠ を出し、wait=0s のまま 2 回目を測る）
+SLEEP_FAIL_BIN="$WORK/sleep-fail-bin"
+mkdir -p "$SLEEP_FAIL_BIN"
+cat >"$SLEEP_FAIL_BIN/sleep" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$WORK/sleep.log"
+exit 1
+STUB
+chmod +x "$SLEEP_FAIL_BIN/sleep"
+rm -f "$WORK/recover.try1" "$WORK/sleep.log"
+run_cli -u FF_TIME_BUDGET_REMEASURE_WAIT_SEC FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" PATH="$SLEEP_FAIL_BIN:$PATH" -- \
+  judge --baseline "$RM_B_MIN" --tests-dir "$RM" < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\n')
+_line="$(remeasure_line recover-suite)"
+if [[ "$RC" -eq 0 ]] && [[ "$(sleep_log)" == "120" ]] && [[ "$_line" == *" tries=2 result=ok wait=0s cpu="* ]] \
+  && has "$ERR" "⚠ 時間予算: 待ち（sleep 120）が失敗しました。待たずに 2 回目を測ります"; then
+  ok "F14t: sleep が失敗した回は ⚠ を出し、観測行は wait=0s のまま（待ったと名乗らない）"
+else
+  bad "F14t: sleep の失敗を待ったことにした、または ⚠ が無い（rc=${RC} sleep=$(sleep_log)）: ${_line} ${ERR}"
 fi
 
 # F14g: 変異検出（測り直しを外した budget.sh で F14a が赤になることを実測する）

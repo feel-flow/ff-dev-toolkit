@@ -143,7 +143,7 @@ git diff --name-only -- <1) で得た staged パス>
 
 ### 8. staged ファイル種別ごとの静的 suite プリフライト
 
-手順 7 と同じ「commit 前に安く落とす」枠で、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 C の `run-all` と `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。同じ種別の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
+手順 7 と同じ「commit 前に安く落とす」枠で、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
 
 **全件ゲートを置き換えない。** 全件ゲート（`plugins/ff-dev-toolkit/tests/run-all.sh`）は従来どおり全 suite を全件で回す。本手順はその**前に追加で**回す安い先行検査であり、全件ゲートで回す suite を絞り込む仕組みではない。プリフライトが緑でも全件ゲートは省略しない。
 
@@ -159,7 +159,8 @@ git diff --name-only -- <1) で得た staged パス>
 |---|---|---|
 | A. 配布 Markdown | `plugins/ff-dev-toolkit/docs-template/**/*.md` または `plugins/ff-dev-toolkit/skills/**/*.md` | `docs-gates` / `plugin-root-contract` / `skill-references-existence` |
 | B. 公開同期対象 | `plugins/ff-dev-toolkit/**`（種別 A も含む公開同期対象の全体）または `changelog.d/*.md` | `sync-forbidden-patterns` / `skill-count-consistency` |
-| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `run-all` / `repository-test-contracts` / `shellcheck` |
+| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` |
+| J. ff-dev-toolkit を含む shell の回（Cへの条件付き追加） | 種別 C に当たり、かつ staged（ACDMRT）に `plugins/ff-dev-toolkit/**` のパスがある回（`*.sh` 以外・削除・種別変更も数える）。staged がすべて他のプラグイン・`oss/`・リポジトリ直下にある回は当てない | `run-all` |
 | D. docs 仕様文書 | リポジトリ直下の `docs/**/*.md`（`plugins/ff-dev-toolkit/docs-template/` は含まない）または `.version-claims/**`。staged（ACDMR）で判定し、削除だけの回も判定する | `docs-version-changelog` / `docs-frontmatter-repo` |
 | E. 断片内容（Bへの条件付き追加） | `changelog.d/*.md` が staged（ACMR）。README.md と下位ディレクトリは除く | `changelog-fragments` |
 | F. fixture consumer（判定器で決まる条件付き追加。削除だけの回も判定する） | staged（ACDMRT）の `*.sh` のうち、index か HEAD の内容が fixture lib（`tests/lib/git-fixture.sh`）の consumer であるもの、または判定器自身。判定は下の「fixture consumer の判定」 | `git-fixture-isolation` |
@@ -173,10 +174,11 @@ git diff --name-only -- <1) で得た staged パス>
 - 種別 G は、新規 suite を追加した回に発生する docs の登録 suite 数記載のずれ（`docs-fact-drift`）と試験隔離ヘルパーの callsite 名簿漏れ（`adapter-env-isolation-selftest`）を commit 前に拾う（OBS-041）。既存 suite の修正（`M`）や削除（`D`）だけの回はこの 2 本を追加せず、A〜F の判定も変えない
 - 種別 H は、テストや selftest に部分 skip の理由行（`` `  ○ skip:` `` や同ファイル内の skip ヘルパー呼び出し）を足した回・削除した回や許容表を変えた回に、`release-skip-profile.tsv` への未登録や固定発生元の欠落を commit 前に拾う（OBS-550。`skip-line-contract` 単体の実測は 34.65 秒で 1 分未満）。skip の理由行に触れない変更では追加せず、A〜G の判定も変えない
 - 種別 I は、開発元にしか無いパスへ依存した suite の変更を commit 前に公開配置で回す（OBS-304。開発元の全件ゲートと CI が緑でも、リリースの gate 段の `public-layout` で初めて赤になっていた）。`public-layout` の suite 指定（内部の差し替え口）へ対象の suite 名だけを渡して 1 回回す。コメント・空行だけの変更（依存の宣言の追加など）と、除外名簿に載った suite（渡すと公開配置に無いファイルで赤になる。OBS-576）は対象にせず、A〜H の判定も変えない
+- 種別 J の `run-all`（`tests/run-all/verify.sh`）は `run-all.sh` 自身の回帰検証で、依存の宣言（`# run-all-depends:`）はプラグイン ff-dev-toolkit の中のパスだけを持つ（`*.sh` 以外の設定・fixture も含む）。staged がすべてプラグインの外にある回（他のプラグインのスクリプトだけを変えた回など）には拾える違反が無いので回さない。種別 C に当たった回でも、プラグインの中のパスが 1 つでも staged にあれば（`*.sh` でなくても、外へ移した削除側でも、symlink への置き換えのような種別変更でも）回す。リポジトリ全体の `*.sh` を検査する `repository-test-contracts` と `shellcheck` は種別 C に残す。条件は依存の宣言から導かず、固定の接頭辞で決める（監視 glob にしない）。A〜I の判定は変えない
 
 #### プリフライトの実行手順
 
-種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 9 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B と C に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
+種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 10 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、J は C に当たった回に ACDMRT のパスで判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B・C・J に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
 
 ```bash
 # 一覧だけ（suite は回さない）
@@ -185,7 +187,7 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --run'
 ```
 
-`--run` は当たった suite を直列に回す。種別 C を含む回は `run-all` だけで数分かかり、合計は foreground の上限 600 秒を超えうるので、親が手順 6 を実行した worktree で最初から background で起動し、完了を待つ（サブエージェントへ委譲しない。下の `run-all` の規定と同じ理由）。
+`--run` は当たった suite を直列に回す。種別 C を含む回は `repository-test-contracts` と `shellcheck` の 2 本だけで実測の和が 380〜456 秒になり、他の種別と並ぶ回・負荷下・種別 J の `run-all` が加わる回は合計が foreground の上限 600 秒を超えうるので、親が手順 6 を実行した worktree で最初から background で起動し、完了を待つ（サブエージェントへ委譲しない。下の `run-all` の規定と同じ理由）。
 
 | 終了コード | 出力 | 報告 |
 |---|---|---|
@@ -205,7 +207,6 @@ bash plugins/ff-dev-toolkit/tests/plugin-root-contract/verify.sh
 bash plugins/ff-dev-toolkit/tests/skill-references-existence/verify.sh
 bash plugins/ff-dev-toolkit/tests/sync-forbidden-patterns/verify.sh
 bash plugins/ff-dev-toolkit/tests/skill-count-consistency/verify.sh
-bash plugins/ff-dev-toolkit/tests/run-all/verify.sh
 bash plugins/ff-dev-toolkit/tests/repository-test-contracts/verify.sh
 bash plugins/ff-dev-toolkit/tests/shellcheck/verify.sh
 bash plugins/ff-dev-toolkit/tests/docs-version-changelog/verify.sh
@@ -219,6 +220,8 @@ bash plugins/ff-dev-toolkit/tests/docs-fact-drift/verify.sh
 bash plugins/ff-dev-toolkit/tests/adapter-env-isolation-selftest/verify.sh
 # H が当たった回だけ（判定器が skip-line-contract: none の回は C に追加しない）
 bash plugins/ff-dev-toolkit/tests/skip-line-contract/verify.sh
+# J が当たった回だけ（staged がすべてプラグイン ff-dev-toolkit の外にある回は回さない）
+bash plugins/ff-dev-toolkit/tests/run-all/verify.sh
 # I は単体で回さない（public-layout は HEAD を展開する。判定器の --run が staged を一時 commit に固めて回す）
 ```
 
@@ -230,7 +233,7 @@ bash "<script>" > "<log>" 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
 
 `<script>` と `<log>` は引用符で囲む。空白を含む絶対パスを素のまま置くと、ログの途中までが出力先になり、残りがスクリプトの引数になる。呼び出し側は、終了コードで緑赤を分ける前に `<log>` を読む。suite が名指しした違反箇所はログ側に残る。
 
-種別 C は他の suite と分けて回す（判定器の `--run` は種別 C も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all`、`repository-test-contracts`、`shellcheck` は、それぞれ別のスクリプトにする。種別 C のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C を他の suite と同じスクリプトへ連結しない。
+種別 C・J は他の suite と分けて回す（判定器の `--run` は種別 C・J も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all`、`repository-test-contracts`、`shellcheck` は、それぞれ別のスクリプトにする。種別 C・J のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C・J 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C・J を他の suite と同じスクリプトへ連結しない。
 
 `run-all` は負荷下で 593 秒まで伸びる。foreground の上限 600 秒を安全な上限にはできない。親が、手順 6 を実行した worktree で、最初から background で起動し、完了を待つ。明示 background を止める hook はサブエージェントの Bash が対象で、親の起動は対象外である。正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先に長時間コマンドを foreground で待たせる契約」節。`run-all` はサブエージェントへ委譲しない。
 
@@ -373,8 +376,8 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 対の selftest の導出と実行は、上の判定器 `precommit_suites_scan`（一覧・`--run`）が含む。判定器と別に呼び出す手順は持たない（Issue `#3194` / OBS-207）。
 
 - **導出規則**: staged（ACMRTU）の `plugins/ff-dev-toolkit/tests/<名>/verify.sh` に対し、同じ階層の `<名>-selftest/verify.sh` が実在すれば `precommit-suite: selftest plugins/ff-dev-toolkit/tests/<名>-selftest/verify.sh` として一覧と `--run` の対象に入る。導出は `tests/lib/precommit-selftest-pairs.sh`（`selftest_pairs_list`）が `run-all.sh` の高速除外と同じ `-selftest` 接尾辞と consumer の実在確認から行い、名簿や `tests/lib` からの依存推測は持たない（selftest 自身の変更も、その先の対が実在すれば同じ規約で扱う）。
-- **判定と fail-closed**: 他の suite と同じ `PASS` / `FAIL` / `NOT-RUN` 書式と終了コード（0 / 1 / 2）で報告する。対の selftest についてはインデント付きの部分 SKIP も未検査（`NOT-RUN` / rc=2）として止め、対の未追跡・未 stage 編集・未 stage 削除・一覧取得失敗・書式不正・未解決の衝突も「対象なし」へ倒さず未検査（rc=2）とする。対が無い回は `selftest-pairs: none` で、既存の種別 A〜I の判定は変わらない。
-- **待機方針**: 単体で回す場合も 1 分を超える selftest も foreground で完了を待つ（種別 C を含む判定器全体の `--run` は上の実行手順に従い、親が background で直列に回し完了を待つ）。
+- **判定と fail-closed**: 他の suite と同じ `PASS` / `FAIL` / `NOT-RUN` 書式と終了コード（0 / 1 / 2）で報告する。対の selftest についてはインデント付きの部分 SKIP も未検査（`NOT-RUN` / rc=2）として止め、対の未追跡・未 stage 編集・未 stage 削除・一覧取得失敗・書式不正・未解決の衝突も「対象なし」へ倒さず未検査（rc=2）とする。対が無い回は `selftest-pairs: none` で、既存の種別 A〜J の判定は変わらない。
+- **待機方針**: 単体で回す場合も 1 分を超える selftest も foreground で完了を待つ（種別 C・J を含む判定器全体の `--run` は上の実行手順に従い、親が background で直列に回し完了を待つ）。
 
 ### 9. 結果の出力
 

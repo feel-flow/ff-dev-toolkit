@@ -7,6 +7,9 @@
 # 固定表の正本は skills/pre-commit-check/SKILL.md の「種別 → 単体で回す静的 suite（固定表）」。下の
 # precommit_suites_table はその写しで、tests/skill-frontmatter が表と双方向に照合する（表に行を足したのに
 # ここが拾わない回を赤にする）。種別ごとの条件は _precommit_kind_hit_<種別> が持つ。
+# 種別 J（run-all）は種別 C に当たり、かつ staged（ACDMRT）に plugins/ff-dev-toolkit/ 配下のパスがある回だけに当てる。
+# tests/run-all/verify.sh の依存の宣言（run-all-depends）はプラグイン内のパスだけで、staged がすべてプラグインの外に
+# ある回に拾える違反が無い。プラグイン内は *.sh 以外（設定・fixture）・削除（外への移動の D 側）・種別変更（T）も数える。
 # 判定器（種別 F・H・対の selftest・SKILL 本線の容量）は各 lib を subshell で読んで呼ぶ（判定を複製しない）。
 # 種別 I（公開配置）は staged の tests/<suite>/ のうちコメント以外の行が変わり、公開 workflow の
 # EXCLUDED_SSOT_SUITES に載っていない suite を public-layout へ渡す。public-layout は HEAD を展開するので、
@@ -23,7 +26,8 @@ precommit_suites_table() {
   printf '%s\n' \
     'A docs-gates' 'A plugin-root-contract' 'A skill-references-existence' \
     'B sync-forbidden-patterns' 'B skill-count-consistency' \
-    'C run-all' 'C repository-test-contracts' 'C shellcheck' \
+    'C repository-test-contracts' 'C shellcheck' \
+    'J run-all' \
     'D docs-version-changelog' 'D docs-frontmatter-repo' \
     'E changelog-fragments' \
     'F git-fixture-isolation' \
@@ -45,6 +49,8 @@ _pc_is_B() {
   return 1
 }
 _pc_is_C() { case "$1" in *.sh) return 0 ;; esac; return 1; }
+# プラグイン ff-dev-toolkit の中のパス（接頭辞は先頭から末尾の / まで比べ、ff-dev-toolkit-x/ などを含めない）
+_pc_is_J() { case "$1" in plugins/ff-dev-toolkit/*) return 0 ;; esac; return 1; }
 _pc_is_D() { case "$1" in docs/*.md | .version-claims/*) return 0 ;; esac; return 1; }
 _pc_is_E() {
   case "$1" in
@@ -77,6 +83,7 @@ _precommit_any_path() {
 _precommit_kind_hit_A() { _precommit_any_path "$1/acmr" _pc_is_A; }
 _precommit_kind_hit_B() { _precommit_any_path "$1/acmr" _pc_is_B; }
 _precommit_kind_hit_C() { _precommit_any_path "$1/acmr" _pc_is_C; }
+_precommit_kind_hit_J() { _precommit_kind_hit_C "$1" && _precommit_any_path "$1/acdmrt" _pc_is_J; }
 _precommit_kind_hit_D() { _precommit_any_path "$1/acdmr" _pc_is_D; }
 _precommit_kind_hit_E() { _precommit_any_path "$1/acmr" _pc_is_E; }
 _precommit_kind_hit_G() { _precommit_any_path "$1/added" _pc_is_G; }
@@ -150,12 +157,12 @@ _precommit_run_judge() {
 }
 
 # ---- staged の集合 --------------------------------------------------------------
-# _precommit_collect REPO TMP: all（状態<TAB>パス。ACDMRT）と、そこから acmr / acdmr / added を作る
+# _precommit_collect REPO TMP: all（状態<TAB>パス。ACDMRT）と、そこから acmr / acmrt / acdmr / acdmrt / added を作る
 _precommit_collect() {
   local repo="$1" tmp="$2" status path rc=0 tab nl
   tab="$(printf '\t')"; nl='
 '
-  : >"$tmp/all"; : >"$tmp/acmr"; : >"$tmp/acmrt"; : >"$tmp/acdmr"; : >"$tmp/added"
+  : >"$tmp/all"; : >"$tmp/acmr"; : >"$tmp/acmrt"; : >"$tmp/acdmr"; : >"$tmp/acdmrt"; : >"$tmp/added"
   # pathspec を渡さない（GIT_GLOB_PATHSPECS / GIT_LITERAL_PATHSPECS で 0 件になり「対象なし」へ倒れる）
   git -C "$repo" diff --cached --name-status -z --no-renames --no-relative \
     --diff-filter=ACDMRTU >"$tmp/ns" 2>"$tmp/ns.err" || rc=$?
@@ -179,6 +186,7 @@ _precommit_collect() {
     case "$status" in A | C | M | R) printf '%s\n' "$path" >>"$tmp/acmr" ;; esac
     case "$status" in A | C | M | R | T) printf '%s\n' "$path" >>"$tmp/acmrt" ;; esac
     case "$status" in A | C | D | M | R) printf '%s\n' "$path" >>"$tmp/acdmr" ;; esac
+    printf '%s\n' "$path" >>"$tmp/acdmrt"
     case "$status" in A) printf '%s\n' "$path" >>"$tmp/added" ;; esac
   done <"$tmp/ns"
   return 0

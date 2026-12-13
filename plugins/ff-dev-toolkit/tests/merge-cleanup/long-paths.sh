@@ -5,8 +5,9 @@
 # 他の OS では従来どおり git worktree remove だけを呼び、名指しを出さない。
 # ignored の node_modules にはリンクを 1 つ置き、worktree remove を呼んだ時点で worktree に残るリンクの数を記録する。
 # msys では先にリンクだけを外しているので 0、他の OS では従来どおり外さないので 1（Issue `#2557`）。
-# msys でリンクを外せない・確かめられない回（check-ignore の失敗、status.showUntrackedFiles=no で隠れた
-# 未追跡のリンク）は、worktree remove を呼ばずに止まり、worktree を残すことも見る。
+# msys でリンクを外せない・確かめられない回（check-ignore の失敗、clean の確認の後に足された未追跡のリンク）は、
+# worktree remove を呼ばずに止まり、worktree を残すことも見る。clean の確認は status.showUntrackedFiles=no
+# でも未追跡のリンクを数えるので（Issue `#3224`）、後者は確認の後（check-ignore の時点）にリンクを置いて作る。
 # 実物のジャンクションを git がたどる回は windows-junctions.sh が Windows の実機で見る。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -39,6 +40,10 @@ case " $* " in
     ;;
   *' check-ignore '*)
     if [ -n "${LONG_CHECK_IGNORE_RC:-}" ]; then exit "$LONG_CHECK_IGNORE_RC"; fi
+    # clean の確認の後に足されたリンクを再現する。先に作っておいたリンクを、リンクごと worktree へ移す
+    if [ -n "${LONG_STRAY_FROM:-}" ] && [ -L "$LONG_STRAY_FROM" ]; then
+      mv "$LONG_STRAY_FROM" "$LONG_STRAY_TO" && : > "$LONG_STRAY_MARK" || exit 1
+    fi
     ;;
 esac
 exec "$LONG_REAL_GIT" "$@"
@@ -153,16 +158,18 @@ long_stop_case() { # <mode:check-ignore-fails|hidden-untracked>。msys で、削
       ;;
     hidden-untracked)
       needle='追跡していないリンクが残っています'
+      # 設定 no では force なしの worktree remove も未追跡のリンクで止まらない。止めるのは残ったリンクの確認だけ
       git -C "$dir/main" config status.showUntrackedFiles no
-      dir_link "$wt/stray" "$dir/outside"
-      # 前提: 未追跡のリンクが clean の確認に出ない（出るなら、この回は既存の dirty 判定を見ているだけになる）
-      [ -z "$(git -C "$wt" status --porcelain)" ] || {
-        echo "✗ long paths (stop $mode): the untracked link is not hidden from git status" >&2; exit 1
-      }
+      dir_link "$dir/stray-staged" "$dir/outside"
+      export LONG_STRAY_FROM="$dir/stray-staged" LONG_STRAY_TO="$wt/stray" LONG_STRAY_MARK="$dir/stray.moved"
       ;;
   esac
   long_run "$dir" msys || true
-  unset LONG_CHECK_IGNORE_RC
+  unset LONG_CHECK_IGNORE_RC LONG_STRAY_FROM LONG_STRAY_TO LONG_STRAY_MARK
+  # 前提: hidden-untracked の回はリンクが clean の確認の後に worktree へ入っている（入らなければ dirty 判定を見ているだけになる）
+  if [ "$mode" = hidden-untracked ] && { [ ! -f "$dir/stray.moved" ] || grep -F '未コミット変更があります' "$dir/run.log" > /dev/null; }; then
+    echo "✗ long paths (stop $mode): the untracked link was not added after the clean check" >&2; cat "$dir/run.log" >&2; exit 1
+  fi
   [ -d "$wt" ] && git -C "$dir/main" worktree list --porcelain | grep -xF "worktree $wt_listed" > /dev/null || {
     echo "✗ long paths (stop $mode): the worktree was removed" >&2; cat "$dir/run.log" >&2; exit 1
   }

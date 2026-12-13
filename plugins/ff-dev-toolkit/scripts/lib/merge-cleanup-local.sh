@@ -19,8 +19,8 @@
 # symlink として見せるので、ignored のリンクだけを先にリンクごと外してから git に消させる。
 # 外すのは、従来も worktree remove が clean 扱いのまま消していた ignored の中身に限る。
 # ignored でないリンクは残すので、確認の後に足されたものは git 自身が拒否する（TOCTOU の安全網）。
-# ただし status.showUntrackedFiles=no の設定では、未追跡のリンクは clean の確認にも git の確認にも
-# 出ない。外した後に追跡していないリンクが 1 本でも残っていれば、削除へ進まずに止める。
+# clean の確認は showUntrackedFiles=normal を強制するので未追跡のリンクで止まるが、設定 no では確認の後に
+# 足された未追跡のリンクを git の確認が見逃す。外した後に追跡していないリンクが残っていれば止める。
 # 防げないのは、外した後から worktree remove までの間に ignored の下へ足されたリンク
 # （並行する pnpm install など）だけで、この窓は残る。
 WT_REMOVE_GIT=(git)
@@ -63,7 +63,7 @@ wt_unlink_ignored_links() { # <worktree>
       ;;
   esac
   # 残ってよいのは追跡中のリンク（git がリンクとして消す）だけ。追跡していないリンクが残るのは
-  # status.showUntrackedFiles=no などで clean の確認をすり抜けた回で、git はそれもたどる。
+  # clean の確認の後に足された回で、設定 no では git もそれを拒否せずにたどる。
   # 照合は改行区切りで行う（NUL を区切りにできない awk がある）。改行を含む名前は分かれて
   # 追跡中の名前と一致しなくなるので、止める側に倒れる
   if ! (cd "$wt" && find . -type l) > "$left"; then
@@ -323,8 +323,9 @@ else
     fi
 
     if [ -n "$WORKTREE_PATH" ] && [ "$WORKTREE_PATH" != "$REPO_ROOT" ]; then
-      # dirty な worktree は削除しない（未コミット変更を握りつぶさない）
-      WT_STATUS="$(git -C "$WORKTREE_PATH" status --porcelain 2>&1)" || {
+      # dirty な worktree は削除しない。設定 no でも未追跡ファイルを見落とさないよう、Step 1・3 と
+      # 同じ関数で showUntrackedFiles=normal を強制する（worktree remove も設定に従う。Issue `#3224`）
+      WT_STATUS="$(run_git_status_porcelain "$WORKTREE_PATH" 2>&1)" || {
         echo "  ❌ worktree の状態確認に失敗: $WT_STATUS"
         FAILED_ITEMS+=("$branch: worktree 状態確認失敗 ($WORKTREE_PATH)")
         continue
@@ -376,7 +377,7 @@ else
 
       if [ -n "$WT_STATUS" ] && [ "$WT_AGENT_PATH" != "1" ]; then
         echo "  ⚠️ worktree に未コミット変更があります。削除をスキップします: $WORKTREE_PATH"
-        git -C "$WORKTREE_PATH" status --short | sed 's/^/     /'
+        printf '%s\n' "$WT_STATUS" | sed 's/^/     /'
         FAILED_ITEMS+=("$branch: worktree に未コミット変更あり ($WORKTREE_PATH)")
         continue
       fi

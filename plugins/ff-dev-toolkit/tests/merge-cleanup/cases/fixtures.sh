@@ -710,6 +710,7 @@ case "\$args" in
   "pr view 63 --json"*)   cat "$MOCK/pr_view_63.json" ;;
   "pr view 64 --json"*)   cat "$MOCK/pr_view_64.json" ;;
   "pr view 65 --json"*)   cat "$MOCK/pr_view_65.json" ;;
+  "pr view 66 --json"*)   cat "$MOCK/pr_view_66.json" ;;
   "pr view 99 --json"*)   cat "$MOCK/pr_view_99.json" ;;
   "pr view 90 --json"*)   cat "$MOCK/pr_view_90.json" ;;
   "pr view 91 --json"*)   cat "$MOCK/pr_view_91.json" ;;
