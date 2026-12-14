@@ -2,6 +2,7 @@
 # 部分 skip の書式と、捕捉した子の skip 行の中継。公開配置の合成実行（public-layout）が suite 全体の skip を許容名簿へ足す判定。
 # 空振り検出: 走査対象のディレクトリが無いとき (対象不在) と、読める対象ファイルが 0 件のとき (空振り) が赤になる。列 0 の部分 skip・識別子付きの丸印・成功行に紛れた見送り・中継の無い捕捉・列 0 を親へ写す中継を許す変異は赤になる。
 # 空振り検出: OS 別プロファイルが無い・空・不正な行、静的照合の対象が空、理由の固定句が無い場合は赤。Linux と macOS の欄を交換する変異は対照が赤になる。
+# 空振り検出: Copilot 専用の許可行がない旧表では未導入の対照が 3 OS とも赤（2026-12-13 実測、3 件失敗）。
 # 空振り検出: --check の停止で停止文の lib をサブシェルの外でも読ませると、先頭で exit する lib の写しのケースが赤（2026-11-08 macOS / Bash 3.2.57 実測。64/1。Issue `#2712`）。
 # 空振り検出: 公開配置の合成実行の suite skip の許容（public-layout/resident-skip-allow.sh）は、判定・public-layout・実物の suite・公開 workflow のいずれかが無い回と、workflow の許容名簿の代入が 0 件か 2 件以上の回を赤にする。写しの木に 1 つずつ当てた変異はすべて赤（2026-11-10 macOS / Bash 3.2.57 実測。無変異は 77 件 pass）: 列 0 の鍵を外す・skip の印を見ない（部分 skip で許容）、単体実行の rc を見ない、前回の値を持ち越す、suite の不在・ログを書けない回を起動へ進める、判定の不在、実物の suite の理由句の改稿、public-layout が値を渡さない・設定時だけ渡す・step の後で判定する、workflow の許容名簿を元へ戻す・既定へ suite を足す・env: やインラインで値を設定する・2 つ目の代入を足す、workflow の不在。
 #
@@ -571,6 +572,22 @@ elif [[ "$result" == *'照合入力が空'* ]]; then
 else
   bad "空の静的照合の停止診断が不正"
 fi
+
+# 任意の Copilot だけが無い場合と、同じ検査で Claude も無い場合を区別する。
+for os in Linux Darwin MSYS_NT-10.0; do
+  echo "  ${circle} skip: copilot-cli: copilot が PATH に無いため none 宣言の前提を再確認していない" >"$WORK/gate-output"
+  if profile_case "$profile" "$os" 0 ""; then
+    ok "$os: Copilot CLI 未導入だけなら公開を続行する"
+  else
+    bad "$os: Copilot CLI 未導入で公開を止めた"
+  fi
+  echo "  ${circle} skip: claude-code: claude が PATH に無いため none 宣言の前提を再確認していない" >>"$WORK/gate-output"
+  if profile_case "$profile" "$os" 1 'claude-code: claude が PATH に無いため'; then
+    ok "$os: Claude Code も未導入なら公開を止める"
+  else
+    bad "$os: Claude Code の未導入を見逃した"
+  fi
+done
 
 # ── 公開配置の合成実行での suite skip の許容（tests/public-layout/resident-skip-allow.sh） ──
 # public-layout は公開 workflow の step の前に knowledge-lookup-resident-acl を単体で回し、suite 自身が列 0 に

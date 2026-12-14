@@ -74,7 +74,8 @@ root 実行のため読み取り不可の記録は作れず G8 は未検査	stop
 jq 不在のため YAGNI つき inline の検査は未検証	stop	stop	stop
 jq 不在のため settings.json 破損の検査は未検証	stop	stop	stop
 jq 不在のため壊れた package.json の検査は未検証	stop	stop	stop
-が PATH に無いため none 宣言の前提を再確認していない	stop	stop	stop
+^copilot-cli: copilot が PATH に無いため none 宣言の前提を再確認していない	allow	allow	allow	plugins/ff-dev-toolkit/tests/adapter-sandbox-contract/verify.sh
+^claude-code: claude が PATH に無いため none 宣言の前提を再確認していない	stop	stop	stop	plugins/ff-dev-toolkit/tests/adapter-sandbox-contract/verify.sh
 ため -C による staging への絞り込みを再測していない	stop	stop	stop
 codex-cli: codex が PATH に無いため設定キー	stop	stop	stop
 iconv が無いため valid UTF-8 の直接検査をスキップ	stop	stop	stop

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 手順 4 で規則追加・全件一致を片方ずつ削る、AC の修正指示を項目外へ移す 3 変異は各 1 件失敗。無害なコメント追記と無変異は 163 件 pass（2026-12-14 実測）。
 #
 # 起票・refine スキル間で複製されている契約の同期検査。2 系統を扱う:
 #   A. 起票スキル 2 本（create-issue / out-of-scope-issue）のラベル付与契約
@@ -1164,8 +1165,18 @@ else
 fi
 
 # ---- 12. 起票時の推論委譲・許容範囲ゲートと項目総数不増 ----------------------
-section_contains "$CREATE_ISSUE" "$CI_AC_HEADING" '**推論委譲・許容範囲を超えて必要か**' "create-issue 手順 4: 推論委譲・許容範囲ゲートがある"
-section_contains "$CREATE_ISSUE" "$CI_AC_HEADING" '起票を見送るか既存ガードの引き算へ転換する' "create-issue 手順 4: 見送りまたは既存ガードの引き算へ転換する"
+if section_scope_extract "$CREATE_ISSUE" "$CI_AC_HEADING" | awk '
+  index($0, "- [ ] **推論委譲・許容範囲を超えて必要か**: ") == 1 {
+    items++
+    if (index($0, "起票を見送るか既存ガードの引き算へ転換する") &&
+        index($0, "規則の追加や全件の判定の一致を完了条件とする AC は、起票前に検証可能な振る舞いに直す")) valid++
+  }
+  END { exit !(items == 1 && valid == 1) }
+'; then
+  ok "create-issue 手順 4: 推論委譲・許容範囲の同じ項目で起票の要否と AC を検証する"
+else
+  bad "create-issue 手順 4: 推論委譲・許容範囲の項目に起票の見送り・引き算または AC の修正指示がないか、項目が重複"
+fi
 create_item_count="$(printf '%s\n' "$CREATE_TEXT" | extract_create_check_items | awk 'NF { c++ } END { print c + 0 }')"
 if [[ "$create_item_count" -ge 1 && "$create_item_count" -le 13 ]]; then
   ok "create-issue 手順 4: チェック項目総数が 13 件以下（実測 ${create_item_count} 件）"

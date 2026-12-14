@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: §3.3 の構造的対策を簡易起票に戻す変異と簡易対象から B 判定を外す変異は各 1 件失敗、無変異は 126 件 pass（2026-12-14 実測）。
 #
 # out-of-scope-issue と Git Workflow のルーティング契約を静的検査する。
 # YAGNI / 現 PR 修正 / 既存 Issue 集約 / 関連 Issue 作成と、GitHub 検索失敗時の
@@ -270,6 +271,8 @@ once "$REF_CONSOLIDATION" 'gh issue view {number} --repo "$expected_repo"' "統�
 
 # ── C. references/filing.md: 新規起票 ─────────────────────────────────────────
 H33="### 3.3 新規 Issue 作成（body-file + 単純コマンド分割）"
+sec_once "$REF_FILING" "$H33" '§1.0 の構造的対策は規模を問わず `/create-issue` の手順 4 を通して起票する' "構造的対策は軽量でも AC の粒度チェックを通す"
+sec_once "$REF_FILING" "$H33" '簡易テンプレートは §1.3 の B 判定のうち軽量な案件に限る' "簡易起票は個別の軽量案件に限定する"
 sec_once "$REF_FILING" "$H33" "起票は PR 作成より前に行う" "起票が PR 作成に先行する順序制約"
 sec_once "$REF_FILING" "$H33" '<!-- follow-up issue: TBD -->' "後回し時のプレースホルダ運用"
 sec_once "$REF_FILING" "$H33" "AC の分量・詳細度を SKILL.md §1.3 の A/B 判定へ逆流させない" "起票時の AC 記載を A/B 判定へ逆流させない"

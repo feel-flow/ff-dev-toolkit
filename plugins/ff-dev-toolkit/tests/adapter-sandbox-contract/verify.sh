@@ -1424,7 +1424,14 @@ for pair in "claude-code claude" "copilot-cli copilot"; do
     LAYER2_RUN=$((LAYER2_RUN + 1))
     none_help_report "$cli" "$(none_help_verdict "$WORK/${bin}-help.txt")" || true
   else
-    skipped "${cli}: ${bin} が PATH に無いため none 宣言の前提を再確認していない"
+    # 公開時の許否が異なるため、静的照合でも CLI ごとに識別できる理由を出す。
+    case "$cli" in
+      copilot-cli)
+        skipped "copilot-cli: copilot が PATH に無いため none 宣言の前提を再確認していない" ;;
+      claude-code)
+        skipped "claude-code: claude が PATH に無いため none 宣言の前提を再確認していない" ;;
+      *) bad "${cli}: ${bin} 不在時の扱いが未定義" ;;
+    esac
   fi
 done
 
