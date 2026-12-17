@@ -506,10 +506,21 @@ capture_baseline_and_fix_diff() {
     REVIEW_EVIDENCE_START="${OUTPUT_DIR}/.evidence-start.$$.json"
     local evidence_args=(begin --file "$REVIEW_EVIDENCE_START" --output "$OUTPUT_DIR"
       --base "$BASE_BRANCH" --plan "${FULL_EXECUTION_PLAN:-$EXECUTION_PLAN}" --main "${REVIEW_MAIN:-}")
+    # 自動取得した Issue / PR の文脈は毎回取り直すので、次の巡へ引き継ぐのは明示された説明文だけ
+    # （DESCRIPTION に取得分は入らない。Issue の非目標を呼び出し側の境界として引き継がない）。
+    [[ "$DESCRIPTION_EXPLICIT" != true ]] || evidence_args+=("--description=$DESCRIPTION")
     [[ -z "$REVIEW_EVIDENCE_PRIOR" ]] || evidence_args+=(--prior "$REVIEW_EVIDENCE_PRIOR")
     [[ -z "$REVIEW_EVIDENCE_PARENT" ]] || evidence_args+=(--parent "$REVIEW_EVIDENCE_PARENT")
     [[ -z "${CONTINUED_EVIDENCE_SHA256:-}" ]] || evidence_args+=(--parent-sha256 "$CONTINUED_EVIDENCE_SHA256")
     run_review_evidence "${evidence_args[@]}" || return 1
+    if [[ -n "$REVIEW_EVIDENCE_PARENT" ]]; then
+      # 2 巡目以降は範囲を絞る。作れないまま続けると、絞っていないプロンプトで黙って走る。
+      if ! output_artifact capture .review-carryover run_review_evidence carryover --file "$REVIEW_EVIDENCE_START"; then
+        echo "ERROR: cannot build the previous findings for this follow-up review." >&2
+        return 1
+      fi
+      REVIEW_CARRYOVER_FILE="${OUTPUT_DIR}/.review-carryover"
+    fi
     # Once this run begins successfully, discard the previous ready receipt.
     # A begin failure keeps the old receipt, which still only proves its own subject.
     rm -f "${OUTPUT_DIR}/review-evidence.json" || return 1
@@ -550,6 +561,9 @@ run_single_task() {
   # （直叩き互換）ので、ここを落とすと不整合が黙って戻る。
   if [[ -n "$FIXED_DIFF_FILE" ]]; then
     extra_args+=(--diff-file "$FIXED_DIFF_FILE")
+  fi
+  if [[ -n "$REVIEW_CARRYOVER_FILE" ]]; then
+    extra_args+=(--regression-file "$REVIEW_CARRYOVER_FILE")
   fi
   if [[ "$INCLUDE_DIFF" == "true" ]]; then
     extra_args+=(--include-diff)

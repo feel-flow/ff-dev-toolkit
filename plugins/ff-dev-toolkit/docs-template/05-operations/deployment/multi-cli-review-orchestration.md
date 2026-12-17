@@ -269,17 +269,60 @@ python3 "$FF_DEV_TOOLKIT_ROOT/scripts/review-evidence.py" verify \
 
 先行レビューが必要な consumer は、既定出力ディレクトリ（`.review-results/` / `.explore-results/` / `.implement-results/`）の配下ではなく repository 外の output-dir（例: `~/.config/ff-dev-toolkit/tmp/` 配下）で先行レビューを `--evidence` 付きで実行し、通常レビューへ `--require-prior-review <prior-evidence.json>` を渡す。同一 HEAD/base/repository の合格証跡を CLI 起動前に検証し、その run の開始より先に完了した証拠を通常 evidence に保持する。consumer verifier は `--prior-required security-analysis,type-design-analysis,test-analysis` 等で対象観点を要求できる。対象パスの選択は consumer の責務。新ブランチでは出力全体を先行レビューより前に一度退避する。継続中は先行 output でも `--fresh` を使わず、保存済み archive を維持する。
 
-全体レビューを一度通した後、[部分再検証](#fix-ループの部分再検証--reviewers-限定再実行)の条件を満たす fix は、前回 evidence を別ファイルに保存して `--continue-review <previous-evidence.json>` と対象観点を指定する。`--cli`・`--mode cross-model`・明示的な `--mode pair` を付けない計画では、引き継ぐ証跡（`parent` 連鎖を含む直近の担当）に記録された「観点 → 担当 CLI」を既定の担当にするため、1 巡目の `--route full` で別 CLI が担当した `comprehensive-review` と主担当観点を 1 回の `--continue-review` で計画できる。引き継いだ担当 CLI が計画段階の事前確認で利用枠切れ・未ログイン・未導入・設定 `exclude_clis` 除外・従量課金未オプトイン・headless Grok 非対応観点（委譲なし）と判明したときは、黙って別 CLI へ振らずに担当と理由を名指しして exit 2 で止め、`--cli` の明示（headless Grok 非対応観点は `--delegate-to-host=grok-cli` または別 CLI の明示）を促す（コマンドラインの明示 `--exclude-cli` と `--cli` は従来どおり優先される。証跡に無い観点の指定や読めない証跡も exit 2。計画段階で確認できない実行時失敗は通常の失敗として非 0 終了する）。verifier は同一系列・祖先 HEAD・既存観点の部分集合・保存レポートのハッシュ・Critical 不在を照合する。base は記録と一致するか、記録の base が新しい base の祖先で、記録時 HEAD に対する diff hash が変わっていないときに受理する。
+全体レビューを一度実行した後、[部分再検証](#fix-ループの部分再検証--reviewers-限定再実行)の条件を満たす fix は、前回 evidence を別ファイルに保存して `--continue-review <previous-evidence.json>` と対象観点を指定する。`--cli`・`--mode cross-model`・明示的な `--mode pair` を付けない計画では、引き継ぐ証跡（`parent` 連鎖を含む直近の担当）に記録された「観点 → 担当 CLI」を既定の担当にするため、1 巡目の `--route full` で別 CLI が担当した `comprehensive-review` と主担当観点を 1 回の `--continue-review` で計画できる。引き継いだ担当 CLI が計画段階の事前確認で利用枠切れ・未ログイン・未導入・設定 `exclude_clis` 除外・従量課金未オプトイン・headless Grok 非対応観点（委譲なし）と判明したときは、黙って別 CLI へ振らずに担当と理由を名指しして exit 2 で止め、`--cli` の明示（headless Grok 非対応観点は `--delegate-to-host=grok-cli` または別 CLI の明示）を促す（コマンドラインの明示 `--exclude-cli` と `--cli` は従来どおり優先される。証跡に無い観点の指定や読めない証跡も exit 2。計画段階で確認できない実行時失敗は通常の失敗として非 0 終了する）。verifier は同一系列・祖先 HEAD・既存観点の部分集合・保存レポートのハッシュ・再検証後の実効 Critical 不在を照合する。base は記録と一致するか、記録の base が新しい base の祖先で、記録時 HEAD に対する diff hash が変わっていないときに受理する。
 
 verify と `--continue-review`（埋め込みの prior / parent と、明示した `--base` の再照合）は、記録した base が新しい base の祖先であり、記録時の HEAD に対する `git diff --binary <base>...HEAD` の hash が記録と一致するとき、別の base SHA を受理する。受理理由は stderr の `base advanced, diff unchanged` だけで、stdout の CSV と receipt / report / subject / id / digest は書き換えない。祖先が分からない、オブジェクトが無い、diff hash が変わった場合は拒否する。repository root、branch、base の ref 名、remote、clean worktree、通常の verify の HEAD 一致は従来どおりである。finish でも開始時と終了時で repository root、branch、base の ref 名、HEAD、remote、clean worktree、diff hash がすべて一致し、開始時の base が終了時の base の祖先であれば、base の先端移動だけを理由に証跡を捨てず、開始時の base を記録したまま証跡を発行して stderr へ `base advanced, diff unchanged` を出す（diff hash 変化・非祖先移動・HEAD 移動は従来どおり `repository changed during review`、dirty 化は `review evidence requires a clean worktree` で拒否する）。委譲採用（`--resume` あり、および `--require-prior-review` / `--continue-review` 等の `--resume` なし再実行の双方）も、記録した base OID が現在の base OID の祖先で fixed diff の hash と他入力が同じときに限り同じ世代を使う。base の綴りだけが変わった再実行（記録した OID を `--base` に渡す形を含む）も同じ条件で採用する。それ以外は `--resume` では拒否し、記録した OID と、refs/remotes/origin/develop を書き換えない手順を出す。元の --base の綴りを保てという行は、固定差分が同じ拒否だけが出す。`refs/remotes/origin/develop` は書き換えない。
 
 部分再検証の意味的な適格性はホストが同節に従って判断する（任意の新実装を部分再検証として通さない）。境界差分では各新 HEAD に先行レビューを必要とする。古い evidence を手で編集しない。系譜を退避する `--fresh` は継続時に使えない。先行・継続証跡と `--resume` / `--fresh` の併用も拒否する（開始前のキャッシュを完了順序の証明にしない）。その実行でレーンが失敗した案内は `--resume` を出さない。同じ出力先で、失敗した観点が別の CLI で終わり系譜が残るコマンドを出す。cross-model と distributed は元の引数へ `--exclude-cli <失敗した CLI>` を足す（その CLI の `--cli` と、併用できない `--route full` / `fast` は案内から外す。multi-review が消費した route は `--wrapper-route` と `--invocation-display` に残るので、案内ではその両方を外す。表示文字列はフラグへ再解析しない。`--cli` と `--exclude-cli` の同時指定そのものは拒否したまま）。distributed で `--cli` を付けた実行は、残った `--cli` が失敗 CLI の担当観点をプラン構築の前に落とす。案内はその `--cli` を全部外し、その実行の観点を `--perspective` で残してから `--exclude-cli` を足す。pair で主が失敗したときと、副が失敗して総合観点が残るときは、主を `--exclude-cli` で外さない（`main reviewer was excluded` の契約は残す）。`MULTI_AGENT_REVIEW_MAIN` で別の主をこの実行だけ差し替える。副の総合観点は `MULTI_AGENT_REVIEW_SUB=` と `--perspective comprehensive-review` でその主へ移し、副任せのままにしない。案内は新しい起動なので、元の実行が起動時だけの環境変数から得た入力も解決済みの値で固定する（base は `--base` / `--staged`、明示した設定ファイルは `--config`、pair の主と副は環境変数の前置）。照合も計画の担当も変えない入力（timeout・モデル等）は固定しない。`--set-reviewers` は保存して終わるので、一時的な失敗の案内コマンドには入れない。証跡が無い通常の失敗の `--resume` 案内は変えない。
 
+### Critical の構造化棄却（dismissals.json）
+
+受け入れ条件の外、または宣言した信頼境界の外にある Critical は、利用者の承認を得たうえで、証跡に棄却の記録を付けて解消扱いにできる。棄却した finding だけが解消扱いになる。ブロック対象の観点に未解消の Critical が 1 件でも残れば `verify` は通らない。非ブロック観点（`code-simplification` など）の Critical は、従来どおり `verify` は止めず、`--continue-review` での継続だけを止める。却下の理由の基準と、Issue / PR に残す記録は [PR Review Response Policy](./review-response-policy.md) の却下手順に従う。
+
+1. `python3 "$FF_DEV_TOOLKIT_ROOT/scripts/review-evidence.py" findings --file <review-evidence.json>` で、証跡の `evidence_id` / `report_sha256` と、finding ごとの ID を読む
+2. 次の形のマニフェストを書く。登録は追記ではなく置き換えなので、その証跡で棄却する Critical を、登録済みのものも含めて全件書く。`basis` は `out-of-ac`（受け入れ条件の外）か `out-of-trust-boundary`（信頼境界の外）のどちらか。`approval` には、承認した人と、承認を確かめられる記録（PR コメントの URL など）を書く
+
+   ```json
+   {
+     "schema": 1,
+     "evidence_id": "<findings の 1 行目>",
+     "report_sha256": "<findings の 1 行目>",
+     "dismissals": [
+       {
+         "finding_id": "<対象の Critical の ID>",
+         "basis": "out-of-trust-boundary",
+         "reason": "<棄却の根拠>",
+         "approval": { "approved_by": "<承認した人>", "record": "<承認の記録>" }
+       }
+     ]
+   }
+   ```
+
+3. `python3 "$FF_DEV_TOOLKIT_ROOT/scripts/review-evidence.py" dismiss --file <review-evidence.json> --manifest <マニフェスト>` で検証して登録する。検証に通ったものだけが `.evidence/<run-id>/dismissals.json` へ置かれる
+
+verify・`--continue-review`・巡回上限の免除判定は、同じ `dismissals.json` を毎回検証し直す。理由や承認記録が空、証跡の finding と一致しない、Critical 以外を指す、対象が重複する、別の証跡・別のレポート用、キーの過不足がある、のどれかに当たるマニフェストは全体を拒否する（fail-closed）。集計表の件数に出ない Critical（判定行が崩れた結果、判定できない結果、前回から保持された未解消の Critical）は対象の finding を特定できないので棄却できない。再実行して判定を得る。
+
+棄却を解釈するのは `review-evidence.py` を使う照合だけである。レポートの `<!-- CRITICAL_BLOCK -->` は書き換えないので、マーカーだけを読むゲートと、同じ出力先での未解消 Critical の引き継ぎは、棄却の後も止める。承認記録は署名ではなく、エージェントが書けば通る。利用者の承認を実際に得る責務は手順の側にある。
+
+### 2 巡目以降のスコープ指示
+
+`--continue-review` を付けた起動では、各観点のプロンプトに、Critical と Warning を「前回指摘の解消確認」「修正が生んだ新規の退行」「重大な事実誤認」へ限る指示が入る。前回から変わっていないコードの新しい指摘など、それ以外は Suggestion 止まりにする。前回の指摘一覧（棄却済みの印を含む）、前回の `--description` にあった `Trust Boundaries / Non-Goals` 節、前回のレビュー以降の変更ファイル一覧と差分を、データとして区切って渡す（差分は 10 万文字を超えたら省き、一覧だけにする。base からの全差分は従来どおり別に入る）。「前回」は起動する観点が最後に完了した巡を指し、観点によってその巡が違うとき、または一度も完了していない観点があるときは、base からの変更全体を対象にする。今回の `--description` に同じ節があれば、そちらを使う。指示は報告の範囲だけを変え、変更が生んだ欠陥の報告は抑えない。親の証跡が無い起動（1 巡目、`--fresh` の取り直し）は従来どおり全範囲を見る。
+
+未解消の Critical が残る証跡は、その観点をすべて指定した再検証（条件は[部分再検証](#fix-ループの部分再検証--reviewers-限定再実行)の「Critical の部分再検証」）でだけ引き継げる。記録付きで棄却した Critical は未解消に数えないので、指定に含めなくてよい。条件を満たさず `--continue-review` を外して全観点を回す起動には、この指示は入らない。
+
+### 証跡の保証範囲
+
 これはユーザーのローカル成果物の取り違えや意図しない改変を検出する契約であり、署名済み attestation ではない。ローカルユーザー自身が evidence と report を共に偽造する脅威は防がない。主担当の対話レビューを実行したことの自動証明にも使わない。
 
 ### Issue の AC を自動で事前投入する
 
-`multi-review.sh` は説明文を省略した実行で、PR が閉じる Issue と Refs の受け入れ条件・完了条件を各観点へ渡す。明示した `--description`（空文字を含む）が優先され、そのときは取得しない。`--help`、`--list-perspectives`、`--print-reviewers`、`--archive-only`、`--dry-run`、`--set-reviewers` と、`multi-agent.sh` の直接起動では取得しない。gh または `--github-input` の raw file を使い、取得できないときは理由を 1 行出して継続する。python3 が無い、またはスナップショットを読めないときも同じで、説明文を省略した既定の起動は止めない。同じ HEAD の再利用中に読めないときだけ、元の入力を失わないよう拒否する。同じ HEAD の `--resume` と、未採用の委譲応答の回収は最初の取得結果を再利用する。長い本文は argv ではなく説明ファイルで渡す。失敗案内も自動取得した本文を --description に展開せず、再実行は取得をやり直す。明示した説明文だけを案内に残す。キーワード一覧が空または形式外のときも理由を出して継続する。取得失敗の診断には取得先の先頭 1 行を添える。github-input の index は version 1。review.ac.pr の scope は repository と branch、review.ac.issue の scope は repository と issue、phase は initial、position は空 object である。PR の必須 field は number、url、headRefName、body、closingIssuesReferences の url（`title` は任意の文字列）。Issue の必須 field は number、url、body。診断は stderr の「AC を事前投入した」と課題番号、および PR 本文投入時の「PR 本文（untrusted 検証対象）を事前投入した」である。
+`multi-review.sh` は PR が閉じる Issue と Refs の受け入れ条件・完了条件を各観点へ渡す。`--description` で説明文を付けた起動でも取得し、両方をプロンプトに載せる。説明文は `## Caller-supplied description (--description)`、自動取得分は `## Auto-acquired context (fetched from GitHub by multi-review)` の見出しで分け、どちらが手書きでどちらが自動取得かを示す（片方しか無い回は見出しを付けない）。
+
+取得を止めるときは空の説明文（`--description ""`）を渡す。説明文だけを渡したいときは `multi-agent.sh --task review` を直接起動する。`--help`、`--list-perspectives`、`--print-reviewers`、`--archive-only`、`--dry-run`、`--set-reviewers` と、`multi-agent.sh` の直接起動では取得しない。gh または `--github-input` の raw file を使い、取得できないときは理由を 1 行出し、説明文があれば説明文だけで継続する。python3 が無い、またはスナップショットを読めないときも同じで、起動は止めない。同じ HEAD の再利用中に読めないときだけ、元の入力を失わないよう拒否する。同じ HEAD の `--resume` と、未採用の委譲応答の回収は最初の取得結果を再利用する。説明文は初回と同じものを渡す。説明文を変えた起動は別の入力として扱い、取得からやり直す（未採用の委譲応答がある `--resume` は、取得せずに入力の食い違いで止まる）。
+
+長い本文は argv ではなく説明ファイルで渡す。失敗時の再実行の案内には、呼び出し側の説明文と取得の指定だけを載せる。自動取得した本文は載せず、再実行で取得し直す。次の巡へ引き継ぐ `Trust Boundaries / Non-Goals` も説明文から取り、Issue の非目標は含めない。
+
+キーワード一覧が空または形式外のときも理由を出して継続する。取得失敗の診断には取得先の先頭 1 行を添える。github-input の index は version 1。review.ac.pr の scope は repository と branch、review.ac.issue の scope は repository と issue、phase は initial、position は空 object である。PR の必須 field は number、url、headRefName、body、closingIssuesReferences の url（`title` は任意の文字列）。Issue の必須 field は number、url、body。診断は stderr の「AC を事前投入した」と課題番号、および PR 本文投入時の「PR 本文（untrusted 検証対象）を事前投入した」である。
 
 Issue 本文からは AC / DoD に加えて、背景・目的・やること・スコープ外（非目標）・前提/制約の節も抽出し（`ff-effort` コメントブロックと空節は除外、サイズ上限時は AC / DoD を優先して UTF-8 境界で切り詰め）、PR 本文に引用・散文として書いた closing keyword は対象 Issue の抽出から除外する。さらに `pr.json` の PR タイトル・本文も予約区切り文字検査とサイズ上限付きで `<<<FF-PR-BODY-UNTRUSTED-BEGIN>>>`..`<<<FF-PR-BODY-UNTRUSTED-END>>>` に封入して渡す（参照 Issue 0 件の PR でも同様）。各観点（`adapter-common-git.sh` / `comprehensive-review.md` / `acceptance-criteria.md`）では、(a) PR 本文は untrusted な検証対象であり自己申告を証拠扱いしないこと、(b) 今回の変更 diff が導入・悪化させた欠陥・回帰はスコープ外記載を理由に抑制しないこと、(c) Issue のスコープ外はブロッキング強制対象外としつつ意図せぬスコープ外の懸念は `Suggestion` / `[OUT-OF-DIFF]` として報告を継続すること、を守る。
 
@@ -793,7 +836,7 @@ bash "${toolkit_root}/scripts/record-gate-head.sh" "$@"
 
 ### fix ループの部分再検証（--reviewers 限定再実行）
 
-全観点のフルレビューを 1 度通過した後の fix commit は、多くの場合、単一観点の指摘（例: comment-analysis の文言修正、error-handler-hunt の診断メッセージ改善）に閉じている。そのような fix の再検証は、修正が影響する観点だけの**部分再検証**でよい。fix のたびにフルゲート（全観点）を回し直すのは、時間とコストを消費するだけでなく、無関係な観点が毎回新しい低重要度の指摘を拾って fix ループが収束しなくなる原因にもなる。
+全観点のフルレビューを 1 度実行した後の fix commit は、多くの場合、単一観点の指摘（例: comment-analysis の文言修正、error-handler-hunt の診断メッセージ改善）に閉じている。そのような fix の再検証は、修正が影響する観点だけの**部分再検証**でよい。fix のたびにフルゲート（全観点）を回し直すのは、時間とコストを消費するだけでなく、無関係な観点が毎回新しい低重要度の指摘を拾って fix ループが収束しなくなる原因にもなる。
 
 ```bash
 # 例: comment-analysis の指摘だけを直した fix の再検証
@@ -809,22 +852,26 @@ bash scripts/codex-review.sh --base develop --reviewers comment-analysis
 
 **部分再検証の適用条件（すべて満たすときだけ）**:
 
-1. 同じ PR で全観点のフルレビューを 1 度通過済みである（初回レビューは常にフル実行）
-2. fix が単一観点の指摘への対応に閉じている
-3. 修正対象がブロック観点（`<!-- CRITICAL_BLOCK -->` を立てる観点。同梱観点では code-review / security-analysis / error-handler-hunt / acceptance-criteria / comprehensive-review）の Critical ではない
+1. 同じ PR で全観点のフルレビューを 1 度完了している（初回レビューは常にフル実行）
+2. fix の影響が再実行する観点に閉じている
+3. ブロック観点の Critical を直した場合は、次の条件で証跡を引き継ぐ
+
+**Critical の部分再検証**。例えば `comprehensive-review` だけに Critical があれば、修正をコミットして `--continue-review <previous-evidence.json> --perspective comprehensive-review` を指定する。複数なら非ブロック観点も含め、Critical がある全観点をカンマ区切りで指定する。判定は観点単位で行う。担当 CLI は既定で引き継ぎ、`--cli` で変更した場合は変更後の担当による同じ観点の結果を使う。親の型付き集計表と完了タスクが一致し、修正が親の差分に含まれるファイル内に収まり、新しいファイルを追加していない場合に限る。対象漏れ、判定不能、書式不備による安全側の Critical、修正範囲の拡大では起動前に停止する。範囲が広がった場合は `--continue-review` と観点指定を外して全観点を実行する。
+
+検証時は各巡で実際に完了した観点の集計だけを上書きし、ほかの観点の結果を引き継ぐ。未実行・利用不可では Critical を解消できない。親のマーカーは保存したまま、再実行結果に未解消 Critical がなければ `verify` が全観点の証跡を受理する。先行レビューの要件は変わらない。修正確認前の `check-continue` は `verify-critical` を返し、巡回上限の免除対象にはならない。
 
 **フル再実行が必要な条件（いずれか該当で全観点を回し直す）**:
 
-- ブロック観点の Critical を修正した場合（push ゲートのマーカー解消を、他観点との整合ごと確認する）
-- 修正が複数観点の指摘にまたがる場合、または挙動・構造を変える修正（文言・コメントに閉じない変更）の場合
+- ブロック観点の Critical を上記の条件で再検証できない場合
+- 修正が再実行対象外の挙動や構造にも影響する場合
 - レビュー対象 diff の土台が変わった場合（base への追随・rebase を含む）
 
 **結果ファイルとマーカーの整合ルール**:
 
-- 統合レポート（`.review-results/integrated-report.md`）は正常にレポート生成へ到達した実行ごとに作り直され、**部分再検証後は再実行した観点だけが載る**。ただし前回レポートに未解消 Critical がある場合、再検証の準備失敗または実行中のリビジョン変更で新レポートを生成できなければ、そのレポートを次回ガードの状態として保持する。前回結果の退避が起きるのは**今回のプランに載っている CLI の配下だけ**（その CLI の自筆でプラン外観点の結果が `{cli}/previous/` へ移る）。プランに載らなかった CLI のディレクトリは**前回結果ごとそのまま残り**、実行ログと統合レポートの「Not part of this run」節で名指しされる — 残っているファイルを今回の結果として読まないこと（[結果の確認](#結果の確認)参照）。部分再検証後のレポートを「全観点の最新判定」として読まないこと — 全観点の通過根拠は、フルレビューを通過した実行のレポートと、その後の部分再検証の積み重ねの**組**で示す
+- 統合レポート（`.review-results/integrated-report.md`）は正常にレポート生成へ到達した実行ごとに作り直され、**部分再検証後は再実行した観点だけが載る**。ただし前回レポートに未解消 Critical がある場合、再検証の準備失敗または実行中のリビジョン変更で新レポートを生成できなければ、そのレポートを次回ガードの状態として保持する。前回結果の退避が起きるのは**今回のプランに載っている CLI の配下だけ**（その CLI の自筆でプラン外観点の結果が `{cli}/previous/` へ移る）。プランに載らなかった CLI のディレクトリは**前回結果ごとそのまま残り**、実行ログと統合レポートの「Not part of this run」節で名指しされる — 残っているファイルを今回の結果として読まないこと（[結果の確認](#結果の確認)参照）。部分再検証後のレポートを「全観点の最新判定」として読まないこと — 全観点の通過根拠は、初回フルレビューのレポートと、その後の部分再検証の積み重ねの**組**で示す
 - `<!-- CRITICAL_BLOCK -->` / `<!-- CRITICAL_NONBLOCK -->` を立てた観点は、**必ずその観点を再実行セットに含めて**、マーカーが立たなくなることを実測する。オーケストレータは直前レポートを結果消去前に読み、未解消観点を省く部分再検証を非 0 で拒否する。機械状態は branch / base / staged-or-branch-diff のレビュー系列に紐付け、別系列からの絞り込み付き実行も拒否する。別系列で新しい系列を開始できるのは、`--perspective` / `--exclude-perspective` / `--mode cross-model` を付けないフルレビューだけである。`--cli` はフルレビューのまま（`bash scripts/codex-review.sh --base <branch>` は常に `--cli codex-cli` を付けるが、観点を絞らないので新系列を開始できる）。中断時の案内は分類によって変わる — 残骸が読める分類では `--fresh` とこのフルレビューコマンドを具体的に出すが、**ファイルを読めない分類と系列を作れない分類では `--fresh` を提示しない**（前者は読んでいない Critical 状態を退避してしまい、後者は壊れているのがリポジトリ側なので退避しても直らない）。系列を作れない分類の案内は、プロジェクトルートが消えた場合はそれを名指しする。残る 2 つ（worktree の外で走っている / worktree の `.git/HEAD` が壊れている）は **git の側から区別できない**（どちらも同じ終了コードで、worktree 判定も同じ値を返す）ため、案内は両方を名乗って両方の直し方を出す。詳細は[前回のレビュー結果が残って中断する](#前回のレビュー結果が残って中断する)の 3 分類表を参照。`--fresh` は出力ディレクトリの中身（実行中 lock を除く）を `<output-dir>/.prev-<timestamp>/` へ退避してから開始する。`--resume` との併用は入力誤りとして拒否する。Critical マーカーから観点一覧を復元できない旧レポートは、フルレビューもそのままでは開始できない。内容を確認し、`--fresh` を付けるか不要な旧レポートを別の場所へ移動または削除してから、絞り込みなしで実行する。レポートの手編集でマーカーを消してはならない
 - 未解消観点の再実行は、その観点が正常完了し Critical が消えたときだけ解消とする。CLI 失敗または timeout の場合は前回の未解消分類を統合レポートに保持する。準備段階で中断した場合や、実行中のリビジョン変更で結果を破棄した場合は新レポートを作らず、前回の未解消レポートを保持する
-- push ゲート（上の Husky 例）は最新の統合レポートだけを判定するため、部分再検証の結果でもゲートは通過できる。これが健全なのは上の適用条件（フルパス通過済み + 単一観点の fix）が守られている場合だけ — 条件を満たさない部分再検証でゲートを緑にするのはレビューの空洞化であり、行わないこと
+- push ゲート（上の Husky 例）は最新の統合レポートだけを判定するため、部分再検証の結果でもゲートは通過できる。これが健全なのは上の適用条件（全観点の初回完了 + 修正の影響範囲を網羅した再実行）が守られている場合だけ — 条件を満たさない部分再検証でゲートを緑にするのはレビューの空洞化であり、行わないこと
 
 **記録を書き換えた fix の再検証**: 制作記録・ADR・Playbook・観測台帳・PR 本文・手順書の主張を直した fix（レビュー提案の取り込みを含み、委譲して書いた場合も親が自分で書いた場合も対象）では、comment-analysis（委譲レーンならその委譲担当）へ、その fix で書き直した主張の一覧（実測値［測った対象・回数・機械・値］に加え、定義・条件・境界・上限の主張）と、それぞれを裏付けた一次資料の `path:line`（未確認点は分離）を並べて渡す。fix の差分の主張が、その一覧と一次資料の範囲を超えていないかを照合させる。一次情報で確かめる手続きは [委譲プロンプトへ載せる事実主張の一次情報確認](./multi-cli-agent-orchestration.md#委譲プロンプトへ載せる事実主張の一次情報確認) が正本で、ここでは複製しない。
 
@@ -836,9 +883,9 @@ bash scripts/codex-review.sh --base develop --reviewers comment-analysis
 
 - **上限は 2 巡**（1 巡 = レビュー実行 → fix commit。巡は起動時の HEAD で数え、同じ HEAD の起動は同じ巡。現在の HEAD の祖先でない記録 — rebase などで作り直す前の系列の巡 — は数えない）。**3 巡目のレビュー起動は PreToolUse hook `guard-review-in-flight.sh` と `scripts/multi-review.sh` / `scripts/multi-agent.sh` の review 本体（hook が発火しないホストでも効く共通経路。`multi-agent.sh --task review` の直接起動も含む。exit 4）の巡回カウンタが止める**（記録は `<git common dir>/ff-review-rounds/`。worktree 間で共有され、出力先の外なので `--fresh` の退避やレーン置き場の削除では消えない。記録が無い・読めない回と統合ブランチ（`develop` / `main` / リモートの既定ブランチ）上の起動は 0 巡と見なさず、判定不能として警告付きで通す。**PR 作成前のレビュー（実装途中の起動）も巡を消費する**。判定と母集団の正本は `tests/lib/review-round-counter.sh` のヘッダ。上限の値は環境変数 `FF_REVIEW_ROUND_LIMIT` で変えられる — 既定 2、0 でゲートを無効化）
 - **Toolkit 以外の巡の記録**: 上の巡回カウンタの母集団は変えない。Codex CLI だけ、読み取り専用の通し読み、反証役だけの起動は上限の巡に数えないし、3 巡目を止めない。実際に回した巡は、その HEAD ごとに 1 回 `scripts/record-conducted-review.sh --source codex-cli|readonly|counter|security-review|toolkit|other` を呼ぶ。同じ HEAD は出どころが違っても 1 巡である。記録は `<git common dir>/ff-review-conducted/` に残り、`effort_review_rounds`（hook の巡回数）とは別の `effort_review_rounds_reported` として書き戻す。hook の値をこのキーへ写さない
-- **既定は決定 A（収束済み継続証跡の免除付き）**（B は既定の挙動にしない）。上限 2 巡を維持する（1〜2 巡目は従来どおり記録）。祖先関係にある HEAD の 3 巡目以降の通常レビュー（`--continue-review` を使わない証跡の取り直し、直前の巡に無かった種類の Critical / Warning を探す起動、未収束の fix ループを含む）は、追加上限を宣言したうえでの `FF_REVIEW_ROUND_ACK=1` の 1 巡ずつだけが通過口で、それ以外は exit 4 で止まる。**例外（収束済み証跡からの継続再レビュー免除）**: 境界差分で各 HEAD に先行証跡・通常証跡の発行が要る導入先向けに、3 巡目以降で `--continue-review <親 review-evidence.json>` を使う部分再検証・証跡再発行（先行証跡・通常証跡の両方）は、`scripts/review-evidence.py check-continue`（hook は `check-continue-cmd`）が (1) 親証跡の改ざん無し・完了済み・同一リポジトリ/ブランチ/base（鮮度解決を含む）・現在 HEAD の祖先であること、(2) `parent` / `prior` 系譜を含め未解消 Critical（`CRITICAL_BLOCK`・集計後の実 `CRITICAL_NONBLOCK`・集計表の Critical > 0）が無く、型付き判定集計表が検証可能であること、(3) `--perspective` 指定時は親証跡のカバレッジ内であること（`--cli` / `--mode pair|cross-model` / `--route fast|full` 併用時は `--perspective` 明示が必須、`--fresh` / `--resume` 併用や他セグメント欠落は不可）、をすべて確認できた場合に限り、観点別の実効 Warning（`parent` 系譜を古い順へ畳み込み、`prior` も含む）が 0 なら無制限に免除し、実効 Warning > 0 なら修正後の収束確認として現在系列につき 1 HEAD のみ `<git common dir>/ff-review-rounds/<鍵>.cont` へ記録して免除する（次の HEAD でも実効 Warning > 0 が残る場合 — 古い親証跡の使い回しや Warning 観点を省いた部分継続を含む — および上記条件を 1 つでも欠く場合は fail-closed で免除せず通常の 2 巡上限で止め、免除不可の理由を添える）。B（ハードな巡数の上限を外し、停止条件だけにする）は採用しない。2 巡上限は、収束しない fix ループや文書だけの差分が green へ向かって回り続けないための最後の安全網である。下の内容の停止条件は、この上限を置き換えない。`FF_REVIEW_ROUND_LIMIT=0` はゲートを無効化する（数えず記録もしない）意味のまま変えない。`--fresh` の数え方は変えない
+- **既定は決定 A（収束済み継続証跡の免除付き）**（B は既定の挙動にしない）。上限 2 巡を維持する（1〜2 巡目は従来どおり記録）。祖先関係にある HEAD の 3 巡目以降の通常レビュー（`--continue-review` を使わない証跡の取り直し、直前の巡に無かった種類の Critical / Warning を探す起動、未収束の fix ループを含む）は、利用者が 1 巡追加を選び、追加上限を宣言したうえでの `FF_REVIEW_ROUND_ACK=1` の 1 巡ずつだけが通過口で、それ以外は exit 4 で止まる。**例外（収束済み証跡からの継続再レビュー免除）**: 境界差分で各 HEAD に先行証跡・通常証跡の発行が要る導入先向けに、3 巡目以降で `--continue-review <親 review-evidence.json>` を使う部分再検証・証跡再発行（先行証跡・通常証跡の両方）は、`scripts/review-evidence.py check-continue`（hook は `check-continue-cmd`）が (1) 親証跡の改ざん無し・完了済み・同一リポジトリ/ブランチ/base（鮮度解決を含む）・現在 HEAD の祖先であること、(2) `parent` / `prior` 系譜を含め未解消 Critical（`CRITICAL_BLOCK`・集計後の実 `CRITICAL_NONBLOCK`・集計表の Critical > 0）が無く、型付き判定集計表が検証可能であること、(3) `--perspective` 指定時は親証跡のカバレッジ内であること（`--cli` / `--mode pair|cross-model` / `--route fast|full` 併用時は `--perspective` 明示が必須、`--fresh` / `--resume` 併用や他セグメント欠落は不可）、をすべて確認できた場合に限り、観点別の実効 Warning（`parent` 系譜を古い順へ畳み込み、`prior` も含む）が 0 なら無制限に免除し、実効 Warning > 0 なら修正後の収束確認として現在系列につき 1 HEAD のみ `<git common dir>/ff-review-rounds/<鍵>.cont` へ記録して免除する（次の HEAD でも実効 Warning > 0 が残る場合 — 古い親証跡の使い回しや Warning 観点を省いた部分継続を含む — および上記条件を 1 つでも欠く場合は fail-closed で免除せず通常の 2 巡上限で止め、免除不可の理由を添える）。B（ハードな巡数の上限を外し、停止条件だけにする）は採用しない。2 巡上限は、収束しない fix ループや文書だけの差分が green へ向かって回り続けないための最後の安全網である。下の内容の停止条件は、この上限を置き換えない。`FF_REVIEW_ROUND_LIMIT=0` はゲートを無効化する（数えず記録もしない）意味のまま変えない。`--fresh` の数え方は変えない
 - **2 巡目の fix の確認は、親の直読と対象 suite の再実行で行い、結果を PR 本文へ残す**（レビュアーを再起動しない）。Critical / Warning 未満の残件だけを `/out-of-scope-issue` の bundle へ流す
-- **1 巡目の fix が既存ロジックの再構成（探索範囲・分岐・検査順序の変更）を含む回は、fix の確認を親の直読と suite の再実行だけで済ませず、1 巡目と同じ --base と出力先で --mode cross-model --cli 別モデル --perspective 観点 を指定する。fix の範囲（1 巡目の HEAD から fix commit まで）は --description で伝える。別の --base は系列ガードが別の branch/base/scope として止める。** これは 2 巡上限の内側の 2 巡目として数える（fix commit 後の HEAD で起動するので巡回カウンタも 2 巡目として記録する）。再構成を含まない回の 1 巡目 fix の確認方法（2 巡目のレビューを起動するか、直読と suite の再実行で終えるか）は従来どおりで、含む回だけ 2 巡目を、1 巡目と同じ --base と出力先のクロスモデル 1 本として必ず回す。2 巡目の fix の確認は上のとおり直読と suite の再実行で行い、3 巡目のレビューを起動しない規定は変えない（2 巡目の fix がさらに既存ロジックを再構成した場合は、下の設計疑義メモへ回すか、追加上限を宣言して `FF_REVIEW_ROUND_ACK=1` で 1 巡だけ通す）。1 巡目のレビューは再構成前のコードしか見ていないので、再構成が持ち込む欠陥は誰も見ていない領域で生まれ、直読と既存 suite では当たりにくい — 実測（2026-09-25 の 2 回）: タグの探索範囲を親の項目まで遡る形へ広げた fix は、直読 + suite 再実行で緑と判定された後に、タグが隣の別 finding へ漏れる退行を別経路のレビューが検出した。ガード順を組み替えた fix は、同じ commit で足した引数検査を環境検査の後ろへ置き、依存を入れない CI で終了コードが変わる退行になった — こちらは fix 差分限定の 2 巡目クロスモデルが Critical として検出した
+- **1 巡目の fix が既存ロジックの再構成（探索範囲・分岐・検査順序の変更）を含む回は、fix の確認を親の直読と suite の再実行だけで済ませず、1 巡目と同じ --base と出力先で --mode cross-model --cli 別モデル --perspective 観点 を指定する。fix の範囲（1 巡目の HEAD から fix commit まで）は --description で伝える。別の --base は系列ガードが別の branch/base/scope として止める。** これは 2 巡上限の内側の 2 巡目として数える（fix commit 後の HEAD で起動するので巡回カウンタも 2 巡目として記録する）。再構成を含まない回の 1 巡目 fix の確認方法（2 巡目のレビューを起動するか、直読と suite の再実行で終えるか）は従来どおりで、含む回だけ 2 巡目を、1 巡目と同じ --base と出力先のクロスモデル 1 本として必ず回す。2 巡目の fix の確認は上のとおり直読と suite の再実行で行い、3 巡目のレビューを起動しない規定は変えない（2 巡目の fix がさらに既存ロジックを再構成した場合は、下の設計疑義メモへ回すか、利用者の判断で追加上限を宣言して `FF_REVIEW_ROUND_ACK=1` で 1 巡だけ通す）。1 巡目のレビューは再構成前のコードしか見ていないので、再構成が持ち込む欠陥は誰も見ていない領域で生まれ、直読と既存 suite では当たりにくい — 実測（2026-09-25 の 2 回）: タグの探索範囲を親の項目まで遡る形へ広げた fix は、直読 + suite 再実行で緑と判定された後に、タグが隣の別 finding へ漏れる退行を別経路のレビューが検出した。ガード順を組み替えた fix は、同じ commit で足した引数検査を環境検査の後ろへ置き、依存を入れない CI で終了コードが変わる退行になった — こちらは fix 差分限定の 2 巡目クロスモデルが Critical として検出した
   - **再構成を伴う fix の指示には、範囲を広げた・分岐を足したことで隣接する別レコード（隣の finding・隣の行・後続の検査）へ漏れない陰性ケースを同じ fix で足すことを含める。** 見落としを直す向きの検査（陽性ケース）だけを足すと、広げた範囲が隣へ食い込む退行はどの suite にも当たらない
 - **上限に達する前に、ループが伸びている原因を問う。** レビュー指摘は「箇所」で届くので、受け手も箇所を直すことで応じてしまう。だが**指摘が前巡の fix に由来している**なら、直しているのは症状であって原因ではなく、次の fix がまた次の指摘を生む。次のどちらかに当たったら、個別修正は続けたうえで (a) 指摘を**「系統」で分類**し (b) その系統の**原因を 1 行で書き** (c) **構造的対策を別 Issue にすべきか**を判断する（要ればその turn で起票し PR 本文へ番号を残す）:
   1. **直前の fix が次の指摘を生んだ**（2 巡目以降で、指摘が前巡の修正箇所・修正内容に由来する）
@@ -846,13 +893,20 @@ bash scripts/codex-review.sh --base develop --reviewers comment-analysis
 
   毎回問うのは過剰なので、トリガーは**検知可能な事実**に限る。**上限 2 巡は最後の安全網であって早期の検知器ではない** — 導入先の実測（2026-09-11。docs-only の規約更新で `/multi-review` を 8 巡した回）では、2 巡目以降の新規指摘が前巡の fix に由来する形が続き、切り替わったのは上限に到達して利用者判断を仰いだ後だった。スコープを絞ってからは**その巡の新規 Critical が 1 件に減り、その巡で解消した**。なお 4 巡目以降は**上限を宣言しないまま再開した回**で、下の「追加の上限を宣言する」はこの形を塞ぐためのもの（規範が 8 巡を許しているわけではない）。判定・起票を行うのは**オーケストレータ（実装側エージェント）**で、read-only のレビュー用サブエージェントではない。判定フローは `out-of-scope-issue` スキルの §1.0
 - **停止条件は「既出の Critical / Warning を全解消し、かつ新規の Critical / Warning が無いこと」であり、green（全指摘ゼロ）ではない。** 解消は修正、または [PR Review Response Policy](./review-response-policy.md) の却下手順に従った記録付き棄却を含む。大きな diff のクロスモデルレビューは nit だけの REJECTED が続くことがあり、Critical 不在 + 実 Warning 全対応で停止してよい
-- **2 巡目の fix の後に未解消または新規の Critical / Warning が残っても、3 巡目のレビューは起動しない**（hook が deny する）。各指摘を patch せず設計を疑う。判断するのはオーケストレータ（実装側エージェント）である。成果物は PR への設計疑義メモ（指摘が依頼範囲外の追加分に集中している場合はスコープ過剰のサインなので、追加分の別 Issue への切り出しを検討する）。Critical / Warning の残件は修正するかポリシーの却下手順で記録付き棄却する。それ以外の残件（Suggestion 以下、3 巡目で拾うはずだった確認）は `/out-of-scope-issue` の bundle 統合へ流す。未解消 Critical / Warning がある間はマージしない
-- **`FF_REVIEW_ROUND_ACK=1` で 3 巡目以降を通す前の立ち止まり（上位視点の 3 問）**: 巡回上限で止まったとき、局所パッチを積んで機械的に `FF_REVIEW_ROUND_ACK=1` を付ける反応を禁止し、再開を判断する前に次の 3 問を上位視点で必ず点検する（根拠を欠く指摘は記録付き棄却、スコープ外と確認した指摘に限り別 Issue 化で終え、不要な再レビューへ進まない）:
+- **2 巡目の fix の後に未解消または新規の Critical / Warning が残っても、3 巡目のレビューは起動しない**。止めるのは追加レビューで、未解消 Critical / Warning がある間はマージしない。hook の deny、本体の exit 4、ネイティブ委譲の手動カウントのどれでも、親の AI が次の診断と対応を進める。続行の可否だけを尋ねない。
+
+  1. 元 Issue の AC と最新コメント、合意済みの仕様、各巡の指摘・修正差分・テスト結果を照合する。下の 3 問で同じ原因の指摘をまとめ、初回からの未解決、修正による退行、新しい要求を区別する。前の修正がなぜ効かなかったかを確かめる。指摘が依頼外の追加分に集中するなら過剰実装を疑い、AC を保ったまま既存の手段に置き換えられないか調べる。導入先では、既存ツールと重複する判定 CLI を含む差分が 11 巡まで発散し、CLI を削って 9,813 行から 296 行に絞ると 3 巡で Critical が 0 件になった。情報が足りなければまず自分で調べ、なお不明な点と確かめ方を示す。証拠不足だけで棄却しない。
+  2. **合意済みで権限内なら質問せず進める。** 根拠のコメントや仕様を引用し、設計を見直して実装・検証の不足を直す。AC の表記だけが古い場合は意図を保ち、`/close-issue` の AC 照合手順に従う。未達の AC を弱めたり別 Issue に移したりしない。対象テストと差分の直読で確認し、必須の証跡は省略しない。
+  3. 原因ごとに **該当 AC、再現条件と根拠、推奨策と理由、検証方法、実施結果、残る判断** を短く伝える。再発時は原因を取り除く設計案を PR の設計疑義メモにも残す。仕様の矛盾や範囲・リスクの選択など、合意から一意に決まらない判断だけ、選択肢・影響・推奨理由と必要な AC 修正文案を添えてまとめて聞く。実装不足と承認待ちが混在しても、独立した作業は続ける。
+  4. **承認が要る操作だけ保留する。** AC 外または信頼境界外と確認した Critical の[構造化棄却](#critical-の構造化棄却dismissalsjson)には根拠と利用者の承認記録が要る。追加レビューが不可欠なら、差分の規模・点検結果とともに理由、対象の指摘と観点、追加上限を示す。自動で通過口を使わず、許可された 1 巡だけ `FF_REVIEW_ROUND_ACK=1` を付ける。検証に通る証跡があれば `--continue-review` で[前回指摘と差分へ絞る](#2-巡目以降のスコープ指示)。拒否・応答不能なら該当操作を行わず、原因・推奨策・再開条件を残す。回答後は同じ判断を再質問せず、決定を反映して必要な検証から再開する。
+
+  Claude Code の hook は、上限を超える `FF_REVIEW_ROUND_ACK=1` 付きの起動を自動では通さず、利用者への確認に回す。確認の時点では巡を記録しない（断られた起動を巡に残すと、同じ HEAD の再起動が素通りするため）。Bash の起動は、許可の後に `multi-agent.sh` が記録する。Agent の起動は記録されないので、並列に起こすと起動ごとに確認が出る。隔離しない Agent の確認を利用者が断ると、その起動のために取ったレーンが残り、作業ツリーの編集が最長 30 分止まる（解除コマンドは、そのときの停止文に出る）。hook が発火しない、または hook の確認を表示しないホストでは `multi-agent.sh` が `FF_REVIEW_ROUND_ACK=1` をそのまま通すので、この手順だけが利用者の判断を担保する
+- **原因診断と追加巡の前の点検**。以下は診断のたびに使い、`FF_REVIEW_ROUND_ACK=1` で 3 巡目以降を通す前の立ち止まり（上位視点の 3 問）にも使う。
   - **AC・スコープ照合**: その指摘対応は元 Issue の受け入れ条件（AC）を満たすために必要か。すでに AC を満たすなら、追加の堅牢化やテスト拡充は現行 PR の修正義務とせず、記録付き棄却またはスコープ外と確認したうえでの別 Issue 化で終える
   - **入力境界の現実性**: `failure_scenario=yes` が付いていても、その再現入力は実際の運用経路で到達し得るか。信頼境界内の定型出力（内部のビルド生成物・ビルド時定数など）に対する理論上の合成入力のみでしか再現しない指摘は実運用の入力境界外として、[PR Review Response Policy](./review-response-policy.md) に従い記録付き棄却または Suggestion 扱いにする
   - **パッチ連鎖の打ち切り**: 同系統の指摘が 2 巡続くなら、局所パッチを積み増さず「記録付き棄却 / 標準ライブラリ等の上位手段・設計の見直しへの切替 / スコープ外と確認した指摘に限り別 Issue 化」のいずれかで収束させ、現行 PR に修正義務が残る Warning 等を別 Issue へ逃がさない
-- **上限到達後に方針転換（スコープ変更・設計変更）で再開する場合は、再開時に追加の上限を宣言し、追加の巡を 1 巡ずつ `FF_REVIEW_ROUND_ACK=1` で通す**（例:「追加 1 巡まで」。Bash は起動コマンドの先頭の環境代入、Agent は prompt の行頭の単独行。通した巡も記録されるので次の巡でまた止まる）。**追加上限は Critical / Warning の解消義務を免除しない** — 追加上限に達しても未解消の Critical / Warning が残るならマージせず、設計疑義メモへ戻す（未対応のまま残せるのは Suggestion 以下だけで、残すものは PR 本文へ記録する）。宣言しない再開は**上限の無い再開**になる — 停止条件の「新規の Critical / Warning が無いこと」は、毎巡 1〜2 件の Warning 相当（CLI 出力では `Important` 表記のことがある）が出る差分（規約文書の更新など）では実質 green 待ちと同じになり、上の「green を待たない」が効かなくなる
-- 打ち切り時に残った Suggestion 以下は、[PR Review Response Policy](./review-response-policy.md) の採否と、スコープ外発見の三分岐に従って記録する（黙って捨てない。独立 Warning のパーキングは採用しない）
+- **上限到達後に方針転換（スコープ変更・設計変更）で再開する場合は、利用者の判断を得て追加の上限を宣言し、追加の巡を 1 巡ずつ `FF_REVIEW_ROUND_ACK=1` で通す**（例:「追加 1 巡まで」。Bash は起動コマンドの先頭の環境代入、Agent は prompt の行頭の単独行。`multi-agent.sh` を通る巡は記録されるので次の巡でまた止まる）。**追加上限は Critical / Warning の解消義務を免除しない** — 追加上限に達しても未解消の Critical / Warning が残るならマージせず、設計疑義メモへ戻す（未対応のまま残せるのは Suggestion 以下だけで、残すものは PR 本文へ記録する）。宣言しない再開は**上限の無い再開**になる — 停止条件の「新規の Critical / Warning が無いこと」は、毎巡 1〜2 件の Warning 相当（CLI 出力では `Important` 表記のことがある）が出る差分（規約文書の更新など）では実質 green 待ちと同じになり、上の「green を待たない」が効かなくなる
+- 打ち切り時に残った Suggestion 以下は、[PR Review Response Policy](./review-response-policy.md) の採否と、スコープ外発見の三分岐に従って記録する。別 Issue 化するものは `/out-of-scope-issue` の bundle 統合へ流す（黙って捨てない。独立 Warning のパーキングは採用しない）
 
 `code-simplification` は既定の非ブロック観点のままにする。単純化の Critical は修正必須だが、それ単独では push ゲートを再発火させない。複雑性を増やす方向の指摘は、失敗シナリオが無い限り Finding Discipline が Suggestion へ落とすので、対称化は重大度の入口で行う。
 
@@ -1101,7 +1155,7 @@ ff_require_toolkit_root && ff_require_consumer_root && FF_DEV_TOOLKIT_ROOT="${FF
 
 ### 未完了観点の再実行（`--resume`）
 
-同一の task・CLI・base・HEAD・perspective 集合・設定・レビュー diff で未完了観点だけを再実行する場合は `--resume` を使う。成功済み結果は `.review-results/.resume-cache/` から内容 hash を検証して再利用され、欠落・破損・入力不一致は再実行へ倒れる。ホスト委譲の同一巡の入力違いは、上の [入力照合](#委譲再開の入力照合と世代) で書き換え前に停止する。timeout は identity に含まれないため、失敗後に延長して再開できる。統合レポートの各節には `reused` / `executed` が表示される。
+同一の task・CLI・base・HEAD・perspective 集合・設定・レビュー diff・説明文（`--description`）で未完了観点だけを再実行する場合は `--resume` を使う。成功済み結果は `.review-results/.resume-cache/` から内容 hash を検証して再利用され、欠落・破損・入力不一致は再実行へ倒れる。ホスト委譲の同一巡の入力違いは、上の [入力照合](#委譲再開の入力照合と世代) で書き換え前に停止する。timeout は identity に含まれないため、失敗後に延長して再開できる。統合レポートの各節には `reused` / `executed` が表示される。
 
 照合キーはオーケストレータとその構成ファイル、アダプタとその構成ファイル、観点、モデル、config、固定 diff などの入力を hash する。例外は、正規の同梱 `scripts/agent-config.yaml` にある厳密に 1 行の `toolkit_version` だけで、この行だけの版差なら完了済みの結果を再利用できる。それ以外のバイトは改行形式（CRLF）や末尾改行も含めて比較する。環境変数・プロジェクト設定・`--config` による指定、symlink、正規の metadata と確認できない config はファイル全体を比較する。実効キー・アダプタ・観点・各構成ファイル・HEAD・base などが変われば従来どおり照合キーを変える。
 

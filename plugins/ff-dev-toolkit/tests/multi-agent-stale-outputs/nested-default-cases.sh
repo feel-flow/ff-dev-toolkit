@@ -12,7 +12,7 @@ run_nested_default_cases() {
   local work="$TMP/nested-default" nrepo
   local yqbin="$TMP/nested-default/yqbin"
   local before rc report_hash after_hash archive_dir log
-  local recovery_anchor plain_anchor canonical_child
+  local recovery_anchor plain_anchor canonical_child external_recovery
   local review_skill="$PLUGIN_ROOT/skills/multi-review/SKILL.md"
   local orch_doc="$PLUGIN_ROOT/docs-template/05-operations/deployment/multi-cli-review-orchestration.md"
   local multi_review="$PLUGIN_ROOT/scripts/multi-review.sh"
@@ -342,6 +342,15 @@ YQ
   else
     bad "準備時の照合が別ディレクトリの所有マーカーを通した"
   fi
+  local duplicate_marker="$work/duplicate-marker"
+  ff_review_output_marker "$nrepo" "$nrepo/.review-results" > "$duplicate_marker"
+  printf 'output=%s\n' "$nrepo/.review-results" >> "$duplicate_marker"
+  if ff_review_output_marker_matches_identity "$duplicate_marker" "$nrepo" "$nrepo/.review-results" \
+    || ff_review_output_marker_matches_identity "$duplicate_marker" "$nrepo" "$nrepo/.review-results/."; then
+    bad "照合が重複した所有マーカーを受理した"
+  else
+    ok "所有マーカーは、出力先の書き方にかかわらず正準の3行だけを受理する"
+  fi
 
   # 13b. Recovery child boundaries under initialized .review-results
   before="$(count_invocations)"
@@ -421,17 +430,31 @@ YQ
     bad "正規 .recovery-* 残留時の親 --archive-only が失敗した (rc=${rc})"
     tail -15 "$log" | sed 's/^/    | /' >&2 || true
   fi
-  recovery_anchor="$(ff_review_output_recovery_anchor "$nrepo/.review-results/.recovery-20261119-212641-97787-codex-cli-code-review-retry")"
-  plain_anchor="$(ff_review_output_recovery_anchor "$nrepo/.review-results")"
-  local custom_anchor
-  custom_anchor="$(ff_review_output_recovery_anchor "$nrepo/.recovery-20261120-101112-124-custom")"
+  recovery_anchor="$(ff_review_output_recovery_anchor "$nrepo" "$nrepo/.review-results/.recovery-20261119-212641-97787-codex-cli-code-review-retry")"
+  plain_anchor="$(ff_review_output_recovery_anchor "$nrepo" "$nrepo/.review-results")"
+  local custom_anchor ordinary_anchor
+  ordinary_anchor="$(ff_review_output_recovery_anchor "$nrepo" "$nrepo/.review-results/round2")"
+  custom_anchor="$(ff_review_output_recovery_anchor "$nrepo" "$nrepo/.recovery-20261120-101112-124-custom")"
   canonical_child="$(ff_review_output_canonical_child "$nrepo/.review-results" "$nrepo/.REVIEW-RESULTS" "$nrepo/.REVIEW-RESULTS/.recovery-20261119-212641-97787-codex-cli-code-review-retry")"
   if [[ "$recovery_anchor" == "$nrepo/.review-results" && "$plain_anchor" == "$nrepo/.review-results" \
     && "$custom_anchor" == "$nrepo/.recovery-20261120-101112-124-custom" \
+    && "$ordinary_anchor" == "$nrepo/.review-results/round2" \
     && "$canonical_child" == "$nrepo/.review-results/.recovery-20261119-212641-97787-codex-cli-code-review-retry" ]]; then
     ok "復旧の再案内は既定ルート直下だけ親へ戻り、それ以外の復旧名は動かさない"
   else
-    bad "復旧アンカーの書き戻しが一致しない (recovery=${recovery_anchor}, plain=${plain_anchor}, custom=${custom_anchor}, child=${canonical_child})"
+    bad "復旧アンカーの書き戻しが一致しない (recovery=${recovery_anchor}, plain=${plain_anchor}, custom=${custom_anchor}, ordinary=${ordinary_anchor}, child=${canonical_child})"
+  fi
+  # ツールが復旧先を案内するのは初期化済みの出力先だけなので、外部の親にも所有マーカーを置く。
+  # マーカーが無いと、リポジトリの照合が無くても別の条件で弾かれ、欠落を見逃す。
+  external_recovery="$work/external/.review-results/.recovery-20261120-101112-125-external"
+  if ! ff_review_output_prepare "$nrepo" "$work/external/.review-results" true review > /dev/null; then
+    bad "外部の出力先を初期化できない"
+  fi
+  mkdir -p "$external_recovery"
+  if [[ "$(ff_review_output_recovery_anchor "$nrepo" "$external_recovery")" == "$external_recovery" ]]; then
+    ok "外部出力は親の名前が既定名と同じでも、復旧を元の出力配下に作る"
+  else
+    bad "外部出力が親の名前だけで別の復旧先へ切り替わった"
   fi
   rm -rf "$nrepo/.review-results/.recovery-20261119-212641-97787-codex-cli-code-review-retry"
 

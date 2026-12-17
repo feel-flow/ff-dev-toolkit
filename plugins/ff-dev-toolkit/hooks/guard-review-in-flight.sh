@@ -33,8 +33,8 @@
 #   D) 巡回カウンタ（レビュー巡回の上限）: 同じブランチで異なる HEAD に対するレビュー起動を
 #      巡として数え、上限（既定 2 巡）を超える巡の起動を deny する。記録は
 #      `<git common dir>/ff-review-rounds/`（出力先の外。レーン置き場の `rm -rf` や `--fresh` の
-#      退避で消えない）。**PR 作成前のレビュー（実装途中の起動）も巡を消費する**。使い切ったら
-#      `FF_REVIEW_ROUND_ACK=1` で 1 巡ずつ通す。統合ブランチ上・記録が無い / 読めない回は判定不能
+#      退避で消えない）。**PR 作成前のレビュー（実装途中の起動）も巡を消費する**。使い切った後に
+#      親が診断し、追加の 1 巡を許可された場合も、`FF_REVIEW_ROUND_ACK=1` を付けた起動は確認（ask）へ回す。統合ブランチ上・記録が無い / 読めない回は判定不能
 #      = 通す + 警告。判定と母集団の正本は tests/lib/review-round-counter.sh のヘッダ
 #
 # deny と ask を使い分ける理由:
@@ -208,7 +208,8 @@
 #   FF_REVIEW_ROUND_LIMIT=<n>                     D（巡回カウンタ）の上限（既定 2、0 で無効）。3 巡目以降の
 #                                                 起動を deny する。判定の正本は tests/lib/review-round-counter.sh
 #   FF_REVIEW_ROUND_ACK=1                         D の 1 回限りの通過口。Bash は起動コマンドの区間先頭の
-#                                                 環境代入、Agent は prompt の行頭の単独行（セッション環境は読まない）
+#                                                 環境代入、Agent は prompt の行頭の単独行（セッション環境は読まない）。
+#                                                 付けた起動も素通しせず、利用者への確認（ask）へ回す
 #   FF_DEV_TOOLKIT_SKIP=review-in-flight           この hook 全体を無効化する。`claude -p` /
 #                                                 background / subagent など非対話実行では
 #                                                 permissionDecision "ask" が block 相当になるため、
@@ -312,6 +313,7 @@ ROOT="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || exit 0
 # 決まった出口（無音・systemMessage）で書き、deny では書かない。ask（利用者が許可すれば起動する）は
 # 仮記録し、拒否されて PermissionDenied が来たら同じ鍵で取り消す。
 ROUND_NOTE=""
+ROUND_ASK=""
 ROUND_NOTE_DONE=0
 ROUND_PENDING=0
 # 停止文の共通形（末尾 3 行。scripts/lib/stop-block.sh / Issue `#2712`）。deny するときだけ読む。
@@ -340,14 +342,18 @@ $block"
 }
 
 emit_ask() { # <reason>
+  local reason="$1"
   review_round_commit provisional
   ROUND_NOTE_DONE=1
-  jq -n --arg reason "$1" --arg rn "$ROUND_NOTE" \
+  [ -n "$ROUND_ASK" ] && [ "$reason" != "$ROUND_ASK" ] && reason="${ROUND_ASK}
+${reason}"
+  jq -n --arg reason "$reason" --arg rn "$ROUND_NOTE" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}} + (if $rn == "" then {} else {systemMessage: $rn} end)' 2>/dev/null
   exit 0
 }
 
 emit_message() { # <text>
+  [ -z "$ROUND_ASK" ] || emit_ask "$1"
   review_round_commit
   ROUND_NOTE_DONE=1
   jq -n --arg m "$1" --arg rn "$ROUND_NOTE" '{systemMessage: (if $rn == "" then $m else ($rn + "\n" + $m) end)}' 2>/dev/null
@@ -365,8 +371,15 @@ review_round_gate() { # <agent|bash>
     ff_review_round_gate "$1" || return 0
     [ "$RR_VERDICT" = "deny" ] && emit_deny "$RR_REASON" review-round-limit tests/lib/review-round-counter.sh \
       "このブランチのレビュー巡回が上限に達した" \
-      "残件を /out-of-scope-issue の bundle 統合へ流す（この 1 巡だけ通すなら、Bash は起動コマンドの先頭へ・Agent / Task は prompt の行頭の 1 行に FF_REVIEW_ROUND_ACK=1 を置く）"
+      "親が原因と解決策を示し、権限内の修正・検証を進める。判断・承認が必要な点だけ利用者へ確認する"
     ROUND_NOTE="$RR_NOTE"
+    if [ "$RR_VERDICT" = "ask" ]; then
+      # ここでは出さない。この後の凍結の判定が deny なら、そちらを優先する（ask で弱めない）。
+      # 巡も記録しない（理由は review-round-counter.sh の「1 回限りの通過口」）。
+      ROUND_ASK="$RR_REASON"
+      ROUND_FINISH_ARMED=1
+      return 0
+    fi
     [ -n "$RR_PENDING_FILE" ] && ROUND_PENDING=1
   else
     # ライブラリが無くても、レビューの起動と分かる回は判定不能を知らせる（黙って通さない）。
@@ -396,8 +409,9 @@ review_round_commit() { # [provisional]
     ff_review_round_commit || ROUND_NOTE="$RR_NOTE"
   fi
 }
-review_round_finish() { # EXIT trap: 無音の出口で記録し、警告を 1 度だけ出す
+review_round_finish() { # EXIT trap: 無音の出口で記録し、警告を 1 度だけ出す（上限超過の確認もここで出す）
   [ "$ROUND_NOTE_DONE" -eq 1 ] && return 0
+  [ -z "$ROUND_ASK" ] || emit_ask "$ROUND_ASK"
   review_round_commit
   [ -n "$ROUND_NOTE" ] && jq -n --arg m "$ROUND_NOTE" '{systemMessage: $m}' 2>/dev/null
   return 0

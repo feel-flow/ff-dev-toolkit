@@ -27,7 +27,7 @@
 #                          副は codex-cli（ホストが Codex なら claude-code、無ければ grok-cli）（Issue `#2118`）。
 #                          拒否は何も起動しないので、前の実行の結果を読まないよう注記を stderr に添える。
 # 巡回の上限:              exec 先の multi-agent.sh の review 本体が数える（exit 4。正本は
-#                          tests/lib/review-round-counter.sh のヘッダ）。1 巡だけ通すのは
+#                          tests/lib/review-round-counter.sh のヘッダ）。利用者が続行を選んだ 1 巡だけ通すのは
 #                          `FF_REVIEW_ROUND_ACK=1 bash …/multi-review.sh …`、無効化は
 #                          `FF_REVIEW_ROUND_LIMIT=0`（pre-push のゲートのように fix ループの巡では
 #                          ない起動）。
@@ -350,8 +350,9 @@ case "$ROUTE" in
   *) echo "ERROR: --route must be fast|full|none (got: ${ROUTE})" >&2; exit 2 ;;
 esac
 
-# Omitted AC is injected by multi-agent. An explicit --description, including an empty
-# string, wins and does not fetch. Help, list, archive and dry-run do not fetch either.
+# AC is injected by multi-agent, next to a non-empty --description when one is given.
+# `--description ''` turns the acquisition off; review_ac_enabled decides that, not this
+# wrapper. Help, list, archive and dry-run do not fetch either.
 review_ac_auto=true
 review_ac_skip_value=false
 for review_ac_arg in ${ARGS[@]+"${ARGS[@]}"}; do
@@ -360,24 +361,21 @@ for review_ac_arg in ${ARGS[@]+"${ARGS[@]}"}; do
     continue
   fi
   case "$review_ac_arg" in
-    --description|--description=*)
-      review_ac_auto=false
-      [[ "$review_ac_arg" == --description ]] && review_ac_skip_value=true
-      ;;
     --dry-run|--help|-h|--list-perspectives|--print-reviewers|--archive-only|--archive-only=*|--set-reviewers|--extract-subagent-response|--extract-subagent-response=*|--output-file|--output-file=*)
       review_ac_auto=false
       case "$review_ac_arg" in
         --set-reviewers|--extract-subagent-response|--output-file) review_ac_skip_value=true ;;
       esac
       ;;
-    --base|--output-dir|--config|--timeout|--cli|--perspective|--exclude-cli|--exclude-perspective|--mode|--strategy|--require-prior-review|--continue-review|--github-input)
+    --description|--base|--output-dir|--config|--timeout|--cli|--perspective|--exclude-cli|--exclude-perspective|--mode|--strategy|--require-prior-review|--continue-review|--github-input)
       review_ac_skip_value=true
       ;;
   esac
 done
 unset review_ac_arg review_ac_skip_value
 if [[ "$review_ac_auto" == true ]]; then
-  ARGS+=(--review-ac-auto)
+  # 先頭に置く。末尾だと、値を書き忘れた `--description` がこのフラグを説明文として飲み込む。
+  ARGS=(--review-ac-auto ${ARGS[@]+"${ARGS[@]}"})
 fi
 unset review_ac_auto
 

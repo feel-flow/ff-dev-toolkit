@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: Refs だけの PR の既定の件名・本文の組み立て（Issue `#3225`、F1 / F1b / F3 / F6a〜F6g、T10 / RE6 は抵触の無いコミット件名で明示要求の先着停止を保つ、対照 685/0）。finish-precheck.sh の単独変異 8 種は、組み立て全体を if false に外す 680/5（F1 / F1b / F6b / F6e / F6f）、Closes 群が空の条件を外す 683/2（U1n / F6c）、conflict-commit の条件を外す 682/3（T10 / F6a / RE6）、Refs 行の絞り込みを外す 684/1（F6e）、squash の条件を外す 684/1（F6d）、散文の closing keyword の条件を外す 684/1（F6g）、PR タイトル空・Refs 行 0 件の除外を外す 684/1（F6f。空タイトルで既定値へ倒れ rc 0）、既定値の 2b 抵触の停止理由を明示時と同じ文へ戻す 684/1（F6b）で全件赤（SURVIVED 0、2026-12-14 Linux 実測、GNU bash 5.2.37 / gawk 5.2.1、全変異の bash 構文 rc 0）。針が当たらない入力（PR タイトルが空）は F6f で既定値を組み立てず MERGE_MESSAGE_GATE=required で止まることを実測した。
 # 空振り検出: 未追跡ファイルの除外の報告（Issue `#3211`、D1i / D1j / D1k、一覧の打ち切りの D1l / D1m は下の行、対照 676/0）。finish-precheck.sh の FRESH_REPORT への除外の追記を no-op にする単独変異で 674/2（D1i 一致・D1j 判定不能）が赤（2026-12-08 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。S6 の起動件数は記録を読み直す --print-record の 1 件を足して 16。
 # 空振り検出: 除外した一覧の打ち切りの報告（D1l / D1m、対照 678/0）。finish-precheck.sh の打ち切り判定を `-ge` から `-gt` へ変える単独変異で 677/1（D1m の「ほか 0 件」）が赤（2026-12-09 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。
 # 空振り検出: knowledge-commit pr の push 済み SHA 一致時 push 省略（Issue `#3207`、H14d-1a/1b/1c/2a/2b/2c/3a/3b×5/3c/3d 計 14 件、対照 673/0）。scripts/lib/finish-knowledge-commit-functions.sh の _kc_pr_remote_matches_head / _kc_pr_set_upstream / kc_pr への単独変異 8 種は、一致判定を if false に外す 667/5（H14d-1a/1b/1c/3c/3d が赤）、ls-remote 失敗を return 0（一致扱い）へ倒す 671/1（H14d-3a が赤）、ls-remote 失敗の警告出力を消す 671/1（H14d-3a が赤）、remote_sha == head_sha 比較を非空のみへ緩める 671/1（H14d-2b が赤）、追跡 ref 不在時の fetch 補完を if false に外す 670/2（H14d-1b/3c が赤）、fetch/push URL 乖離検査を無効化する 671/1（H14d-2c が赤）、awk の不正行 bad 判定を外す 669/3（H14d-3b の malformed 3 件が赤。後続で malformed-ref を追加し 4 件）、upstream 失敗時の default 復帰失敗 rc 1 終了を外す 671/1（H14d-3d が赤）で全件赤（SURVIVED 0、2026-12-08 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
@@ -1530,10 +1531,11 @@ else
   bad "T9b: checks 失敗時にスレッドを読んだ（rc=${RC}）: ${OUT}"
 fi
 write_pr_json "Closes #${PRN}" '[]'
-# T10: 先着の停止理由（Refs 運用で --subject / --body 無し）と未返信が併発しても、両方を stderr に併記し REVIEW_THREAD= 行も出す
-write_pr_json "Refs #${REFN}" '[]'
+# T10: 先着の停止理由（Refs 運用で --subject / --body 無し）と未返信が併発しても、両方を stderr に併記し REVIEW_THREAD= 行も出す。
+# コミット由来の抵触は既定値の組み立て（Issue `#3225`）で止まらないので、抵触の無いコミット件名（KEYWORD_GATE=ok）で先着停止を作る
+PR_HEADLINE="chore: x" write_pr_json "Refs #${REFN}" '[]'
 STUB_THREADS_JSON="$TMP/threads.json" run_finish "$WORK" precheck 7
-if [ "$RC" -eq 1 ] && has_line "$OUT" "MERGE_MESSAGE_GATE=required" && has_line "$OUT" "REVIEW_THREADS_UNANSWERED=2" && has_text "$OUT" "REVIEW_THREAD=T_bot" \
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=ok" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" && has_line "$OUT" "REVIEW_THREADS_UNANSWERED=2" && has_text "$OUT" "REVIEW_THREAD=T_bot" \
   && has_line "$OUT" "PRECHECK=blocked" && has_text "$ERR" "--subject / --body が無い" && has_text "$ERR" "さらに返信の無いレビュースレッドが 2 件"; then
   ok "T10: squash メッセージ側の停止理由と未返信スレッドが併発した回は両方を併記して止める（片方だけ直して 2 段停止にならない）"
 else
@@ -2079,18 +2081,38 @@ _ff_finish_protected_head_cases
 # ── F. precheck: Refs 運用（closing keyword 抵触） ─────────────────────────────
 echo
 echo "== F. precheck: Refs 運用 =="
+# F1: Refs だけの本文 + コミット件名の fix: #N（conflict-commit）+ --subject / --body 無しは、止めずに既定値
+# （件名 = PR タイトル + (#PR)、本文 = PR 本文の Refs 行）を組み立て、2b を当ててから MERGE_COMMAND へ載せる（Issue `#3225`）
 write_pr_json "Refs #${REFN}" '[]'
 run_finish "$WORK" precheck 7
-if [ "$RC" -eq 1 ] && has_line "$OUT" "REFS=owner/repo#9" && has_line "$OUT" "KEYWORD_GATE=conflict-commit" \
-  && has_text "$OUT" "KEYWORD_CONFLICT=commit:" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" && has_text "$ERR" "--subject / --body が無い"; then
-  ok "F1: コミット件名の closing keyword（fix: + Refs 運用の Issue）を抵触として拾い、--subject / --body 無しでは rc 1 で止める"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "REFS=owner/repo#9" && has_line "$OUT" "KEYWORD_GATE=conflict-commit" \
+  && has_text "$OUT" "KEYWORD_CONFLICT=commit:" && has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" && has_line "$OUT" "MERGE_MESSAGE_GATE=ok" \
+  && has_line "$OUT" "PRECHECK=ready" && has_text "$ERR" "既定値（件名 = PR タイトル + (#${PRN})、本文 = PR 本文の Refs 行）" \
+  && ! has_text "$ERR" "--subject / --body が無い"; then
+  ok "F1: コミット件名の closing keyword（fix: + Refs 運用の Issue）は抵触として拾い、--subject / --body 無しなら既定値を組み立てて 2b を通し rc 0 にする"
 else
-  bad "F1: Refs 運用の抵触検査が違う（rc=${RC}）: ${OUT} / ${ERR}"
+  bad "F1: Refs だけの PR の既定値の組み立てが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
-if ! has_text "$OUT" "MERGE_COMMAND_BEGIN" && has_line "$OUT" "PRECHECK=blocked"; then
-  ok "F1b: 抵触で止める回は merge コマンドを一切生成しない（貼れば通る形を出さない）"
+F1_CMD="$(printf '%s\n' "$OUT" | awk '/^MERGE_COMMAND_BEGIN$/ { c = 1; next } /^MERGE_COMMAND_END$/ { c = 0 } c')"
+mkdir -p "$TMP/f1-evalbin"
+cat >"$TMP/f1-evalbin/gh" <<'GH'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --subject) printf '%s' "$2" >"$EVAL_SUBJECT"; shift 2 ;;
+    --body) printf '%s' "$2" >"$EVAL_BODY"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+GH
+chmod +x "$TMP/f1-evalbin/gh"
+rm -f "$TMP/f1-subj.got" "$TMP/f1-body.got"
+[ -z "$F1_CMD" ] || ( EVAL_SUBJECT="$TMP/f1-subj.got" EVAL_BODY="$TMP/f1-body.got" PATH="$TMP/f1-evalbin:$PATH" LC_ALL=C bash -c "$F1_CMD" ) || true
+if [ -n "$F1_CMD" ] && has_text "$F1_CMD" "--squash" && [ "$(cat "$TMP/f1-subj.got" 2>/dev/null)" = "feat(#${PRN}): x (#${PRN})" ] \
+  && [ "$(cat "$TMP/f1-body.got" 2>/dev/null)" = "Refs #${REFN}" ]; then
+  ok "F1b: 既定値で生成した merge コマンドを評価すると、gh が受け取る件名は PR タイトル + (#PR)、本文は Refs 行になる"
 else
-  bad "F1b: 抵触で止める回に merge コマンドが出ている: ${OUT}"
+  bad "F1b: 既定値の merge コマンドが違う（subject=$(cat "$TMP/f1-subj.got" 2>/dev/null) body=$(cat "$TMP/f1-body.got" 2>/dev/null)）: ${F1_CMD}"
 fi
 # F1c: コミット数を照合できない回の復帰手段は、PR 由来の base / head のブランチ名を 1 語ずつ引用した
 # fetch コマンドで案内する。git の ref 名は ' ` $ ; を含められるので、案内を貼り付けた人のシェルで
@@ -2128,8 +2150,9 @@ fi
 SUBJ="chore: It's 引用 \$HOME \`whoami\` \"q\" (#${PRN})"
 BODY="$(printf 'Refs #%s\n\npost-merge 検証が残るため open のまま維持する。' "$REFN")"
 run_finish "$WORK" precheck 7 --subject "$SUBJ" --body "$BODY"
-if [ "$RC" -eq 0 ] && has_line "$OUT" "MERGE_MESSAGE_GATE=ok" && has_line "$OUT" "KEYWORD_INSPECTED=" && has_text "$OUT" "--subject '" && has_text "$OUT" "--body '"; then
-  ok "F3: 検査を通った --subject / --body は merge コマンドへ引用して載る（rc 0）"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "MERGE_MESSAGE_GATE=ok" && has_line "$OUT" "KEYWORD_INSPECTED=" && has_text "$OUT" "--subject '" && has_text "$OUT" "--body '" \
+  && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=" && ! has_text "$ERR" "既定値（件名"; then
+  ok "F3: 検査を通った --subject / --body は既定値に置き換えず merge コマンドへ引用して載る（rc 0）"
 else
   bad "F3: Refs 運用の merge コマンドが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
@@ -2159,6 +2182,78 @@ if has_line "$OUT" "MERGE_MESSAGE_GATE=ok" && has_line "$OUT" "KEYWORD_GATE=conf
 else
   bad "F5: 2a / 2b の分担が違う: ${OUT}"
 fi
+
+# F6: 既定値の組み立ての範囲（Issue `#3225`）。PR タイトルが抵触する・本文に Closes がある・merge commit 方式の回は
+# 既定値を組み立てず従来どおり止める。本文の既定値は引用領域を除いた可視行のうち Refs 参照を含む行だけ
+PR_TITLE="fix: #${REFN} x" PR_HEADLINE="chore: x" write_pr_json "Refs #${REFN}" '[]'
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=conflict-title" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+  && has_line "$OUT" "PRECHECK=blocked" && has_text "$ERR" "改題で消せる抵触" && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" \
+  && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6a: PR タイトルだけが抵触する（conflict-title）回は既定値を組み立てず、改題を案内して止める"
+else
+  bad "F6a: conflict-title で既定値を組み立てた（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+PR_TITLE="fix: #${REFN} x" write_pr_json "Refs #${REFN}" '[]'
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=conflict-commit" && has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" \
+  && has_line "$OUT" "MERGE_MESSAGE_GATE=conflict" && has_line "$OUT" "PRECHECK=blocked" && has_text "$ERR" "既定の squash メッセージ" \
+  && has_text "$ERR" "--subject / --body で明示して" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6b: タイトルとコミットの両方が抵触する回は、既定の件名（タイトル由来）が 2b に抵触して止まり、merge コマンドを出さない"
+else
+  bad "F6b: 既定値の 2b 抵触が止まらない（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+PR_CLOSING_REFS_JSON='[{"url":"https://github.com/owner/repo/issues/7"}]' write_pr_json "Closes #${PRN}
+Refs #${REFN}" '[]'
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=conflict-commit" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+  && has_line "$OUT" "PRECHECK=blocked" && has_text "$ERR" "--subject / --body が無い" && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" \
+  && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6c: 本文に Closes がある（Closes + Refs 併用）回は既定値を組み立てず、--subject / --body を求めて止める"
+else
+  bad "F6c: Closes 併用で既定値を組み立てた（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+write_pr_json "Refs #${REFN}" '[]'
+run_finish "$WORK" precheck 7 --merge-method merge
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=conflict-commit" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+  && has_text "$ERR" "merge commit 方式" && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6d: merge commit 方式のコミット由来抵触は既定値を組み立てず従来どおり止める"
+else
+  bad "F6d: merge 方式で既定値を組み立てた（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+F6E_BODY="$(printf '## 概要\n\n本番公開後に URL を記録するため open のまま残す。\n\n  Refs #%s（マージ後の本番確認が残る）  \n- Refs owner/other#3\n\n```\nRefs #%s 例\n```\n\n<!-- Refs #%s -->' "$REFN" "$REFN" "$REFN")"
+write_pr_json "$F6E_BODY" '[]'
+run_finish "$WORK" precheck 7
+F6E_CMD="$(printf '%s\n' "$OUT" | awk '/^MERGE_COMMAND_BEGIN$/ { c = 1; next } /^MERGE_COMMAND_END$/ { c = 0 } c')"
+rm -f "$TMP/f1-subj.got" "$TMP/f1-body.got"
+[ -z "$F6E_CMD" ] || ( EVAL_SUBJECT="$TMP/f1-subj.got" EVAL_BODY="$TMP/f1-body.got" PATH="$TMP/f1-evalbin:$PATH" LC_ALL=C bash -c "$F6E_CMD" ) || true
+if [ "$RC" -eq 0 ] && has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" && has_line "$OUT" "MERGE_MESSAGE_GATE=ok" \
+  && [ "$(cat "$TMP/f1-body.got" 2>/dev/null)" = "$(printf 'Refs #%s（マージ後の本番確認が残る）\n- Refs owner/other#3' "$REFN")" ]; then
+  ok "F6e: 既定の本文は PR 本文の Refs 行だけを出現順に改行で連ねる（前後の空白を除き、行頭の記号は残し、散文・コードブロック・HTML コメントを含めない）"
+else
+  bad "F6e: 既定の本文の抜き出しが違う（rc=${RC} body=$(cat "$TMP/f1-body.got" 2>/dev/null)）: ${OUT} / ${ERR}"
+fi
+# F6f: 組み立てる値が無い（PR タイトルが空）回は既定値へ倒さず、理由を 1 行で名指しして明示を求める（針が当たらない入力を緑にしない）
+write_pr_json "Refs #${REFN}" '[]'
+jq '.title = ""' "$TMP/pr.json" >"$TMP/pr-notitle.json" && cp "$TMP/pr-notitle.json" "$TMP/pr.json"
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 1 ] && has_line "$OUT" "KEYWORD_GATE=conflict-commit" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+  && has_text "$ERR" "既定値を組み立てられません（PR タイトルが空）" && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" \
+  && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6f: PR タイトルが空の回は既定値を組み立てず、理由を名指しして --subject / --body を求めて止める"
+else
+  bad "F6f: 空タイトルで既定値へ倒れた（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+# F6g: 散文に closing keyword がある（CLOSES_TEXT_ONLY_PROSE）回は既定値を組み立てない（本文が Refs だけではない）
+PR_CLOSING_REFS_JSON='[]' write_pr_json "$(printf 'Refs #%s\n\nこの変更は fixes #%s の続き。' "$REFN" "$PRN")" '[]'
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 1 ] && has_line "$OUT" "CLOSES_TEXT_ONLY_KIND=prose" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+  && ! has_line "$OUT" "MERGE_MESSAGE_SOURCE=default" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+  ok "F6g: 散文に closing keyword 付き参照がある回は既定値を組み立てず止める"
+else
+  bad "F6g: 散文の closing keyword があるのに既定値を組み立てた（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+write_pr_json "Refs #${REFN}" '[]'
 
 # ── M. precheck: マージ方式の明示（--merge-method squash|merge。Issue `#2313`） ────────
 echo

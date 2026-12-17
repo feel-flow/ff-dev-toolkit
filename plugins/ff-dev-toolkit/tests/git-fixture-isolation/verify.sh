@@ -500,6 +500,7 @@ changelog-fragments/cases/attribution.sh
 changelog-fragments/cases/footer.sh
 changelog-fragments/cases/parallel-branches.sh
 changelog-public-tags-selftest/verify.sh
+check-agents-md/verify.sh
 claude-hooks-path/verify.sh
 clean-gate/verify.sh
 codex-hooks-manifest/verify.sh

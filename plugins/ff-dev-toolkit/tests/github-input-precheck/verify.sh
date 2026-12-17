@@ -46,7 +46,12 @@ if [ "${1:-}" != --worker ]; then
   mkdir "$TMP/bin"
   for tool in bash sh env git jq awk grep sed head tail cut tr cat dirname basename mktemp rm wc sort uname date tee cp mv chmod mkdir rmdir sleep cmp comm uniq find du tar gzip stat readlink; do
     real="$(command -v "$tool")" || exit 1
-    printf '#!/bin/bash\nexec %q "$@"\n' "$real" >"$TMP/bin/$tool"
+    # rm だけは呼び出し元の PATH で起動する。ホストが PATH の先頭へ置く rm（対象を検査してから PATH 上の
+    # 次の rm を呼ぶ）を転送すると、絞った PATH では次の rm がこの転送スクリプトになり、呼び合って終わらない
+    # （ACE-3265-1）。ホストの検査は働いたままにする。
+    caller_path=""
+    [ "$tool" != rm ] || caller_path="$(printf 'export PATH=%q' "$PATH")"
+    printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$caller_path" "$real" >"$TMP/bin/$tool"
     chmod +x "$TMP/bin/$tool"
   done
   bash_real="$(command -v bash)"

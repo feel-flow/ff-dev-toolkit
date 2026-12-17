@@ -144,7 +144,7 @@ def has_trailing_nonblock_marker(text):
     return False
 
 
-def report_finding_counts(text):
+def report_finding_counts(text, completed_tasks):
     """Return ({perspective: (crit, warn)}, table_verified) from the last typed-verdict table."""
     lines = text.splitlines()
     heading_idx = -1
@@ -164,6 +164,7 @@ def report_finding_counts(text):
             or not lines[table_idx + 1].startswith('| --- |')):
         return {}, False
     per_persp = {}
+    remaining = set(completed_tasks)
     for line in lines[table_idx + 2:]:
         if not line.startswith('|'):
             break
@@ -173,6 +174,17 @@ def report_finding_counts(text):
         persp = cells[0].rsplit('/', 1)[-1].strip()
         if not persp:
             return {}, False
+        # Legacy single-owner reports sometimes omit the CLI prefix.
+        if '/' in cells[0]:
+            task = cells[0].rsplit('/', 1)[0].strip() + ':' + persp
+            if task not in remaining:
+                return {}, False
+        else:
+            candidates = [t for t in remaining if t.split(':', 1)[1] == persp]
+            if len(candidates) != 1:
+                return {}, False
+            task = candidates[0]
+        remaining.remove(task)
         try:
             crit = int(cells[1])
             warn = int(cells[2])
@@ -182,9 +194,186 @@ def report_finding_counts(text):
             return {}, False
         prev_c, prev_w = per_persp.get(persp, (0, 0))
         per_persp[persp] = (prev_c + crit, prev_w + warn)
-    if not per_persp:
+    if not per_persp or remaining:
         return {}, False
     return per_persp, True
+
+
+# Header of <cli>/<perspective>.findings.tsv (REVIEW_FINDINGS_TSV_HEADER in multi-agent-report-body.sh).
+FINDING_KEYS = ('cli', 'perspective', 'severity', 'failure_scenario', 'confidence',
+                'file', 'line', 'summary', 'demoted_from')
+DISMISSAL_FILE = 'dismissals.json'
+# Outside the Issue's acceptance criteria, or only reachable from outside the trust boundary.
+DISMISSAL_BASES = ('out-of-ac', 'out-of-trust-boundary')
+# The prompt also holds the whole diff, and a CLI rejects an oversized prompt.
+SCOPE_DIFF_LIMIT = 100000
+CRITICAL_FOOTER = re.compile(r'^<!-- MULTI_CLI_UNRESOLVED_CRITICAL series:\S+ block:(.+) nonblock:(.+) -->$')
+# Lines the report generator may write around a Critical that the table counts. Anything else,
+# new wording included, means a Critical without a countable finding: it cannot be dismissed.
+COUNTED_SUMMARY_LINES = (
+    'finding \u3054\u3068\u306e\u8a18\u9332:',
+    '\u6563\u6587\u306e\u91cd\u5927\u5ea6\u884c\u3067\u306f Critical \u3042\u308a\u3068\u8aad\u3081\u305f\u304c',
+)
+COUNTED_MARKER_LINES = (
+    'Critical issues detected (',
+    'Critical findings in non-blocking perspectives (',
+    'Fix them per the review response policy;',
+)
+
+
+def read_findings(output, plan):
+    """Return finding records for the planned tasks, or None when any record is unusable.
+
+    The generator rewrites each record from the body it judged. A missing record is normal
+    for an unavailable or prose-free task; the count check at dismissal time refuses the gap.
+    """
+    findings = []
+    for task in plan:
+        cli, perspective = task.split(':')
+        path = Path(output) / cli / (perspective + '.findings.tsv')
+        if path.is_symlink() or not path.is_file():
+            continue
+        # split('\n'), not splitlines(): a summary may hold U+2028 and other separators.
+        rows = path.read_bytes().decode('utf-8', 'replace')
+        cells = [row.split('\t') for row in re.sub(r'\n\Z', '', rows).split('\n')]
+        if (tuple(cells[0]) != FINDING_KEYS
+                or any(len(row) != len(FINDING_KEYS) or row[:2] != [cli, perspective]
+                       for row in cells[1:])):
+            print('review evidence: unusable findings record: ' + str(path), file=sys.stderr)
+            return None
+        findings.extend(dict(zip(FINDING_KEYS, row)) for row in cells[1:])
+    return findings
+
+
+def finding_ids(record):
+    """Return [(id, finding)]; ids are recomputed, never read from the record."""
+    findings = record.get('findings')
+    if (not isinstance(findings, list)
+            or any(not isinstance(item, dict) or set(item) != set(FINDING_KEYS)
+                   or any(not isinstance(value, str) for value in item.values())
+                   for item in findings)):
+        raise ValueError('review evidence has no usable finding records')
+    result, seen = [], {}
+    for item in findings:
+        body = json.dumps([item[key] for key in FINDING_KEYS], ensure_ascii=True)
+        seen[body] = seen.get(body, 0) + 1
+        # The occurrence number keeps two identical findings apart.
+        raw = '\n'.join((record['id'], record['report_sha256'], body, str(seen[body])))
+        result.append((hashlib.sha256(raw.encode('ascii')).hexdigest()[:16], item))
+    return result
+
+
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_dismissals(record, manifest):
+    """Return the dismissed finding ids, or raise. Every entry must match one Critical."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {'schema', 'evidence_id', 'report_sha256', 'dismissals'}
+            or manifest['schema'] != 1):
+        raise ValueError('invalid dismissal manifest schema')
+    if (manifest['evidence_id'] != record['id']
+            or manifest['report_sha256'] != record['report_sha256']):
+        raise ValueError('dismissal manifest belongs to another review evidence')
+    entries = manifest['dismissals']
+    if not isinstance(entries, list) or not entries:
+        raise ValueError('dismissal manifest has no dismissals')
+    known = dict(finding_ids(record))
+    dismissed = set()
+    for entry in entries:
+        if (not isinstance(entry, dict)
+                or set(entry) != {'finding_id', 'basis', 'reason', 'approval'}):
+            raise ValueError('invalid dismissal entry')
+        fid = entry['finding_id']
+        if not isinstance(fid, str) or fid not in known:
+            raise ValueError('dismissal does not match a finding in the review evidence')
+        if known[fid]['severity'] != 'critical':
+            raise ValueError('dismissal target is not a Critical finding: ' + fid)
+        if fid in dismissed:
+            raise ValueError('duplicate dismissal: ' + fid)
+        if entry['basis'] not in DISMISSAL_BASES:
+            raise ValueError('dismissal basis must be one of: ' + ', '.join(DISMISSAL_BASES))
+        if not nonempty(entry['reason']):
+            raise ValueError('dismissal has no reason: ' + fid)
+        approval = entry['approval']
+        if (not isinstance(approval, dict) or set(approval) != {'approved_by', 'record'}
+                or not all(nonempty(value) for value in approval.values())):
+            raise ValueError('dismissal has no approval record: ' + fid)
+        dismissed.add(fid)
+    return dismissed
+
+
+def counted_criticals(text):
+    """Return ({(cli, perspective): count}, block perspectives), or raise if any Critical
+    in the generated part of the report is not backed by a counted finding."""
+    # Not splitlines(): a reviewer's summary holding U+2028 must not forge a line here.
+    lines = text.rstrip('\n').split('\n')
+    counts = {}
+    try:
+        tail = lines[len(lines) - lines[::-1].index(TYPED_SUMMARY_HEADING):]
+        table = tail.index(TYPED_SUMMARY_HEADER)
+        summary_end = next(idx for idx, line in enumerate(tail) if line.startswith('### '))
+        marker = next(idx for idx, line in enumerate(tail) if line in (
+            '<!-- CRITICAL_BLOCK -->', '<!-- CRITICAL_NONBLOCK -->'))
+    except (ValueError, StopIteration):
+        raise ValueError('review evidence lacks verifiable typed verdict summary')
+    row = table + 2
+    while row < len(tail) and tail[row].startswith('|'):
+        cells = [cell.strip() for cell in tail[row].strip('|').split('|')]
+        task = tuple(part.strip() for part in cells[0].split('/'))
+        if len(cells) != 7 or len(task) != 2 or not cells[1].isdigit() or task in counts:
+            raise ValueError('review evidence lacks verifiable typed verdict summary')
+        counts[task] = int(cells[1])
+        row += 1
+    footer = CRITICAL_FOOTER.match(tail[-1])
+    if not footer:
+        raise ValueError('review evidence lacks the unresolved Critical state')
+    around = [(line, COUNTED_SUMMARY_LINES) for line in tail[row:summary_end]]
+    around += [(line, COUNTED_MARKER_LINES) for line in tail[marker:-1]
+               if line not in ('<!-- CRITICAL_BLOCK -->', '<!-- CRITICAL_NONBLOCK -->')]
+    if any(line and not line.startswith(allowed) for line, allowed in around):
+        raise ValueError('review evidence has a Critical without a counted finding')
+    block, nonblock = (set() if part == '-' else set(part.split()) for part in footer.groups())
+    if block | nonblock != {persp for (_, persp), count in counts.items() if count}:
+        raise ValueError('review evidence has a Critical without a counted finding')
+    return counts, block
+
+
+def dismissed_criticals(record, text):
+    """Return apply_dismissals() of the manifest next to the archived report, or None without one.
+    Every reader of the record (verify, an embedded parent/prior, the round-limit hook) applies
+    the same manifest. One that does not hold is always an error, marker or not."""
+    path = Path(record['report']).parent / DISMISSAL_FILE
+    if path.is_symlink():
+        raise ValueError('dismissal manifest is a symlink')
+    if not path.exists():
+        return None
+    return apply_dismissals(record, text, load(path))
+
+
+def apply_dismissals(record, text, manifest):
+    """Return (dismissed {perspective: count}, open blocking and open non-blocking perspectives)."""
+    dismissed = check_dismissals(record, manifest)
+    counts, block = counted_criticals(text)
+    recorded, gone, still_open = {}, {}, set()
+    for fid, item in finding_ids(record):
+        if item['severity'] != 'critical':
+            continue
+        task, persp = (item['cli'], item['perspective']), item['perspective']
+        recorded[task] = recorded.get(task, 0) + 1
+        if fid in dismissed:
+            gone[persp] = gone.get(persp, 0) + 1
+        else:
+            still_open.add(persp)
+    if recorded != {task: count for task, count in counts.items() if count}:
+        raise ValueError('finding records do not match the typed verdict summary')
+    return gone, still_open & block, still_open - block
+
+
+def emit(text):
+    """Print UTF-8 with plain newlines, whatever the locale or platform."""
+    sys.stdout.buffer.write((text + '\n').encode('utf-8', 'replace'))
 
 
 def sha256_arg(value, name):
@@ -233,8 +422,36 @@ def base_advance_ok(older, newer_base):
     return actual == older['diff']
 
 
-def inspect(record, seen=None):
-    """Validate archived lineage; never infer successful tasks from Markdown prose."""
+def check_retry_scope(older, newer):
+    """Compare raw paths, including both sides of renames, without locale decoding."""
+    def paths(revs, *filters):
+        raw = subprocess.check_output(
+            ['git', 'diff', '--no-renames', '--name-only', '-z', *filters, revs, '--'])
+        return set(raw.split(bytes(1))) - {b''}
+
+    reviewed = paths(older['base'] + '...' + older['head'])
+    changes = older['head'] + '...' + newer['head']
+    if paths(changes) - reviewed or paths(changes, '--diff-filter=A'):
+        raise ValueError('Critical fix changed file scope; run a full review without --continue-review')
+
+
+def has_uncounted_critical(text):
+    """Check producer diagnostics, never the contents of low-confidence bullets."""
+    lines = text.splitlines()
+    start = len(lines) - lines[::-1].index(TYPED_SUMMARY_HEADING)
+    for line in lines[start:]:
+        if line.startswith('### '):
+            break
+        if 'severity=critical' in line and 'fail-safe' in line:
+            return True
+    return any(line.startswith(('Unparseable result treated as critical',
+                                'Previous Critical remains unresolved',
+                                'Previous non-blocking Critical remains unresolved'))
+               for line in lines[start:])
+
+
+def inspect(record, seen=None, *, rerun=None, require_summary=False):
+    """Return coverage and effective counts from the same digest-checked reports."""
     seen = set() if seen is None else set(seen)
     if not isinstance(record, dict) or record.get('schema') != 1:
         raise ValueError('missing/unknown review evidence schema')
@@ -242,14 +459,14 @@ def inspect(record, seen=None):
     if rid in seen:
         raise ValueError('cyclic review evidence')
     seen.add(rid)
-    if digest(record['report']) != record['report_sha256']:
+    raw = Path(record['report']).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record['report_sha256']:
         raise ValueError('review report changed')
-    text = Path(record['report']).read_text(encoding='utf-8')
+    text = raw.decode('utf-8')
     # Escaped to keep the source ASCII.
     if text.splitlines()[0] != '# Multi-CLI Review \u2014 Integrated Report':
         raise ValueError('not an integrated review report')
-    if '<!-- CRITICAL_BLOCK -->' in text.splitlines():
-        raise ValueError('blocking Critical in review evidence')
+    blocked = '<!-- CRITICAL_BLOCK -->' in text.splitlines()
     plan, results = record['plan'], record['results']
     if not plan or len(set(plan)) != len(plan) or set(plan) != set(results):
         raise ValueError('review evidence has missing/duplicate planned tasks')
@@ -269,10 +486,13 @@ def inspect(record, seen=None):
             raise ValueError('main reviewer cannot be waived')
     if not complete:
         raise ValueError('no completed review tasks')
+    # An unavailable sub-CLI can supply admission coverage, never a resolution.
+    completed = complete.copy()
     complete |= {task.split(':', 1)[1] for task, state in results.items() if state == 'unavailable'}
     prior = record.get('prior')
+    prior_counts = {}
     if prior:
-        inspect(prior, seen)
+        _, prior_counts = inspect(prior, seen, require_summary=require_summary)
         if prior['finished_ns'] > record['started_ns']:
             raise ValueError('prior review order/subject mismatch')
         for key in ('root', 'branch', 'base_ref', 'head', 'remotes', 'diff'):
@@ -281,8 +501,10 @@ def inspect(record, seen=None):
         if not base_advance_ok(prior['subject'], record['subject']['base']):
             raise ValueError('prior review order/subject mismatch')
     parent = record.get('parent')
+    inherited = {}
     if parent:
-        previous = inspect(parent, seen)
+        previous, inherited = inspect(parent, seen, rerun=(completed, record['subject']),
+                                      require_summary=require_summary)
         for key in ('root', 'branch', 'base_ref', 'remotes'):
             if parent['subject'][key] != record['subject'][key]:
                 raise ValueError('partial review lineage changed ' + key)
@@ -295,11 +517,40 @@ def inspect(record, seen=None):
         if parent.get('prior') and not prior:
             raise ValueError('partial review lost required prior review')
         complete |= previous
-    return complete
+    counts, valid = report_finding_counts(text, [t for t in plan if results[t] == 'complete'])
+    nonblock = has_trailing_nonblock_marker(text)
+    dismissal = dismissed_criticals(record, text)
+    if dismissal:
+        # A dismissed Critical needs neither a fix nor a rerun; the open ones keep every rule below.
+        gone, open_block, open_nonblock = dismissal
+        counts = {p: (crit - gone.get(p, 0), warn) for p, (crit, warn) in counts.items()}
+        blocked, nonblock = bool(open_block), bool(open_nonblock)
+    critical = {p for p, (crit, _) in counts.items() if crit}
+    if require_summary and nonblock and (not critical or not rerun or not rerun[0]):
+        raise ValueError('non-blocking Critical in review evidence')
+    if require_summary and not valid and not blocked:
+        raise ValueError('review evidence lacks verifiable typed verdict summary')
+    resolving = any(crit for crit, _ in inherited.values())
+    # Standalone advisory findings retain their normal admission semantics.
+    # In a continuation all positive rows, even in a mixed report, need a rerun.
+    advisory_only = nonblock and not blocked and not resolving and not rerun
+    if not advisory_only and (blocked or nonblock or resolving or critical):
+        # A marker alone cannot identify which lanes to repeat. Fail-safe and
+        # retained verdicts can be absent from the numeric table even on mixed runs.
+        if not valid or ((blocked or nonblock) and not critical) or has_uncounted_critical(text):
+            raise ValueError('unverifiable blocking Critical; run a full review')
+        if critical:
+            missing = critical - (rerun[0] if rerun else set())
+            if missing:
+                reason = 'blocking Critical' if blocked else 'unresolved Critical'
+                raise ValueError(reason + ' in review evidence; rerun: ' + ','.join(sorted(missing)))
+            check_retry_scope(record['subject'], rerun[1])
+    if advisory_only:
+        counts = {p: (0, warn) for p, (_, warn) in counts.items()}
+    return complete, effective_findings(inherited, counts, prior_counts)
 
 
 def verify(record, args, historical=False):
-    coverage = inspect(record)
     try:
         current = subject(record['subject']['base_ref'], args.output)
     except subprocess.CalledProcessError:
@@ -309,6 +560,8 @@ def verify(record, args, historical=False):
             raise ValueError('previous review subject changed base')
         raise ValueError('review evidence does not match current HEAD/base/repository')
     accepted_advance = False
+    rerun = ({task.split(':', 1)[1] for task in args.plan.split()}, current) if historical else None
+    coverage, _ = inspect(record, rerun=rerun)
     if historical:
         for key in ('root', 'branch', 'base_ref', 'remotes'):
             if current[key] != record['subject'][key]:
@@ -338,7 +591,7 @@ def verify(record, args, historical=False):
     if not tasks_csv(args.required) <= coverage:
         raise ValueError('missing required review perspectives')
     if args.prior_required:
-        if not record.get('prior') or not tasks_csv(args.prior_required) <= inspect(record['prior']):
+        if not record.get('prior') or not tasks_csv(args.prior_required) <= inspect(record['prior'])[0]:
             raise ValueError('missing required prior review perspectives')
     return coverage
 
@@ -383,45 +636,134 @@ def extract_owners(record, seen=None):
     return owners
 
 
-def effective_findings(record, seen=None):
-    """Walk parent lineage oldest->newest; each run updates only the perspectives it ran."""
-    seen = set() if seen is None else set(seen)
-    rid = record['id']
-    if rid in seen:
-        raise ValueError('cyclic review evidence')
-    seen.add(rid)
-    counts = effective_findings(record['parent'], seen) if record.get('parent') else {}
-    report_text = Path(record['report']).read_text(encoding='utf-8')
-    if has_trailing_nonblock_marker(report_text):
-        raise ValueError('non-blocking Critical in review evidence')
-    per_persp, table_ok = report_finding_counts(report_text)
-    if not table_ok:
-        raise ValueError('review evidence lacks verifiable typed verdict summary')
-    for persp, (crit, warn) in per_persp.items():
-        if crit > 0:
-            raise ValueError('parent review has unresolved Critical findings')
-        counts[persp] = (crit, warn)
-    if record.get('prior'):
-        counts = {k: v for k, v in counts.items() if not k.startswith('prior:')}
-        prior_counts = effective_findings(record['prior'], seen)
-        for persp, (crit, warn) in prior_counts.items():
-            if crit > 0:
-                raise ValueError('prior review has unresolved Critical findings')
-            counts['prior:' + persp] = (crit, warn)
+def effective_findings(inherited, current, prior):
+    """Replace only rerun perspectives. Prior coverage is always HEAD-specific."""
+    counts = {k: v for k, v in inherited.items() if not k.startswith('prior:')}
+    counts.update(current)
+    counts.update(('prior:' + k, v) for k, v in prior.items())
     return counts
 
 
+BOUNDARY_TITLE = re.compile(
+    r'trust\s+boundar|non-?\s?goals?\b|\u4fe1\u983c\u5883\u754c|\u975e\u76ee\u6a19', re.IGNORECASE)
+
+
+def extract_boundaries(description):
+    """Return the Trust Boundaries / Non-Goals parts of a caller's --description: Markdown sections
+    with such a heading, and `Title: ...` paragraphs (one blank line may follow a bare `Title:`)."""
+    picked, level, paragraph, bare, fence = [], 0, False, False, ''
+    for line in description.splitlines():
+        mark = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
+        if mark:
+            fence = '' if fence and mark.group(1).startswith(fence) else fence or mark.group(1)
+        heading = None if fence or mark else re.match(r'^(#{1,6})\s+(.*)$', line)
+        if heading:
+            paragraph = False
+            if level and len(heading.group(1)) <= level:
+                level = 0
+            if not level and BOUNDARY_TITLE.search(heading.group(2)):
+                level = len(heading.group(1))
+        elif not level and not fence:
+            label = re.match(r'^[\s>*_-]*([^:\uff1a]{1,60})[:\uff1a]', line)
+            if label and BOUNDARY_TITLE.search(label.group(1)):
+                paragraph, bare = True, not line[label.end():].strip(' *_')
+            else:
+                if not line.strip():
+                    paragraph = paragraph and bare
+                bare = False
+        if level or paragraph:
+            picked.append(line)
+    return '\n'.join(picked).strip()
+
+
+def completed(record):
+    """Return the perspectives a run finished; a waived (unavailable) CLI reviewed nothing."""
+    return {task.split(':', 1)[1] for task, state in record['results'].items()
+            if state == 'complete'}
+
+
+def reviewed_head(record):
+    """Return the commit that every perspective planned in `record` last reviewed, else the base.
+
+    They share one starting point, but one may have sat out the last round. The older commit
+    would then hide a change that puts back what the newer review saw fixed. The base, i.e. the
+    whole diff, is also what a perspective that never finished needs.
+    """
+    waiting = {task.split(':', 1)[1] for task in record['plan']}
+    heads, node = set(), record.get('parent')
+    while waiting and node:
+        if waiting & completed(node):
+            heads.add(node['subject']['head'])
+            waiting -= completed(node)
+        node = node.get('parent')
+    return record['subject']['base'] if waiting or len(heads) != 1 else heads.pop()
+
+
+def current_findings(record):
+    """Return ({perspective: [(id, dismissed, finding)]}, complete) over the parent lineage."""
+    # Oldest to newest: each run replaces only the perspectives it finished.
+    merged, whole = current_findings(record['parent']) if record.get('parent') else ({}, True)
+    merged = {persp: items for persp, items in merged.items() if persp not in completed(record)}
+    try:
+        items = finding_ids(record)
+    except ValueError:
+        # A receipt issued before findings were recorded.
+        return merged, False
+    path = Path(record['report']).parent / DISMISSAL_FILE
+    dismissed = check_dismissals(record, load(path)) if path.exists() else set()
+    for fid, item in items:
+        merged.setdefault(item['perspective'], []).append((fid, fid in dismissed, item))
+    return merged, whole
+
+
+def carryover(record):
+    """Return (commit to compare with, the parent's findings and boundaries as prompt data)."""
+    parent = record.get('parent')
+    if not isinstance(parent, dict):
+        raise ValueError('review evidence has no parent review')
+    merged, whole = current_findings(parent)
+    rows = [row for persp in sorted(merged) for row in merged[persp]]
+    out = ['### Previous findings', '']
+    for _, dismissed, item in rows:
+        if item['severity'] == 'info':
+            continue
+        place = item['file'] + (':' + item['line'] if item['file'] and item['line'] else '')
+        out.append('- [%s%s] %s%s \u2014 %s' % (
+            item['severity'], ', dismissed with approval' if dismissed else '',
+            item['perspective'], ' ' + place if place else '',
+            item['summary'][:500] or '(no summary)'))
+    if len(out) == 2:
+        out.append('(none recorded)')
+    if not whole:
+        out.append('(Some previous runs did not record their findings; this list is incomplete.)')
+    if record.get('boundaries'):
+        out += ['', '### Trust Boundaries / Non-Goals declared by the caller', '', record['boundaries']]
+    head = reviewed_head(record)
+    since = head + '...' + record['subject']['head']
+    # The diff in the prompt starts at the base; a reviewer that cannot run git needs this part.
+    # Quoted names stay ASCII, whatever the user's core.quotePath and locale are.
+    changed = git('-c', 'diff.relative=false', '-c', 'core.quotePath=true', 'diff', '--name-only', since)
+    out += ['', '### Files changed after ' + head, '', changed or '(none)']
+    if changed:
+        # Bytes, not git(): file contents are not bound to the locale encoding.
+        patch = subprocess.check_output(
+            ['git', '-c', 'diff.relative=false', 'diff', '--irreversible-delete', since],
+            stderr=subprocess.DEVNULL).decode('utf-8', 'replace').rstrip('\n')
+        if len(patch) > SCOPE_DIFF_LIMIT:
+            patch = '(omitted: too long to repeat here)'
+        out += ['', '### Diff after ' + head, '', patch]
+    # The prompt builder delimits this block with <<<FF-...>>> lines.
+    return head, re.sub(r'<{3,}FF-', '<<FF-', '\n'.join(out))
+
+
 def check_continue(record, base='', perspectives=''):
-    """Verify parent evidence for converged continuation; return 'converged' or 'verify-warning'."""
-    coverage = inspect(record)
-    eff = effective_findings(record)
+    """Check an explicit retry separately from a converged or warning-only continuation."""
+    requested = set()
     if perspectives:
         normalized = ','.join(p for p in re.split(r'[,\s]+', perspectives.strip()) if p)
         if not normalized:
             raise ValueError('invalid required perspectives')
         requested = tasks_csv(normalized)
-        if not requested <= coverage:
-            raise ValueError('requested perspective not covered by parent review evidence')
     try:
         current = subject(record['subject']['base_ref'], require_clean=False, include_diff=False)
     except subprocess.CalledProcessError:
@@ -432,11 +774,19 @@ def check_continue(record, base='', perspectives=''):
     if not base_advance_ok(record['subject'], current['base']):
         raise ValueError('previous review subject changed base')
     ancestor(record['subject']['head'], current['head'])
+    coverage, eff = inspect(record, rerun=(requested, current), require_summary=True)
+    if not requested <= coverage:
+        raise ValueError('requested perspective not covered by parent review evidence')
     if base:
         resolved_ref = resolve_base_ref(base)
         resolved = git('rev-parse', '--verify', resolved_ref + '^{commit}')
         if resolved != record['subject']['base'] and not base_advance_ok(record['subject'], resolved):
             raise ValueError('review evidence base mismatch')
+    critical = {p for p, (crit, _) in eff.items() if crit}
+    if critical:
+        if not critical <= requested:
+            raise ValueError('parent review has unresolved Critical findings')
+        return 'verify-critical'
     total_warn = sum(warn for _, warn in eff.values())
     return 'converged' if total_warn == 0 else 'verify-warning'
 
@@ -667,8 +1017,8 @@ def check_continue_cmd(cmd, cwd):
         if not target.is_absolute():
             target = base_cwd / target
         seg_verdict = check_continue(load(target), base=item['base'], perspectives=item['persps'])
-        if seg_verdict == 'verify-warning':
-            verdict = 'verify-warning'
+        if seg_verdict == 'verify-critical' or verdict == 'converged':
+            verdict = seg_verdict
     return verdict
 
 
@@ -676,7 +1026,9 @@ def main():
     # The producer runs this file from bytes pinned at start, fed on stdin (`python3 -I -`),
     # where argv[0] is '-'; keep usage messages naming the file in both forms.
     parser = argparse.ArgumentParser(prog='review-evidence.py', description=__doc__)
-    parser.add_argument('action', choices=['begin', 'finish', 'verify', 'owners', 'check-continue', 'check-continue-cmd'])
+    parser.add_argument('action', choices=[
+        'begin', 'finish', 'verify', 'owners', 'check-continue', 'check-continue-cmd',
+        'findings', 'dismiss', 'carryover'])
     parser.add_argument('--file', default='')
     parser.add_argument('--output', default='')
     parser.add_argument('--base', default='')
@@ -692,6 +1044,10 @@ def main():
     parser.add_argument('--perspectives', default='')
     parser.add_argument('--cwd', default='')
     parser.add_argument('--cmd', default='')
+    # begin only: the caller's explicit --description, for its Trust Boundaries / Non-Goals.
+    parser.add_argument('--description', default='')
+    # dismiss only: the manifest to check and install next to the archived report.
+    parser.add_argument('--manifest', default='')
     # begin / finish only (verify ignores both). Digest of the producer bytes the
     # orchestrator pinned at start: once begin records one, finish must present the same
     # one. Provenance, not part of the verified subject.
@@ -701,7 +1057,7 @@ def main():
     args = parser.parse_args()
     if args.action != 'check-continue-cmd' and not args.file:
         parser.error('the following arguments are required: --file')
-    if args.action not in ('owners', 'check-continue', 'check-continue-cmd') and not args.output:
+    if args.action in ('begin', 'finish', 'verify') and not args.output:
         parser.error('the following arguments are required: --output')
     if args.action not in ('verify', 'check-continue', 'check-continue-cmd'):
         sha256_arg(args.producer_sha256, 'producer digest')
@@ -715,6 +1071,28 @@ def main():
         for perspective, clis in owners.items():
             for cli in clis:
                 print(cli + ':' + perspective)
+        return
+    if args.action == 'findings':
+        # Tab-separated ids for writing a manifest; the first line carries its binding.
+        record = load(args.file)
+        rows = [['evidence_id=' + record['id'], 'report_sha256=' + record['report_sha256']]]
+        rows += [[fid] + [item[key] for key in FINDING_KEYS] for fid, item in finding_ids(record)]
+        emit('\n'.join('\t'.join(row) for row in rows))
+        return
+    if args.action == 'dismiss':
+        record = load(args.file)
+        if digest(record['report']) != record['report_sha256']:
+            raise ValueError('review report changed')
+        manifest = load(args.manifest)
+        text = Path(record['report']).read_text(encoding='utf-8')
+        # Same checks as verify, before the manifest can affect any reader.
+        _, open_block, _ = apply_dismissals(record, text, manifest)
+        write(Path(record['report']).parent / DISMISSAL_FILE, manifest)
+        print('dismissed %d; open blocking perspectives: %s' % (
+            len(manifest['dismissals']), ','.join(sorted(open_block)) or '-'))
+        return
+    if args.action == 'carryover':
+        emit('\n'.join(carryover(load(args.file))))
         return
     if args.action == 'check-continue':
         target = Path(args.file)
@@ -739,12 +1117,12 @@ def main():
             parent = None
         if prior:
             verify(prior, args)
-        if parent:
-            verify(parent, args, historical=True)
         plan = args.plan.split()
         if not plan or len(set(plan)) != len(plan) or any(
                 len(task.split(':')) != 2 or not all(task.split(':')) for task in plan):
             raise ValueError('missing review plan')
+        if parent:
+            verify(parent, args, historical=True)
         # begin has just read prior/parent as finished records, so this review starts after
         # them by causality. The wall clock can step back between two runs (observed under
         # load in WSL), so a finish up to 1 s ahead raises the start. A larger gap is
@@ -755,6 +1133,11 @@ def main():
         record = dict(schema=1, id=uuid.uuid4().hex,
                       subject=subject(args.base, args.output), plan=plan, main=args.main,
                       prior=prior, parent=parent, started_ns=started_ns)
+        # A round that declares no boundaries of its own keeps the parent's.
+        boundaries = extract_boundaries(args.description) or (parent or {}).get('boundaries', '')
+        if boundaries:
+            # An argument that is not valid UTF-8 arrives as lone surrogates.
+            record['boundaries'] = boundaries.encode('utf-8', 'replace').decode('utf-8')
         if args.producer_sha256:
             record['producer_sha256'] = args.producer_sha256
         write(args.file, record)
@@ -795,6 +1178,7 @@ def main():
         record.update(results=dict(rows), report=str(archive.resolve()),
                       source_report=str(report.resolve()), report_sha256=digest(archive),
                       finished_ns=time.time_ns())
+        record['findings'] = read_findings(args.output, record['plan'])
         # Record unsuccessful runs too; verify refuses them. Never reuse previous success.
         write(Path(args.output) / 'review-evidence.json', record)
     else:

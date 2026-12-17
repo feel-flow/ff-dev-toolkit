@@ -719,13 +719,17 @@ compute_resume_input_manifest() {
     printf 'base-ref=%s\nbase-oid=%s\nhead=%s\n' "$BASE_BRANCH_IDENTITY" "$base_oid" "$head_oid"
     printf 'staged=%s\ninclude-diff=%s\n' "$STAGED_DIFF" "$INCLUDE_DIFF"
     hash_text_value description "$DESCRIPTION" || return 1
-    if [[ "$REVIEW_AC_AUTO" == true && "$DESCRIPTION_EXPLICIT" != true && "$REVIEW_AC_UNAVAILABLE" == true ]]; then
+    [[ -z "$RESUME_PARENT_EVIDENCE" ]] || printf '%s\n' "$RESUME_PARENT_EVIDENCE"
+    if ! review_ac_enabled; then
+      printf '%s\n' 'review-ac=off'
+    elif [[ "$REVIEW_AC_UNAVAILABLE" == true ]]; then
       # AC を取らずに続行した回。auto と書くと、再開が無い snapshot を要求して止まる。
       printf '%s\n' 'review-ac=unavailable'
-    elif [[ "$REVIEW_AC_AUTO" == true && "$DESCRIPTION_EXPLICIT" != true ]]; then
-      printf '%s\n' 'review-ac=auto'
     else
-      printf '%s\n' 'review-ac=off'
+      printf '%s\n' 'review-ac=auto'
+      # 上の description は呼び出し側の文だけ。取得分も入れないと、Issue を書き換えた後の回へ
+      # 古い AC で得た結果が混ざる。
+      hash_text_value review-ac-context "$REVIEW_AC_CONTEXT" || return 1
     fi
     printf '%s\n' "$plan_sorted" | sed 's/^/plan=/'
     hash_resume_config || return 1
@@ -770,6 +774,13 @@ compute_resume_identity() {
 
 prepare_resume_input() {
   RESUME_FIXED_DIFF_HASH=''
+  # 親証跡は前回指摘としてプロンプトへ入る。ここで 1 回だけ読む — 親が出力先自身の receipt の回は
+  # 開始処理がそのファイルを消すので、後の照合で読み直すと入力が変わったように見える。
+  # 親が無い回の identity は従来と同じ。
+  RESUME_PARENT_EVIDENCE=''
+  if [[ -n "$REVIEW_EVIDENCE_PARENT" ]]; then
+    RESUME_PARENT_EVIDENCE="$(hash_file_or_missing continue-review "$REVIEW_EVIDENCE_PARENT")" || return 1
+  fi
   if [[ "$IN_GIT_REPO" == true && ( "$TASK_TYPE" == review || "$INCLUDE_DIFF" == true ) ]]; then
     RESUME_FIXED_DIFF_HASH="$(get_diff_content "$BASE_BRANCH" | git hash-object --stdin)" || return 1
   fi

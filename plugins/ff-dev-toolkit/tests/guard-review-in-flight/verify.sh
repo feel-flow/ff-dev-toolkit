@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 上限の案内で「質問せず進め」を「都度質問して進め」に反転すると hook (n4) と本体 (n16) が赤（916/2、2026-12-17 実測）。
 # 空振り検出（Issue `#3081`）: `(n22)` の収束済み `--continue-review` 免除・`.cont` 1 HEAD 制限・バイパス拒否に対し、`review-evidence.py` の親再帰・`CRITICAL_NONBLOCK`・base 鮮度・`--cli/--mode/--route` 観点省略・値オプション消費の 5 独立変異がすべて赤、無変異対照は全件緑（2026-11-30 macOS 実測）。
 # 空振り検出: 算術展開判定（ws_extract_substs の arith_end 分岐）無効化で (k-arith) が rc=1→0 赤転、OUTPUT_DIR_NAMES から .review-results-precheck 除去で (p-precheck) が deny→素通し赤転、WS_TOOLKIT_SAFE_SEGMENT=1 無効化で (o6c) 動的変数連続抽出が rc=1→0 赤転することを 3 独立変異で実測（2026-11-29 macOS / Bash 3.2）。
 # 空振り検出: Bash 書き込み判定の touch 分岐を外すと、直接判定へ移した 3 件を含む 10 件が赤になる（対象 244 件の無変異対照は全件緑、2026-11-29 macOS）。
@@ -39,7 +40,8 @@
 #      委譲レビュー / Bash の multi-review.sh・codex-review.sh・multi-agent.sh --task review）を
 #      deny してレーンを取らない / 同じ HEAD の起動は同じ巡 / --dry-run・--staged・コマンド位置に
 #      無い言及は数えない / 1 回限りの通過口（Bash の区間先頭・Agent の prompt 行頭の
-#      FF_REVIEW_ROUND_ACK=1。セッション環境は読まない）/ 記録が無い・読めない・detached HEAD・
+#      FF_REVIEW_ROUND_ACK=1。セッション環境は読まない）は素通しせず利用者への確認（ask）へ回し、
+#      巡を記録しない（凍結の deny が優先）/ 記録が無い・読めない・detached HEAD・
 #      ライブラリ不在は判定不能 = 通す + 警告 / 残件数は FF_JEV_MODE=on のときだけ畳み込み後を読む /
 #      統合ブランチ上は数えない / 記録は git common dir 配下で --fresh の実際の退避を経ても残る /
 #      ask の出口では記録しない / 配布文書の起動形（if ! ・行継続・timeout / nice・--task 無し）も数える /
@@ -154,6 +156,10 @@
 #   timeout / gtimeout を剥がさない → 2。制御の接頭辞を剥がさない → 2。行継続をつながない → 1。
 #   --print-toolkit-root を数える → 1。multi-review.sh の巡回検査を外す → 3。multi-review.sh が
 #   FF_REVIEW_ROUND_ACK を読まない → 2。
+# 変異検出（停止文の差分の規模。Issue `#3254`。2026-12-16 macOS 実測。(n1)〜(n11) だけを残した写しで 3 件すべて赤、無変異は緑）:
+#   停止文へ規模を添えない → 1、確認文へ規模を添えない → 1、差分が空でも規模の行を出す → 1。
+# 変異検出（上限超過の確認。Issue `#3254`。2026-12-15 macOS 実測。scripts/mutation-harness.sh、2 件すべて赤、無変異は緑）:
+#   通過口付きの起動を素通しする / 確認の時点で巡を記録する。
 # 変異検出（2 巡目の fix。2026-09-24 実測。scripts/mutation-harness.sh、7 件すべて赤）: ask の出口で仮記録しない
 #   → 1。PermissionDenied で仮記録を取り消さない → 1。ライブラリ不在の Bash 起動を無警告にする → 1。
 #   multi-agent.sh の review 本体の巡回検査を外す → 4。記録を worktree ごとの git dir へ置く → 1（(n17)）。

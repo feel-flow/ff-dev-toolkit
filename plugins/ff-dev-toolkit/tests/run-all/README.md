@@ -24,6 +24,7 @@ fail-silent に反転するため、ランナーを集約実行へ変えまし�
 | 事象 | suite 側 | ランナー側の扱い |
 |---|---|---|
 | 成功 | exit 0（`○ skip` 行なし） | passed |
+| 経過時間の上限超過 | 検査用のプロセスグループを停止 | `suite timeout` と検査名・上限秒を出し、failed に数えて続行（case 61） |
 | 失敗 | 非 0 | failed（全体は非 0 終了）。**マーカーの有無に関わらず failed** |
 | 環境都合で検証本体をまるごと実行できない | exit 0 + 行頭 `○ skip` の行 | skipped（失敗として数えないが、サマリーで名指しする） |
 | ファイルが無い / 実行ビットが無い | — | not-run（ループは継続し、全体は非 0 終了） |
@@ -182,7 +183,7 @@ tests/run-all/
     ├── orphan-selftest/verify.sh    # 対になる本体 suite を持たない `-selftest`（除外しない側。
     │                                #   `fixtures/orphan/` を作ると検査が裏返るので作らないこと）
     ├── not-executable/verify.sh     # mode 644（実行ビットなしでコミット）
-    ├── kill-wrapper/verify.sh       # 並列ラッパー subshell を SIGKILL し、rc を残さず消える経路を作る
+    ├── kill-wrapper/verify.sh       # 並列の監視親を SIGKILL し、rc を残さず消える経路を作る
     └── slow-a/ … slow-d/verify.sh   # 2 秒かけて HEAD/TAIL 2 行を出す（並列実行の隣接・同時実行数・経過秒の検証用）
 ```
 

@@ -494,7 +494,7 @@ cmd_precheck() {
 
   # ── 2. closing keyword 抵触検査（Refs 群があるときだけ） ──
   local GUARD="$plugin_root/scripts/check-closing-keywords.sh"
-  local refs_args=() closes_args=() keyword_gate="none" message_gate="not-required" blocked_reason="" blocked_next=""
+  local refs_args=() closes_args=() keyword_gate="none" message_gate="not-required" message_source="explicit" blocked_reason="" blocked_next=""
   while IFS= read -r tok; do [[ -n "$tok" ]] && refs_args+=(--refs-issue "$tok"); done <<<"$REFS_ONLY"
   while IFS= read -r tok; do [[ -n "$tok" ]] && closes_args+=(--closes-issue "$tok"); done <<<"$CLOSES_UNION"
   if [[ ${#refs_args[@]} -gt 0 ]]; then
@@ -535,7 +535,8 @@ cmd_precheck() {
           blocked_reason="PR タイトルが Refs 運用の Issue を閉じる（改題で消せる抵触）"
           blocked_next="gh pr edit ${PR_NUMBER} --title '<Issue 参照を含まない件名>' で改題してから finish.sh precheck を再実行する"
         else
-          # コミットの件名・本文は書き換えられない。squash では --subject / --body の明示（下の 2b）だけが解消手段
+          # コミットの件名・本文は書き換えられない。squash では 2b に渡すメッセージ（明示した --subject / --body、
+          # または下の 2a' の既定値）だけが解消手段
           keyword_gate="conflict-commit"
           if [[ "$MERGE_METHOD" == "merge" ]]; then
             # merge commit 方式は各コミットをそのまま base へ載せる。merge commit のメッセージを
@@ -547,7 +548,37 @@ cmd_precheck() {
       *) die_env "closing keyword 抵触検査が成立していません（status=${gate_status}）" "scripts/check-closing-keywords.sh を直接実行して原因を確かめる（抵触なしとして扱わない）" ;;
     esac
     echo "KEYWORD_GATE=${keyword_gate}"
-    # 2b. 実際に渡すマージメッセージ（squash / merge commit）の検査（これがマージの条件）。Refs 運用では両方明示が既定
+    # 2a'. 既定値の組み立て（Issue `#3225`）。本文の Issue 参照が Refs だけ（Closes 群も散文の closing keyword も空）、
+    # squash、コミット由来の抵触（conflict-commit）、--subject / --body 未指定がすべて揃う回だけ、
+    # 件名 = PR タイトル + ` (#<PR番号>)`、本文 = PR 本文の可視行（引用領域を除く）のうち Refs 参照を含む行、
+    # を組み立てて下の 2b へ回す。2b の検査はそのまま当てる（既定値が抵触すれば従来どおり止める）。
+    # conflict-title（改題で消せる）・Closes 併用・merge commit 方式・ok（抵触なし）は従来どおり明示を求める
+    if [[ "$have_subject" -eq 0 && "$keyword_gate" == "conflict-commit" && "$MERGE_METHOD" == "squash" \
+      && -z "$CLOSES_UNION" && -z "$CLOSES_TEXT_ONLY_PROSE" ]]; then
+      local default_visible default_body_lines
+      # helper の失敗は「組み立てる値が無い」と区別し、1 か所目（参照行の書き忘れ判定）と同じく rc 2 で止める
+      default_visible="$(ff_merge_strip_quoted "$PR_BODY")" \
+        || die_env "PR 本文から引用領域を除いた可視行を取り出せません（既定の本文を組み立てられない）" "判定helperとawkの動作を確かめるか、--subject / --body を明示して再実行する"
+      # Refs 参照の綴りは ff_merge_refs_tokens（merge-message.sh）と同じ正規表現で拾う
+      default_body_lines="$(printf '%s\n' "$default_visible" | LC_ALL=C awk '
+        /(^|[^A-Za-z])[Rr][Ee][Ff][Ss]?[ \t:]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#[0-9]+/ {
+          line = $(0); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line); print line
+        }')" || die_env "既定の本文（Refs 行）を抜き出せません" "awk の動作を確かめるか、--subject / --body を明示して再実行する"
+      if [[ -z "$pr_title" || -z "$default_body_lines" ]]; then
+        # 組み立てる値が無い回は既定値へ倒さず、下の 2b で従来どおり明示を求める（理由は 1 行で名指しする）
+        echo "ℹ️  既定値を組み立てられません（$([[ -z "$pr_title" ]] && echo 'PR タイトルが空' || echo 'PR 本文に Refs 行が無い')）。--subject / --body を明示してください" >&2
+      else
+        MERGE_SUBJECT="${pr_title} (#${PR_NUMBER})"
+        MERGE_BODY="$default_body_lines"
+        have_subject=1
+        have_body=1
+        echo "MERGE_MESSAGE_SOURCE=default"
+        message_source="default"
+        echo "ℹ️  --subject / --body を省略したため、既定値（件名 = PR タイトル + (#${PR_NUMBER})、本文 = PR 本文の Refs 行）を組み立てて検査しました" >&2
+      fi
+    fi
+    # 2b. 実際に渡すマージメッセージ（squash / merge commit）の検査（これがマージの条件）。Refs 運用では両方を渡すのが既定
+    # （明示した --subject / --body、または上の 2a' の既定値）
     if [[ "$have_subject" -eq 1 ]]; then
       assert_bundled_shebang_lf "${GUARD}"
           { ff_merge_surface merge-subject "$MERGE_SUBJECT"; ff_merge_surface merge-body "$MERGE_BODY"; } \
@@ -556,7 +587,11 @@ cmd_precheck() {
           case "$gate_status" in
         0) message_gate="ok" ;;
         1) message_gate="conflict"
-           [[ -n "$blocked_reason" ]] || { blocked_reason="実際に渡す ${MERGE_METHOD} メッセージ（--subject / --body）が Refs 運用の Issue を閉じる"; blocked_next="件名・本文から Issue 参照を外して finish.sh precheck を再実行する"; } ;;
+           if [[ "$message_source" == "default" ]]; then
+             [[ -n "$blocked_reason" ]] || { blocked_reason="既定の ${MERGE_METHOD} メッセージ（PR タイトル + (#${PR_NUMBER}) / 本文の Refs 行）が Refs 運用の Issue を閉じる"; blocked_next="Issue 参照を含まない件名と本文を --subject / --body で明示して finish.sh precheck を再実行する（PR タイトルが抵触するなら改題でもよい）"; }
+           else
+             [[ -n "$blocked_reason" ]] || { blocked_reason="実際に渡す ${MERGE_METHOD} メッセージ（--subject / --body）が Refs 運用の Issue を閉じる"; blocked_next="件名・本文から Issue 参照を外して finish.sh precheck を再実行する"; }
+           fi ;;
         *) die_env "${MERGE_METHOD} メッセージの抵触検査が成立していません（status=${gate_status}）" "scripts/check-closing-keywords.sh を直接実行して原因を確かめる" ;;
       esac
     else

@@ -89,7 +89,11 @@ with tempfile.TemporaryDirectory(prefix='github-input-release.') as tmp:
     for name in ['bash','sh','git','jq','awk','sed','date','env','dirname','mktemp','cat','rm','mkdir','grep','head','tr','wc','sort','tail','comm','sleep','cp','find','cut','uname','rmdir','mv','chmod','touch','diff','basename','stat','python3','node']:
         found = shutil.which(name)
         assert found, f'required test command missing: {name}'
-        (bin_dir / name).write_text('#!/bin/bash\nexec '+shlex.quote(found)+' "$@"\n')
+        # A host may put its own rm first on PATH, which checks the operands and then runs the next
+        # rm on PATH. With PATH cut to bin_dir that is this wrapper again, so the two call each other
+        # forever. Give rm alone the caller's PATH: the host's check still runs, then reaches its rm.
+        caller_path = 'export PATH='+shlex.quote(os.environ['PATH'])+'\n' if name == 'rm' else ''
+        (bin_dir / name).write_text('#!/bin/bash\n'+caller_path+'exec '+shlex.quote(found)+' "$@"\n')
         (bin_dir / name).chmod(0o755)
     env = {'HOME': os.environ['HOME'], 'PATH': str(bin_dir), 'TMPDIR': str(T), 'LC_ALL': 'C', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
            'FF_DEV_TOOLKIT_SKIP': 'commit-identity', 'TEST_DATA': str(T/'data'), 'TEST_GH_CALLS': str(T/'gh-calls'), 'TEST_GH_LEAKS': str(T/'gh-leaks'), 'TEST_GH_PREFLIGHT_CALLS': str(T/'gh-preflight-calls')}

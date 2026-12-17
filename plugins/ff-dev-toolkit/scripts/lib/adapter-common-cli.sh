@@ -816,6 +816,9 @@ parse_adapter_args() {
   TIMEOUT="${REVIEW_TIMEOUT:-900}"
   TASK_TYPE="review"
   DESCRIPTION=""
+  # 2 巡目以降（--continue-review）だけ orchestrator が渡す。空 = 全範囲のレビュー。
+  REGRESSION_HEAD=""
+  REGRESSION_CONTEXT=""
   INCLUDE_DIFF="false"
   # 直叩き実行では空のまま。orchestrator 経由のときだけ実パスが入る（Issue `#392`）。
   STAGING_DIR=""
@@ -836,7 +839,7 @@ parse_adapter_args() {
     # あり、「成功・成果物なし」へ反転する。値付きフラグの集合をここで一括して守り、
     # どれか1つだけ直して残りが同じ silent exit を持ち続ける形を作らない。
     case "$1" in
-      --changed-files|--base|--timeout|--task-type|--description|--description-file|--staging-dir|--diff-file|--delegate-dir)
+      --changed-files|--base|--timeout|--task-type|--description|--description-file|--regression-file|--staging-dir|--diff-file|--delegate-dir)
         if [[ $# -lt 2 ]]; then
           echo "ERROR: ${1} requires a value." >&2
           return 2
@@ -846,7 +849,7 @@ parse_adapter_args() {
         # inline-output は黙って消える。未知の `--foo` まで一律拒否はしない（説明文等の
         # 実値であり得るため）。このパーサー自身が知るフラグだけを欠落の証拠にする。
         case "$2" in
-          --changed-files|--base|--timeout|--task-type|--description|--description-file|--include-diff|--staged|--staging-dir|--inline-output|--diff-file|--delegate-dir|--allow-html-entities)
+          --changed-files|--base|--timeout|--task-type|--description|--description-file|--regression-file|--include-diff|--staged|--staging-dir|--inline-output|--diff-file|--delegate-dir|--allow-html-entities)
             echo "ERROR: ${1} requires a value; got option '${2}'." >&2
             return 2
             ;;
@@ -890,6 +893,23 @@ parse_adapter_args() {
         fi
         DESCRIPTION="$(cat "$2" && printf X)"
         DESCRIPTION="${DESCRIPTION%X}"
+        shift 2
+        ;;
+      --regression-file)
+        if [[ ! -f "$2" || ! -r "$2" ]]; then
+          echo "ERROR: --regression-file is not a readable file: ${2}" >&2
+          return 2
+        fi
+        REGRESSION_CONTEXT="$(cat "$2")" || return 2
+        REGRESSION_HEAD="${REGRESSION_CONTEXT%%$'\n'*}"
+        REGRESSION_CONTEXT="${REGRESSION_CONTEXT#*$'\n'}"
+        # 1 行目は指示文へそのまま入るので、コミット ID 以外を受け付けない。
+        case "$REGRESSION_HEAD" in
+          ''|*[!0-9a-f]*)
+            echo "ERROR: --regression-file must start with the previously reviewed commit: ${2}" >&2
+            return 2
+            ;;
+        esac
         shift 2
         ;;
       --include-diff)
@@ -936,6 +956,11 @@ parse_adapter_args() {
     return 2
   fi
 
+  if [[ -n "$REGRESSION_HEAD" && "$TASK_TYPE" != "review" ]]; then
+    echo "ERROR: --regression-file is only valid for review tasks (got '${TASK_TYPE}')." >&2
+    return 2
+  fi
+
   # 委譲に対応していないアダプタが --delegate-dir を**黙って無視**すると、委譲した
   # つもりのレーンで CLI が起動し、枯渇したアカウントで同じ失敗を引く。効かないつまみを
   # 受理しない（対応アダプタは parse_adapter_args より前に opt-in を立てる）。
@@ -958,7 +983,7 @@ parse_adapter_args() {
   fi
 
   if [[ -z "$PERSPECTIVE_FILE" || -z "$OUTPUT_FILE" ]]; then
-    echo "Usage: $(basename "$0") <perspective-file> <output-file> [--changed-files <files>] [--base <branch> | --staged] [--diff-file <path>] [--timeout <seconds>] [--task-type <review|explore|implement>] [--description <text>] [--description-file <path>] [--staging-dir <dir>] [--inline-output] [--delegate-dir <dir>] [--allow-html-entities]" >&2
+    echo "Usage: $(basename "$0") <perspective-file> <output-file> [--changed-files <files>] [--base <branch> | --staged] [--diff-file <path>] [--timeout <seconds>] [--task-type <review|explore|implement>] [--description <text>] [--description-file <path>] [--regression-file <path>] [--staging-dir <dir>] [--inline-output] [--delegate-dir <dir>] [--allow-html-entities]" >&2
     return 1
   fi
 }

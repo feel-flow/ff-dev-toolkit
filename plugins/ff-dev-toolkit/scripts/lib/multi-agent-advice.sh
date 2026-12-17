@@ -436,12 +436,14 @@ print_failure_advice() {
   # 今の出力先が既定ルート直下の復旧ディレクトリなら、次の案内は同じ親の直下へ並べる。
   # 既定ルートの外では、名前が復旧形でもその出力先の中に並べる。
   local recovery_base recovery_anchor host_self retry_self substitute_self
-  recovery_anchor="$(ff_review_output_recovery_anchor "${OUTPUT_DIR%/}")"
+  recovery_anchor="$(ff_review_output_recovery_anchor "$REPO_ROOT" "$OUTPUT_DIR")"
   recovery_base="${recovery_anchor}/.recovery-$(date '+%Y%m%d-%H%M%S')-$$"
-  # 自動取得の本文は argv に載せない。長い AC は引数上限を超え、再実行が明示 description になって取得の意味も消える。
-  if [[ "$DESCRIPTION_EXPLICIT" == true && -n "$DESCRIPTION" ]]; then
+  # 載せるのは呼び出し側の説明文だけ。自動取得の本文は argv に載せない — 長い AC は引数上限を超え、
+  # 再実行では手書きの説明文として扱われる。取得は再実行側で行わせる。
+  if [[ -n "$DESCRIPTION" ]]; then
     self="${self} --description $(shell_quote "$DESCRIPTION")"
-  elif [[ "$REVIEW_AC_AUTO" == true ]]; then
+  fi
+  if review_ac_enabled; then
     self="${self} --review-ac-auto"
     if [[ -n "${REVIEW_AC_GITHUB_INPUT:-}" ]]; then
       self="${self} --github-input $(shell_quote "$REVIEW_AC_GITHUB_INPUT")"

@@ -29,7 +29,10 @@
 #      渡された回は実際に渡す squash メッセージにも当てる（これがマージの条件）。
 #      `--merge-method merge`（merge commit 方式。develop の履歴を残す main への release など）では
 #      各コミットがそのまま base へ載るため、コミット由来の抵触（conflict-commit）は 2b で解消できず
-#      止める。--subject / --body は merge commit の件名・本文として同じく検査する
+#      止める。--subject / --body は merge commit の件名・本文として同じく検査する。
+#      本文の Issue 参照が Refs だけ・squash・conflict-commit・--subject / --body 省略の回は、既定値
+#      （件名 = PR タイトル + ` (#<PR番号>)`、本文 = PR 本文の可視行のうち Refs 参照を含む行）を組み立てて
+#      同じ検査を当て、MERGE_MESSAGE_SOURCE=default を出す（Issue `#3225`）
 #   2c. PR の変更ファイルがセキュリティに関わる（または判定できない）回は、PR 本文に専用セキュリティ
 #      ゲートの記録行（実施 / 未確認 / 未対応）があることを確かめ、無ければ止める（Issue `#2684`。
 #      `security_review=off` と該当なしは求めない）
@@ -132,6 +135,7 @@
 #   OTHER_OPEN_PRS_REASON=<理由>（unverified のとき）  OTHER_OPEN_PRS_REPORT=<報告行>（found / unverified のとき。失敗・打ち切りは「未確認」を明示）
 #   KEYWORD_GATE=none|ok|conflict-title|conflict-commit  KEYWORD_INSPECTED=<行数>
 #   KEYWORD_CONFLICT=<origin>\t<issue>\t<text> / KEYWORD_SUGGEST=…（抵触があるとき）
+#   MERGE_MESSAGE_SOURCE=default（--subject / --body を省略し、既定値を組み立てて 2b を当てたときだけ）
 #   MERGE_MESSAGE_GATE=not-required|required|ok|conflict
 #   EFFORT_<N>_<key>=<値>（effort-report.sh --issue-metrics の kv をそのまま）
 #   EFFORT_<N>_measured_on=<M>（PR のブランチの Issue M が Closes にあり、N に自分の実測が 1 つも無いとき。
@@ -168,7 +172,7 @@
 #   1  止める（Issue 番号の候補はあるが Closes 群・Refs 群とも空 / 散文・引用ブロックに
 #      CLOSES_TEXT_ONLY がある / checks 失敗 /
 #      判定の途中で PR が変わった / 鮮度不一致 / 改題で消せる抵触 / 実際に
-#      渡す squash メッセージの抵触 / Refs 群があるのに --subject と --body が無い / merge commit 方式で
+#      渡す squash メッセージ（既定値を含む）の抵触 / Refs 群があるのに --subject と --body が無く既定値も組み立てない / merge commit 方式で
 #      コミットが Refs 運用の Issue を閉じる / 返信の無いレビュースレッドがある / Closes 対象の本文に
 #      未チェックの受け入れ条件が残り、その Issue が --ack-unchecked されていない
 #      （同時に実績が未記入なら次の一手は 1 回の本文編集。実績だけの未記入は止めない） / 設定したパスを含む PR の

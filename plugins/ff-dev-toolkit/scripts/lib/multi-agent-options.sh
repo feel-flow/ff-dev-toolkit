@@ -20,6 +20,8 @@ DESCRIPTION=""
 DESCRIPTION_EXPLICIT=false
 DESCRIPTION_FILE=""
 REVIEW_AC_AUTO=false
+# 自動取得した Issue / PR の文脈。DESCRIPTION には混ぜない（DESCRIPTION は呼び出し側の文だけを持つ）。
+REVIEW_AC_CONTEXT=""
 # AC を取らずに続行した回（python3 不在など）。resume の入力記録を review-ac=unavailable にする。
 REVIEW_AC_UNAVAILABLE=false
 REVIEW_AC_GITHUB_INPUT=""
@@ -80,6 +82,9 @@ REVIEW_EVIDENCE_START=""
 CONTINUED_PLAN_FROM_EVIDENCE=false
 CONTINUED_PRECHECK_CACHE=""
 CONTINUED_EVIDENCE_SHA256=""
+# --continue-review の回だけ入る。1 行目 = 前回レビューした HEAD、2 行目以降 = 前回指摘の一覧と
+# Trust Boundaries / Non-Goals。run_single_task が --regression-file で全タスクへ配る。
+REVIEW_CARRYOVER_FILE=""
 # --evidence の producer（review-evidence.py）を開始時に読んだバイト列と、その sha256。
 # pin_review_evidence_producer が埋め、begin / finish はどちらもこのバイト列を実行する。
 REVIEW_EVIDENCE_PRODUCER_PATH=""
@@ -395,6 +400,7 @@ RESUME_CACHE_DIR=""
 RESUME_CACHE_PENDING=""
 RESUME_INPUT_MANIFEST=""
 RESUME_FIXED_DIFF_HASH=""
+RESUME_PARENT_EVIDENCE=""
 CACHE_MISS_REASON=""
 INVOCATION_DISPLAY=""
 WRAPPER_ROUTE="direct"

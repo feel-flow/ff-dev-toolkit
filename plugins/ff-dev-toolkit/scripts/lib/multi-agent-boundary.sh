@@ -344,23 +344,19 @@ ff_review_output_is_recovery_child() { # <canonical-repo> <default-dir> <canonic
   ff_review_output_marker_matches_identity "${default_dir}/.multi-agent-output-owner" "$repo" "$default_dir"
 }
 
-# Exact marker bytes, or the same directory under another spelling (-ef, not a symlink).
+# The marker must always be the canonical three lines. Only the spelling of its
+# output path may differ, and only for the same directory (-ef, not a symlink).
 ff_review_output_marker_matches_identity() { # <marker> <repo> <output>
-  local marker="$1" repo="$2" output="${3%/}" line format='' got_repo='' got_output=''
+  local marker="$1" repo="$2" output="${3%/}" line got_output=''
   ff_review_output_regular "$marker" || return 1
   [[ -r "$marker" ]] || return 1
   cmp -s "$marker" <(ff_review_output_marker "$repo" "$output") && return 0
   [[ -d "$output" && ! -L "$output" ]] || return 1
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    case "$line" in
-      format=1) format=1 ;;
-      repository=*) got_repo="${line#repository=}" ;;
-      output=*) got_output="${line#output=}" ;;
-      '') ;;
-      *) return 1 ;;
-    esac
+  while IFS= read -r line; do
+    case "$line" in output=*) got_output="${line#output=}" ;; esac
   done < "$marker"
-  [[ "$format" == 1 && "$got_repo" == "$repo" && -n "$got_output" ]] || return 1
+  [[ -n "$got_output" ]] || return 1
+  cmp -s "$marker" <(ff_review_output_marker "$repo" "$got_output") || return 1
   got_output="${got_output%/}"
   [[ -d "$got_output" && ! -L "$got_output" && "$got_output" -ef "$output" ]]
 }
@@ -514,17 +510,16 @@ ff_review_output_canonical_child() { # <default-dir> <alias-ancestor> <full-path
   printf '%s/%s\n' "$default_dir" "$suffix"
 }
 
-# A recovery child of a built-in default root anchors the next command at that
-# root. Any other recovery-shaped directory stays the output root.
-ff_review_output_recovery_anchor() { # <output-dir>
-  local dir="${1%/}" base parent parent_base
-  base="${dir##*/}"
-  if ff_review_output_is_recovery_basename "$base"; then
-    parent="${dir%/*}"
-    parent_base="${parent##*/}"
-    case "$parent_base" in
-      .review-results|.explore-results|.implement-results)
-        if [[ -n "$parent" && "$parent" != "$dir" ]]; then
+# A recovery child of this repository's own built-in default root anchors the next
+# command at that root. Any other recovery-shaped directory stays the output root,
+# even when its parent has a default root's name.
+ff_review_output_recovery_anchor() { # <repo> <prepared-output-dir>
+  local dir="${2%/}" parent repo
+  parent="${dir%/*}"
+  if repo="$(CDPATH='' cd -P -- "$1" && pwd -P)"; then
+    case "$parent" in
+      "$repo"/.review-results|"$repo"/.explore-results|"$repo"/.implement-results)
+        if ff_review_output_is_recovery_child "$repo" "$parent" "$dir"; then
           printf '%s\n' "$parent"
           return 0
         fi
@@ -828,7 +823,7 @@ validate_output_dir_not_nested() {
 
 validate_output_artifact_paths() {
   local leaf
-  for leaf in .fixed-diff .review-in-flight integrated-report.md; do
+  for leaf in .fixed-diff .review-carryover .review-in-flight integrated-report.md; do
     ff_review_output_regular "${OUTPUT_DIR}/${leaf}" true || return 1
   done
 }

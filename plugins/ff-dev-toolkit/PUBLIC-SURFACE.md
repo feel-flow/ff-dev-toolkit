@@ -220,7 +220,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_ZSH_EXPANSION_ACK`
 - `FF_ZSH_GLOB_ACK`
 - `FF_REVIEW_LOCK_ACK`（`hooks/guard-review-in-flight.sh` で、レビュー走行中ロックの deny の 1 回だけを通す。Bash では区間の先頭の環境代入、Bash 以外のツールでは hook のプロセス環境で渡す）
-- `FF_REVIEW_ROUND_ACK`
+- `FF_REVIEW_ROUND_ACK`（レビュー巡回の上限を超える 1 巡を、利用者が続行を選んだときに付ける。`hooks/guard-review-in-flight.sh` は自動で通さず利用者への確認に回し、`scripts/multi-agent.sh` はそのまま通して巡を記録する）
 
 #### hooks の閾値・対象
 

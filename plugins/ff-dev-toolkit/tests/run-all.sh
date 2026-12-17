@@ -187,8 +187,8 @@
 #   記録に無い suite（新設など）は記録のある suite より先に起動する（長いかもしれないものを
 #   後ろへ回さない側へ倒す）。同じ秒数どうし・記録なしどうしは登録順を保つ
 #   記録が無い・読めない・1 行でも形式が崩れている回は登録順で起動し、理由を 1 行出す
-#   逐次実行（FF_RUN_ALL_JOBS=1 / 一時領域の退避）と入れ子の実行は並べ替えず、記録も読み書き
-#   しない（入れ子の回の秒数は外側の負荷を含み、記録を汚すため）
+#   逐次実行は上限の計算にだけ記録を読み、並べ替えも更新もしない。入れ子は記録を使わない。
+#   逐次・並列とも Perl で suite ごとに経過時間を制限し、超過は名指しで failed に数える。
 #   記録を書けない回（read-only の環境など）は黙って何もしない。終了コードは変えない
 #
 # ── 経過秒（elapsed-sec / slowest）──────────────────────────────────────────
@@ -1406,8 +1406,8 @@ else
     # --resume 契約（Issue #586）。9観点中8成功・1失敗、HEAD/設定/観点定義/集合変更、
     # 破損キャッシュ、統合レポートのreused/executedを逐次stub CLIで実測する。
     "$SCRIPT_DIR/multi-agent-resume/verify.sh"
-    # Issue の AC / DoD を説明文の省略時だけ各観点へ渡し、明示 --description と
-    # 同じ HEAD の再開では取得し直さない。stub gh / CLI だけで完結する。
+    # Issue の AC / DoD を各観点へ渡す。明示 --description とは出どころを分けて併せ、空の説明文では
+    # 取得せず、同じ HEAD の再開では取得し直さない。stub gh / CLI だけで完結する。
     "$SCRIPT_DIR/review-ac-context/verify.sh"
     # 前回実行の観点ファイルが「今回の結果」として読まれないことの実挙動検査
     # （Issue #537 / #654）。プラン外 × orchestrator 自筆の結果を <cli>/previous/ へ
@@ -1672,7 +1672,7 @@ REQUIRED_SUITES=(
   run-all-startup-load
   # Consumer ready の証跡束縛を検証する唯一の suite。
   review-evidence
-  # 説明を省略したレビューが Issue の受け入れ条件を自動投入する契約。
+  # 説明文の有無によらず、レビューが Issue の受け入れ条件を自動投入する契約。
   # 一時領域不足で skip すると、その検出力が黙って消える。
   review-ac-context
   # 緩めた本文差分述語（チェックボックス + ff-effort ブロックだけを許可）の behavioral
@@ -4490,10 +4490,81 @@ ff_seq_cpu_trailer() { # <suite の終了コード>
   return "$1"
 }
 
+# 監視する親だけが alarm を受け、子は bash を起動する前に専用グループを作る（ACE-2608-1）。
+# 子が先に終了して孫が出力を開いたままでも、逐次のコマンド置換が EOF を待ち続けないよう、
+# 出力の読み切りも監視区間に入れる。waitpid までは子の PID が再利用されない。
+SUITE_DEFAULT_SECONDS=1800
+SUITE_LIMITS=()
+ff_run_bounded() { # <登録添字> <表示名>
+  local i="$1"
+  # shellcheck disable=SC2016
+  perl -e '
+    use strict;
+    use POSIX qw(WNOHANG);
+    my ($limit, $script, $name) = @ARGV;
+    pipe(my $in, my $out) or die "pipe: $!";
+    my $pid = fork;
+    defined $pid or die "fork: $!";
+    if (!$pid) {
+      setpgrp(0, 0) or die "setpgrp: $!";
+      close $in;
+      open STDOUT, ">&", $out or die "stdout: $!";
+      open STDERR, ">&", $out or die "stderr: $!";
+      close $out;
+      exec "bash", $script or die "bash: $!";
+    }
+    close $out;
+    $| = 1;
+    my $signal;
+    eval {
+      # 外側のランナーがこの監視親を止めたときも、分離した内側の検査を回収する。
+      local @SIG{qw(TERM INT HUP PIPE)} = (sub { $signal = shift; die "signal\n" }) x 4;
+      local $SIG{ALRM} = sub { die "timeout\n" };
+      alarm $limit;
+      while (1) {
+        my $n = sysread $in, my $buf, 65536;
+        defined $n or die "read: $!";
+        last unless $n;
+        print $buf or die "write: $!";
+      }
+      waitpid($pid, 0) == $pid or die "waitpid: $!";
+      alarm 0;
+      exit($? == 0 ? 0 : 1);
+    };
+    my $reason = $@;
+    @SIG{qw(TERM INT HUP PIPE ALRM)} = ("IGNORE") x 5;
+    alarm 0;
+    # 停止処理に入った監視親だけ外側のグループを離れる。同時に期限を迎えても、
+    # 外側の KILL に内側の後始末を中断させない。分離に失敗した場合は猶予を置かない。
+    my $isolated = setpgrp(0, 0);
+    # 回収後に alarm が届いたとき、再利用された PID へ送らない。
+    # 子が終了済みでも、出力を保持する孫が残っていればグループは存続する。
+    my $state = waitpid($pid, WNOHANG);
+    if ($state >= 0) {
+      # 入れ子の監視親が自分の子へ停止を伝える猶予を置く。TERM を無視する子も最後に止める。
+      if (kill("TERM", -$pid) && $isolated) {
+        select undef, undef, undef, ($signal ? 0.1 : 0.5);
+      }
+      my $sent = kill "KILL", -$pid;
+      kill "KILL", $pid if !$sent && $state == 0;
+      waitpid($pid, 0) if $state == 0;
+    }
+    if ($signal) {
+      $SIG{$signal} = "DEFAULT";
+      kill $signal, $$;
+      exit 1;
+    }
+    die $reason unless $reason eq "timeout\n";
+    print "\nsuite timeout: $name (${limit}s)\n";
+    exit 124;
+  ' "${SUITE_LIMITS[$i]:-$SUITE_DEFAULT_SECONDS}" "${SCRIPTS[$i]}" "$2"
+}
+
 # 逐次実行。一時領域を要求しない経路で、read-only 環境の退避先でもある。
 ff_run_sequential() {
-  local script name kind suite_rc _t0 _t1 _elapsed _cpu_raw
-  for script in "${SCRIPTS[@]}"; do
+  local i script name kind suite_rc _t0 _t1 _elapsed _cpu_raw
+  for ((i = 0; i < ${#SCRIPTS[@]}; i++)); do
+    script="${SCRIPTS[$i]}"
     if [[ "$USING_DEFAULT_SCRIPTS" == "1" ]]; then
       name="${script%/*}"; name="${name##*/}"
     else
@@ -4509,7 +4580,7 @@ ff_run_sequential() {
       _t0="$(ff_epoch)" || _t0=""
       # suite の出力の後ろへ区切り行とこのサブシェルの `times`（2 行目 = suite のプロセス木の
       # CPU）を足し、受け取った後で外す（Issue `#3005`。ff_seq_cpu_trailer）。
-      if FF_SUITE_OUTPUT="$(ff_suite_env_isolate; bash "$script" 2>&1; ff_seq_cpu_trailer "$?")"; then
+      if FF_SUITE_OUTPUT="$(ff_suite_env_isolate; ff_run_bounded "$i" "$name" 2>&1; ff_seq_cpu_trailer "$?")"; then
         suite_rc=0
       else
         suite_rc=$?
@@ -4533,8 +4604,7 @@ ff_run_sequential() {
 }
 
 # ── 起動順の記録（ヘッダー「起動順: 前回の経過秒の長い順」）────────────────────
-# ELAPSED_RECORD が空なら起動順は登録順のまま、記録も書かない。並列実行の直前にだけ解決する
-# （逐次実行・入れ子の回は空のまま）。
+# ELAPSED_RECORD が空なら登録順・既定の上限で走らせ、記録も書かない。
 ELAPSED_RECORD=""
 LAUNCH_ORDER=()
 LAUNCH_ORDER_NOTE=""
@@ -4603,10 +4673,10 @@ ff_plan_launch_order() {
     name="$(ff_suite_name "${SCRIPTS[$i]}")"
     names="${names}${name}"$'\n'
   done
-  # 出力の 1 行目は「記録あり 記録なし」の件数、2 行目が起動する添字（空白区切り）。並べ替えは
+  # 1 行目は「記録あり 記録なし」の件数、2 行目は登録順の上限秒、3 行目は起動する添字。並べ替えは
   # awk の中で完結させる（パイプで sort へ渡すと上流の失敗が終了コードから消える）。
   # 名前は環境変数で渡す（-v は値のエスケープを解釈し、改行入りの値を受けない awk がある）。
-  if ! planned="$(FF_RUN_ALL_LAUNCH_NAMES="$names" awk -F '\t' '
+  if ! planned="$(FF_RUN_ALL_LAUNCH_NAMES="$names" awk -v fallback="$SUITE_DEFAULT_SECONDS" -F '\t' '
     { sec[$1] = $2 + 0 }
     END {
       n = split(ENVIRON["FF_RUN_ALL_LAUNCH_NAMES"], nm, "\n")
@@ -4616,6 +4686,11 @@ ff_plan_launch_order() {
         idx[m] = i - 1
         known[m] = (nm[i] in sec) ? 1 : 0
         s[m] = known[m] ? sec[nm[i]] : 0
+        # 負荷の変動に前回の 5 倍を取り、短い検査にも 5 分を確保する。異常値でも 1 時間で止める。
+        limit = known[m] ? s[m] * 5 : fallback
+        if (known[m] && limit < 300) limit = 300
+        if (limit > 3600) limit = 3600
+        limits = limits (m == 1 ? "" : " ") limit
         if (known[m]) nk++; else nu++
       }
       # 挿入ソート（安定）: 記録なしを先に、記録ありは秒の降順。同順位は登録順を保つ
@@ -4629,6 +4704,7 @@ ff_plan_launch_order() {
         idx[j + 1] = ti; known[j + 1] = tk; s[j + 1] = ts
       }
       print (nk + 0) " " (nu + 0)
+      print limits
       out = ""
       for (i = 1; i <= m; i++) out = out (i == 1 ? "" : " ") idx[i]
       print out
@@ -4638,9 +4714,12 @@ ff_plan_launch_order() {
     return 0
   fi
   counts="${planned%%$'\n'*}"
+  planned="${planned#*$'\n'}"
   # 添字の並びは数字と空白だけで、件数が登録数と一致する場合だけ採る（それ以外は登録順のまま）。
   # here-string は一時ファイルを要求するので使わない（冒頭の read-only 制約）。
   set -f
+  # shellcheck disable=SC2206
+  SUITE_LIMITS=(${planned%%$'\n'*})
   # shellcheck disable=SC2206 # 数字と空白だけの並びを単語分割で配列にする（直後で検査する）
   order=(${planned#*$'\n'})
   set +f
@@ -4761,8 +4840,10 @@ ff_run_parallel() {
         set +e
         ff_suite_env_isolate
         _t0="$(ff_epoch)"
-        bash "${SCRIPTS[$i]}" >"$SPOOL/$i.out" 2>&1
+        ff_run_bounded "$i" "$(ff_suite_name "${SCRIPTS[$i]}")" >"$SPOOL/$i.out" 2>&1
         _rc=$?
+        # 子の失敗は監視親が 1 にまとめる。監視親そのものの SIGKILL は rc を残せない（gone）。
+        if [[ "$_rc" == 137 ]]; then exit 137; fi
         # このサブシェルの `times` の 2 行目 = 回収した子（suite のプロセス木）の CPU（Issue `#3005`）。
         # rc より先に置くので「rc の実在 ⟹ times も書き終えている」が成り立つ
         times >"$SPOOL/$i.times" 2>/dev/null || :
@@ -4927,6 +5008,11 @@ ff_resolve_jobs() {
 
 JOBS="$(ff_resolve_jobs)"
 
+if [[ ${#SCRIPTS[@]} -gt 0 ]] && ! command -v perl >/dev/null 2>&1; then
+  echo "✗ suite の経過時間の監視には Perl が必要です。perl を PATH に追加して再実行してください。" >&2
+  exit 2
+fi
+
 # 並列実行は spool ディレクトリを要求する。確保できない環境では逐次へ退避する
 # （skip も失敗もしない。実行対象と結果は同じで、所要時間だけが伸びる）。
 SPOOL=""
@@ -5014,6 +5100,8 @@ elif [[ -n "$SPOOL" ]]; then
   ff_run_parallel
   ff_write_elapsed_record
 else
+  ff_resolve_elapsed_record
+  ff_plan_launch_order
   ff_run_sequential
 fi
 

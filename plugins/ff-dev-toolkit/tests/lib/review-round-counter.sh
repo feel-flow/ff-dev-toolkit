@@ -42,8 +42,9 @@
 #   上限 2 巡を維持する（1〜2 巡目は従来どおり `<鍵>.tsv` に記録）。祖先関係にある HEAD の
 #   3 巡目以降（通常のフルレビュー・未収束の fix ループ・`--continue-review` を使わない証跡の
 #   取り直しを含む）はレビューの入口が rc=4 で止まる（このライブラリのゲート関数は 1 を返し、
-#   multi-agent.sh が exit 4 にする）。通過口は、追加上限を宣言したうえでの
-#   FF_REVIEW_ROUND_ACK=1 の 1 巡ずつ。
+#   multi-agent.sh が exit 4 で止める）。まず親が原因を診断し、合意済みの範囲で修正・検証する。
+#   仕様判断と承認が要る操作だけを利用者に確認する。追加レビューの通過口は
+#   FF_REVIEW_ROUND_ACK=1 の 1 巡ずつで、エージェントが自分の判断だけで使うものではない。
 #   例外（収束済み証跡からの継続再レビュー免除、Issue `#3081`）:
 #   3 巡目以降で `--continue-review <親 review-evidence.json>` を使う部分再検証・証跡再発行
 #   （先行証跡・通常証跡の両方）は、`scripts/review-evidence.py check-continue`（hook は
@@ -96,12 +97,17 @@
 # 数え損ねない）。起動が拒否されて `PermissionDenied` が来たら、同じ鍵の仮記録を取り消す
 # （`ff_review_round_cancel`）。
 #
-# 1 回限りの通過口（既存ガードの `FF_*_ACK=1` と同じ形）:
+# 1 回限りの通過口（利用者が続行を選んだ後に付ける。綴りは既存ガードの `FF_*_ACK=1` と同じ形）:
 #   - bash（hook）: 起動コマンドの区間先頭の環境代入 `FF_REVIEW_ROUND_ACK=1`
 #   - agent（hook）: prompt の行頭が `FF_REVIEW_ROUND_ACK=1` だけの 1 行
 #   - script: 自分のプロセス環境の `FF_REVIEW_ROUND_ACK=1`（起動コマンドの先頭の環境代入がここへ
 #     届く。hook は Claude Code のセッション環境を読まないが、script はプロセス環境しか材料が無い）
-#   通した巡も記録するので、次の HEAD で起動すると再び止まる（通過はその 1 巡だけ）。
+#   hook は通過口の付いた起動を素通しせず、利用者への確認（RR_VERDICT=ask）へ回す。このとき巡は
+#   記録しない。利用者が確認を手で拒否しても hook にはイベントが届かないので、先に記録すると、
+#   拒否された直後の同じ HEAD の再起動が「記録済みの巡」として素通りするため。許可された Bash の
+#   起動は script 側が記録する。Agent の起動は記録されないので、並列の各起動で確認が出る。
+#   script には確認の手段が無く、通過口があれば通して記録する（hook の無いホストでは、利用者の
+#   判断を受けて付けるという手順だけが担保になる）。次の HEAD で起動すると再び止まる。
 #
 # 残件数の受け口（重複 finding の畳み込み）:
 #   deny 文に残件数を載せる。読むのは記録と同じ置き場の `<鍵>.residual`（`raw=<n>` /
@@ -552,6 +558,10 @@ rr_verify_converged_continuations() { # <repo root>
       RR_CONTINUE_VERDICT="$first_line"
       return 0
       ;;
+    verify-critical)
+      RR_CONTINUE_REJECT="blocking Critical の再検証は収束済みの巡回上限免除に含まれません"
+      return 1
+      ;;
     *)
       RR_CONTINUE_REJECT="unexpected check-continue output: ${first_line}"
       return 1
@@ -597,10 +607,22 @@ EOF
   return 0
 }
 
+# 上限で止めるときに添える差分の規模。base を特定できない回と差分が空の回は何も出さない。
+rr_diff_size() { # <repo root>
+  local b stat
+  for b in refs/remotes/origin/HEAD refs/remotes/origin/develop refs/remotes/origin/main refs/heads/develop refs/heads/main; do
+    git -C "$1" rev-parse -q --verify "${b}^{commit}" >/dev/null 2>&1 || continue
+    stat="$(LC_ALL=C git -C "$1" diff --shortstat "${b}...HEAD" 2>/dev/null)" || return 0
+    [ -z "$stat" ] || printf '%s から%s' "${b#refs/*/}" "$stat"
+    return 0
+  done
+  return 0
+}
+
 # 判定の本体。起動であることは呼び出し側が確かめてある。RR_VERDICT / RR_NOTE / RR_REASON と、
 # 通すときに記録する内容（RR_PENDING_*）を設定する。記録そのものは ff_review_round_commit。
 rr_judge() { # <repo root>
-  local root="$1" limit branch head key dir file next short residual dropped rounds_list h k
+  local root="$1" limit branch head key dir file next short residual dropped rounds_list size h k
   limit="$(rr_limit)"
   branch="$(git -C "$root" symbolic-ref --short -q HEAD 2>/dev/null)"
   if [ -z "$branch" ]; then
@@ -642,7 +664,7 @@ $RR_HEADS
 EOF
   rr_filter_lineage "$root" "$head"
   next=$((RR_COUNT + 1))
-  if [ "$next" -le "$limit" ] || [ "${RR_ACK:-0}" -eq 1 ]; then
+  if [ "$next" -le "$limit" ]; then
     RR_PENDING_FILE="$file"
     RR_PENDING_ROUND="$next"
     RR_PENDING_HEAD="$head"
@@ -661,6 +683,19 @@ EOF
       fi
     fi
   fi
+  size="$(rr_diff_size "$root")"
+  # 通過口は利用者の判断の入口で、起動側が単独で使う鍵ではない。hook は確認（ask）へ回し、
+  # 確認の手段が無い script は、利用者の判断を受けて付けたものとして通す。
+  if [ "${RR_ACK:-0}" -eq 1 ]; then
+    RR_PENDING_FILE="$file"
+    RR_PENDING_ROUND="$next"
+    RR_PENDING_HEAD="$head"
+    RR_VERDICT="ask"
+    RR_REASON="⚠️ ff-dev-toolkit guard（レビュー巡回の上限）: ブランチ ${branch} で ${next} 巡目のレビューを起動しようとしています（上限 ${limit} 巡 / HEAD ${short}）。FF_REVIEW_ROUND_ACK=1 が付いていますが、続行するかどうかは利用者が決めます。
+${size:+差分の規模: ${size}
+}許可は提案された追加の 1 巡だけに有効です。拒否・応答不能なら起動せず、AI が原因・推奨策・再開条件を残します。"
+    return 0
+  fi
   rounds_list=""
   k=0
   while IFS= read -r h; do
@@ -678,14 +713,15 @@ EOF
   RR_REASON="⚠️ ff-dev-toolkit guard（レビュー巡回の上限）: ブランチ ${branch} で ${next} 巡目のレビューを起動しようとしています。上限は ${limit} 巡です（${limit} 巡目の fix の後にレビューを重ねない）。
 ${rounds_list}  今回の起動: HEAD ${short}
 ${dropped:+  数えていない記録: ${dropped}
+}${size:+  差分の規模: ${size}
 }${residual:+  残件: ${residual}
 }${RR_CONTINUE_REJECT:+  継続証跡の免除不可: ${RR_CONTINUE_REJECT}
-}残件はこれ以上の巡で拾わず、/out-of-scope-issue の bundle 統合へ流してください（判定順は YAGNI → 同 PR でインライン修正 → 既存の open bundle へ追記 → bundle 単位で新規起票）。未解消の Critical / Warning がある間はマージしません（解消は修正か記録付き棄却。${limit} 巡目の fix の確認は親の直読と対象 suite の再実行で行い、結果を PR 本文へ残す）。
-通す前に元 Issue の AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し、根拠を欠く指摘は記録付き棄却、スコープ外と確認した指摘は別 Issue 化、修正義務が残る連鎖は上位手段・設計見直しへ切り替えて収束させてください。
-方針転換などでこの 1 巡だけ通す必要がある場合（通した巡も記録されるので、次の巡でまた止まります）:
-  - Bash: 起動コマンドの先頭へ環境代入を付ける → FF_REVIEW_ROUND_ACK=1 bash …/multi-review.sh …
-  - Agent / Task: prompt の行頭に FF_REVIEW_ROUND_ACK=1 だけの 1 行を置く（並列に起動する場合は各起動に付ける）
-上限の変更は FF_REVIEW_ROUND_LIMIT=<n>（0 でこのゲートを無効化）。記録: ${file}"
+}止めたのは追加レビューです。親の AI は元 Issue の AC・最新コメント・仕様と各巡の指摘・修正差分・テスト結果を照合し、実運用での到達性と前の修正が効かなかった原因を調べてください。
+原因ごとに根拠・推奨策・検証方法を示し、合意済みで権限内の修正と対象テストは質問せず進め、結果を報告してください。未達 AC や必須の指摘を別 Issue へ移さず、未解消の Critical / Warning がある間はマージしません。
+仕様・範囲・リスクの判断や承認が必要な点だけ、選択肢と影響、推奨理由、必要なら AC の修正文案を添えて確認してください。独立した作業は続け、回答後は決定を引き継ぎます。
+Critical の棄却は AC 外または信頼境界外と確認できた指摘に限り、根拠と利用者の承認記録を付けて review-evidence.py dismiss へ。証拠不足では棄却しません。
+追加レビューが不可欠なら理由・対象の指摘と観点・追加上限を提示し、承認された 1 巡だけ FF_REVIEW_ROUND_ACK=1 を付けます（Bash はコマンドの先頭、Agent / Task はプロンプトの行頭に単独行）。拒否・応答不能なら該当操作を止めて再開条件を残してください。
+手順: multi-review §3-7（収束判定・FF_REVIEW_ROUND_LIMIT の設定。承認を迂回するために上限を変更しないでください） / 記録: ${file}"
   return 0
 }
 
@@ -761,7 +797,7 @@ rr_reset() {
 }
 
 # hook の入口。rc 1 = この呼び出しはレビューの起動ではない（何もしない）。rc 0 = 判定した
-# （RR_VERDICT が pass / deny、RR_NOTE は警告、RR_REASON は deny 文、RR_PENDING_* は通すときの記録）。
+# （RR_VERDICT が pass / ask / deny、RR_NOTE は警告、RR_REASON は ask / deny の文、RR_PENDING_* は通すときの記録）。
 # 前提: hook の変数 `input` / `ROOT`。
 ff_review_round_gate() { # <agent|bash>
   local limit cmd

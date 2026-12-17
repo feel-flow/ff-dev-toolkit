@@ -40,7 +40,7 @@ version sortによる版の選び直しや、sidecarを使った別実体への�
 ## 前提・引数
 
 - 外部 CLI 経路は AI CLI と Mike Farah `yq` v4 が必要（ネイティブ経路は不要）。対象はコミット済み PR 差分（固定 base/head SHA）。
-- スキルの引数は、`--` で始まるオプション（値を含む）と PR 番号（正の整数 1 つ。base はその PR から解決）だけを `multi-review.sh` へ渡す（[Perspective フィルタ](../../docs-template/05-operations/deployment/multi-cli-agent-orchestration.md#perspective-フィルタと単一-cli-縮退)）。説明・AC・`PR <番号>` のような文は位置引数にしない（`Unknown option` で起動前に止まる）。説明は `--description "<文>"` で渡す。`--cli` / `--exclude-cli` は `--print-reviewers` の `known=` の正式名（`codex-cli` など。`codex` は `unknown CLI`）。`--staged` は `--base` / `MULTI_AGENT_BASE_BRANCH` と排他。AC 未指定時は自動投入（`--description` 優先）。
+- スキルの引数は、`--` で始まるオプション（値を含む）と PR 番号（正の整数 1 つ。base はその PR から解決）だけを `multi-review.sh` へ渡す（[Perspective フィルタ](../../docs-template/05-operations/deployment/multi-cli-agent-orchestration.md#perspective-フィルタと単一-cli-縮退)）。説明・AC・`PR <番号>` のような文は位置引数にしない（`Unknown option` で起動前に止まる）。説明は `--description "<文>"` で渡す。`--cli` / `--exclude-cli` は `--print-reviewers` の `known=` の正式名（`codex-cli` など。`codex` は `unknown CLI`）。`--staged` は `--base` / `MULTI_AGENT_BASE_BRANCH` と排他。AC は別区画で自動投入（停止は `--description ""`）。
 
 ## 手順
 
@@ -135,11 +135,13 @@ fixへ着手する前に、[自動レビューbotの完了確認](../../docs-tem
 
 #### 3-6. fix 後の再検証（部分再検証）
 
-単一観点 fix は `--perspective` 可（[部分再検証](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの部分再検証--reviewers-限定再実行)）。`--continue-review` は証跡の観点別担当 CLI を既定で引き継ぎ、担当が利用枠切れ・未導入等で動かせないときは別 CLI へ振らず exit 2 で止まる（`--cli` 明示が優先）。部分再検証等で `--output-dir` を分ける場合は `.review-results/` の外に置く（復旧名を除き、配下は exit 2 で拒否）。
+単一観点 fix は `--perspective` 可（[部分再検証](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの部分再検証--reviewers-限定再実行)）。`--continue-review` は担当 CLI を引き継ぎ（動かせなければ exit 2。`--cli` 明示が優先）、前回指摘の解消と退行へ絞る。部分再検証等で `--output-dir` を分ける場合は `.review-results/` の外に置く（復旧名を除き、配下は exit 2 で拒否）。
 
 #### 3-7. fix ループの収束判定と打ち切り
 
-正本は[収束判定節](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの収束判定と打ち切り)。**上限は 2 巡**（PR 前起動も消費、3 巡目は巡回カウンタが停止。収束済み `--continue-review` は除外）。2 巡目 fix は直読と suite 再実行で確認（1 巡目 fix が既存ロジックを再構成した回は同じ --base と出力先のクロスモデル 1 本を 2 巡目に回す）。停止条件は既出の Critical / Warning を全解消し新規が無いこと（green（全指摘ゼロ）を待たない）。3 巡目以降に `FF_REVIEW_ROUND_ACK=1` を使う前に AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し、根拠を欠く指摘は記録付き棄却、スコープ外は別 Issue 化、修正義務が残る連鎖は上位手段や設計見直しへ切り替えて収束させる。残件は `/out-of-scope-issue` へ（独立 Warning のパーキングはしない）。
+正本は[収束判定節](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの収束判定と打ち切り)。**上限は 2 巡**（PR 前起動も消費、3 巡目は巡回カウンタが停止。収束済み `--continue-review` は除外）。2 巡目 fix は直読と suite 再実行で確認（1 巡目 fix が既存ロジックを再構成した回は同じ --base と出力先のクロスモデル 1 本を 2 巡目に回す）。停止条件は既出の Critical / Warning を全解消し新規が無いこと（green（全指摘ゼロ）を待たない）。
+
+上限時は hook の有無を問わず親が上の収束判定節を読む。AC・最新コメントと各巡の差分から原因を診断し、根拠・推奨策・検証結果を示す。権限内の修正・検証は質問せず進め、未決の仕様や承認が必要な操作だけ確認する。`FF_REVIEW_ROUND_ACK=1` は承認された 1 巡だけ。未達 AC の移管、独立 Warning のパーキングはしない。
 
 ## 重要ルール
 

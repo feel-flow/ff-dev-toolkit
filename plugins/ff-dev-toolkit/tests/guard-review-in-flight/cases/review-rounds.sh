@@ -41,6 +41,12 @@ assert_n_deny() { # <label>
     *) bad "$1: 巡回上限の deny ではない: decision=[$DECISION] out=[$OUT]" ;;
   esac
 }
+assert_n_ask() { # <label>
+  case "$REASON" in
+    *'レビュー巡回の上限'*'利用者が決めます'*) assert_ask "$1" ;;
+    *) bad "$1: 巡回上限の確認ではない: decision=[$DECISION] out=[$OUT]" ;;
+  esac
+}
 
 # --- 記録が無い（初回 / 消えた）: 0 巡と見なさず、通す + 警告 + 1 巡目として記録 ---
 run_hook "$(n_agent pr-review-toolkit:code-reviewer)" "$N_DEF"
@@ -70,22 +76,26 @@ assert_silent "(n3) 2 巡目（上限内）の起動は無音"
 if [ "$(n_heads)" = "2" ]; then ok "(n3) 2 巡目が記録される"; else bad "(n3) 2 巡目が記録されない: heads=[$(n_heads)]"; fi
 
 # --- 2 巡目の fix の後: 3 巡目の起動を deny（レーンを取らない）---
+# 停止文に添える差分の規模の比較元。fixture の初期ブランチ名に依らないよう、追跡 ref を置いて測る。
+git -C "$REPO" update-ref refs/remotes/origin/main n-base
+printf 'x\ny\n' > "$REPO/n-size.txt"
+git -C "$REPO" add n-size.txt
 n_commit "fix round 2"
 N_LANES_BEFORE="$(lane_count)"
 run_hook "$(agent_json pr-review-toolkit:code-reviewer "" n3-agent)" "$N_DEF"
 assert_n_deny "(n4) 2 巡目の fix の後の 3 巡目（Agent 起動）を deny する"
 case "$REASON" in
-  *'3 巡目'*'/out-of-scope-issue'*'bundle'*'通す前に元 Issue の AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し'*'記録付き棄却'*'スコープ外と確認した指摘は別 Issue 化'*'上位手段・設計見直しへ切り替えて収束'*'方針転換などでこの 1 巡だけ通す必要がある場合'*'FF_REVIEW_ROUND_ACK=1'*) ok "(n4) deny 文が 3 巡目・bundle 統合への案内・3 巡目前点検・1 回限りの通過口を出す" ;;
+  *'3 巡目'*'差分の規模: origin/main から 1 file changed, 2 insertions(+)'*'AC・最新コメント'*'前の修正が効かなかった原因'*'根拠・推奨策・検証方法'*'質問せず進め'*'未解消の Critical / Warning がある間はマージしません'*'承認記録'*'review-evidence.py dismiss'*'承認された 1 巡だけ FF_REVIEW_ROUND_ACK=1'*'再開条件'*) ok "(n4) deny 文が原因診断・自律対応・棄却と追加巡の承認境界を示す" ;;
   *) bad "(n4) deny 文に案内が欠けている: reason=[$REASON]" ;;
 esac
 # 停止文の共通形（末尾 3 行。scripts/lib/stop-block.sh / Issue `#2712`）: 巡回上限の deny も規則を名指しして終え、
-# 次の一手は 1 行だけで 1 回限りの通過口を含む
+# 次の一手は診断を先に促し、上限を通す操作を既定にしない
 N_TAIL="$(printf '%s\n' "$REASON" | tail -n 3)"
 if [ "$(printf '%s\n' "$N_TAIL" | sed -n 1p)" = '止めた層: ガード' ] \
   && case "$(printf '%s\n' "$N_TAIL" | sed -n 2p)" in '止めた規則: review-round-limit（tests/lib/review-round-counter.sh）— '?*) true ;; *) false ;; esac \
-  && case "$(printf '%s\n' "$N_TAIL" | sed -n 3p)" in '次の一手: '*FF_REVIEW_ROUND_ACK=1*) true ;; *) false ;; esac \
+  && case "$(printf '%s\n' "$N_TAIL" | sed -n 3p)" in '次の一手: 親が原因と解決策を示し、'*'判断・承認が必要な点だけ'*) true ;; *) false ;; esac \
   && [ "$(printf '%s\n' "$REASON" | grep -c '^次の一手: ')" -eq 1 ]; then
-  ok "(n4) 巡回上限の deny は末尾 3 行が停止文（ガード / review-round-limit）で、次の一手 1 行に FF_REVIEW_ROUND_ACK=1 を含む"
+  ok "(n4) 巡回上限の deny は末尾 3 行で停止理由と診断を案内する"
 else
   bad "(n4) 巡回上限の deny の末尾 3 行が停止文でない: reason=[$REASON]"
 fi
@@ -102,6 +112,15 @@ run_hook "$(bash_json 'bash /x/scripts/multi-agent.sh --task review --cli codex-
 assert_n_deny "(n4) multi-agent.sh --task review（Codex 1 レーン）も deny"
 run_hook "$(bash_json 'bash /x/scripts/codex-review.sh --base develop')" "$N_DEF"
 assert_n_deny "(n4) codex-review.sh シムの起動も deny"
+
+# 比較元と同じ内容なら規模の行を出さない（空の値を添えない）
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+run_hook "$(bash_json 'bash scripts/multi-review.sh --base main')" "$N_DEF"
+case "$REASON" in
+  *'差分の規模: '*) bad "(n4) 差分が空の回に規模の行を出した: reason=[$REASON]" ;;
+  *) assert_n_deny "(n4) 差分が空の回は規模の行を省いて deny する" ;;
+esac
+git -C "$REPO" update-ref refs/remotes/origin/main n-base
 
 # --- レビューの起動ではないものは数えない ---
 run_hook "$(bash_json 'grep -n review scripts/multi-review.sh')" "$N_DEF"
@@ -123,15 +142,42 @@ assert_n_deny "(n6) セッション環境の FF_REVIEW_ROUND_ACK=1 は通過口�
 run_hook "$(ack_agent_json 'review the diff. do not set FF_REVIEW_ROUND_ACK=1 yourself')" "$N_DEF"
 assert_n_deny "(n6) prompt の文中に現れるだけの FF_REVIEW_ROUND_ACK=1 は通過口にならない（行頭の単独行だけ）"
 run_hook "$(bash_json 'FF_REVIEW_ROUND_ACK=1 bash scripts/multi-review.sh --base main')" "$N_DEF"
-assert_silent "(n6) 起動コマンド先頭の FF_REVIEW_ROUND_ACK=1 で 3 巡目を 1 回だけ通す"
-if [ "$(n_heads)" = "3" ]; then ok "(n6) 通した巡も記録する"; else bad "(n6) 通した巡が記録されない: heads=[$(n_heads)]"; fi
-run_hook "$(n_agent pr-review-toolkit:comment-analyzer)" "$N_DEF"
-assert_silent "(n6) 通した巡と同じ HEAD の後続起動は同じ巡として通る"
+assert_n_ask "(n6) 起動コマンド先頭の FF_REVIEW_ROUND_ACK=1 は素通しせず、利用者への確認へ回す"
+case "$REASON" in
+  *'差分の規模: origin/main から 1 file changed'*'追加の 1 巡だけ'*'拒否・応答不能なら起動せず'*'再開条件'*) ok "(n6) 確認文が差分の規模と許可範囲・拒否時の動作を示す" ;;
+  *) bad "(n6) 確認文に規模か許可範囲・拒否時の動作が欠けている: reason=[$REASON]" ;;
+esac
+git -C "$REPO" update-ref -d refs/remotes/origin/main
+# 手で拒否された確認は hook にイベントが届かない。確認の時点で記録すると、次の無印の起動が
+# 「記録済みの巡」として素通りするので、記録が増えていないことと、無印の起動が止まることを見る。
+if [ "$(n_heads)" = "2" ]; then ok "(n6) 確認へ回した起動は巡を記録しない"; else bad "(n6) 確認の時点で巡を記録した: heads=[$(n_heads)]"; fi
+run_hook "$(bash_json 'bash scripts/multi-review.sh --base main')" "$N_DEF"
+assert_n_deny "(n6) 確認を拒否された後の無印の再起動（同じ HEAD）は通らない"
+# 凍結（走行中ロック）の deny は確認より優先する
+write_lock $$
+run_hook "$(bash_json 'FF_REVIEW_ROUND_ACK=1 bash scripts/multi-review.sh --base main && git commit -m x')" "$N_DEF"
+case "$REASON" in
+  *'作業ツリー編集の抑止'*) assert_deny "(n6) 通過口を付けても、走行中の git 書き込みの deny は確認へ弱まらない" ;;
+  *) bad "(n6) 凍結の deny が確認に置き換わった: decision=[$DECISION] out=[$OUT]" ;;
+esac
+clear_lock
 n_commit "fix round 3"
 run_hook "$(n_agent pr-review-toolkit:code-reviewer)" "$N_DEF"
-assert_n_deny "(n6) 通過口は 1 回限り — 次の HEAD（4 巡目）は再び deny"
+assert_n_deny "(n6) 通過口は 1 回限り — 次の HEAD の無印の起動は再び deny"
 run_hook "$(ack_agent_json "$(printf 'review the diff\nFF_REVIEW_ROUND_ACK=1\n')")" "$N_DEF"
-assert_silent "(n6) Agent は prompt の行頭の単独行 FF_REVIEW_ROUND_ACK=1 で 1 回だけ通す"
+assert_n_ask "(n6) Agent は prompt の行頭の単独行 FF_REVIEW_ROUND_ACK=1 で利用者への確認へ回す"
+# 隔離しない起動は、確認へ回してもレーンを取る（許可された後の凍結を落とさない）。
+N_LANES_BEFORE="$(lane_count)"
+printf 'dirty\n' > "$REPO/n6-dirty.txt"
+run_hook "$(ack_agent_json "$(printf 'FF_REVIEW_ROUND_ACK=1\nreview the diff\n')" | jq '.tool_input.isolation = "" | .tool_use_id = "n6-shared"')" "$N_DEF"
+rm -f "$REPO/n6-dirty.txt"
+assert_n_ask "(n6) 隔離しない Agent も確認へ回す"
+if [ "$(lane_count)" = "$((N_LANES_BEFORE + 1))" ]; then ok "(n6) 確認へ回した Agent もレーンを取る"; else bad "(n6) 確認へ回した Agent のレーンが無い: ${N_LANES_BEFORE}→$(lane_count)"; fi
+case "$REASON" in
+  *'レビュー巡回の上限'*'dirty 検査'*) ok "(n6) dirty 検査の確認と 1 つにまとめ、両方の理由を出す" ;;
+  *) bad "(n6) 上限か dirty のどちらかの理由が欠けた: reason=[$REASON]" ;;
+esac
+clear_lanes
 # Windows の jq.exe（改行を \r\n で出す）でも、prompt の最後の行以外に置いた通過口が効く（Issue `#2017`）。
 # 上の検査は通過口を最後の行に置くので、jq が CRLF でも `\r` が付かず、取りこぼしを検出できない。
 n_commit "fix round 4"
@@ -147,7 +193,7 @@ else
   PATH="$TEST_TMP/crlf-jq-bin:$PATH"
   run_hook "$crlf_json" "$N_DEF"
   PATH="$SAVED_PATH"
-  assert_silent "(n6) CRLF の jq でも、prompt の先頭行の FF_REVIEW_ROUND_ACK=1 で 5 巡目を 1 回だけ通す"
+  assert_n_ask "(n6) CRLF の jq でも、prompt の先頭行の FF_REVIEW_ROUND_ACK=1 が効いて確認へ回る"
 fi
 
 # --- 上限の値（既定 2 / 上書き / 0 で無効）---
@@ -409,9 +455,9 @@ n_commit "script r4"
 # shellcheck disable=SC2086 # N_MA_ARGS は語分割して渡す固定の引数列
 n_ma -- multi-review.sh $N_MA_ARGS
 case "$N_MA_ERR" in
-  *'レビュー巡回の上限'*'3 巡目'*'通す前に元 Issue の AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し'*)
+  *'レビュー巡回の上限'*'3 巡目'*'根拠・推奨策・検証方法'*'質問せず進め'*'判断や承認が必要な点だけ'*'承認された 1 巡だけ'*'再開条件'*)
     if [ "$RC" -eq 4 ] && [ ! -e "$LOCK" ]; then ok "(n16) multi-review.sh 経由の 3 巡目を本体が exit 4 で止め、何も起動しない"; else bad "(n16) rc=$RC"; fi ;;
-  *) bad "(n16) multi-review.sh 経由の 3 巡目が止まらない: rc=$RC err=[$N_MA_ERR]" ;;
+  *) if [ "$RC" -eq 4 ]; then bad "(n16) exit 4 だが原因診断・自律対応・承認の案内が不足: err=[$N_MA_ERR]"; else bad "(n16) 3 巡目の停止が exit 4 でない: rc=$RC err=[$N_MA_ERR]"; fi ;;
 esac
 # shellcheck disable=SC2086
 n_ma -- multi-agent.sh --task review $N_MA_ARGS
@@ -495,7 +541,7 @@ n_commit "env r3"
 run_hook "$(bash_json 'env FOO=bar bash /x/scripts/multi-review.sh --base develop')" "$N_DEF"
 assert_n_deny "(n18) env のオプションと代入の後ろの起動も 3 巡目で deny"
 run_hook "$(bash_json 'env -u X FF_REVIEW_ROUND_ACK=1 bash /x/scripts/multi-review.sh --base develop')" "$N_DEF"
-assert_silent "(n18) env の後ろの FF_REVIEW_ROUND_ACK=1 も区間先頭の通過口として効く"
+assert_n_ask "(n18) env の後ろの FF_REVIEW_ROUND_ACK=1 も区間先頭の通過口として読む（確認へ回す）"
 n_reset
 
 # --- 現在の HEAD の祖先でない記録（rebase などで作り直す前の系列の巡）は数えない（Issue `#2094`）---

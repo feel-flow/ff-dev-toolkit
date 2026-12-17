@@ -23,7 +23,9 @@
 #
 # Options:
 #   --task <type>           review | explore | implement (default: review)
-#   --description <text>    Task description (required for explore/implement)
+#   --description <text>    Task description (required for explore/implement).
+#                           Under multi-review.sh a non-empty text is sent together with
+#                           the auto-acquired Issue / PR context; '' turns the acquisition off.
 #   --config <path>         Config file (default: $MULTI_AGENT_CONFIG > <project>/.claude/agent-config.yaml > plugin-bundled agent-config.yaml)
 #   --mode <mode>           distributed | cross-model
 #   --strategy <strategy>   balanced | minimize_cost | maximize_quality
@@ -61,7 +63,8 @@
 #                           Without --cli or explicit --mode pair/cross-model,
 #                           inherits per-perspective CLIs from the evidence lineage
 #                           and exits 2 when plan-time availability checks find an
-#                           assigned CLI unavailable.
+#                           assigned CLI unavailable. Prompts are limited to the previous
+#                           findings, regressions of the fix and serious factual errors.
 #   --output-dir <dir>      Output directory (auto-detected by task type). Without it and
 #                           without a project-config output_dir, a built-in default dir left
 #                           unmarked by a pre-boundary version is moved unread into the new
@@ -195,8 +198,9 @@
 # Review round limit (review only):
 #   A review run on the same branch at a new HEAD is one "round". The third round
 #   (limit: FF_REVIEW_ROUND_LIMIT, default 2, 0 disables) is refused before any CLI
-#   starts, with exit status 4. Pass it once with FF_REVIEW_ROUND_ACK=1 in front of the
-#   command. --dry-run / --print-reviewers / --staged etc. are not rounds. The rules live
+#   starts, with exit status 4. Diagnose the findings and handle authorized fixes
+#   before asking for decisions. Only an approved extra round gets FF_REVIEW_ROUND_ACK=1.
+#   --dry-run / --print-reviewers / --staged etc. are not rounds. The rules live
 #   in tests/lib/review-round-counter.sh (shared with the PreToolUse hook).
 #
 # Perspective resolution:
@@ -906,7 +910,7 @@ main() {
   # 同じブランチで異なる HEAD に対するレビューの起動を巡として数え、上限（既定 2 巡）を超える巡は
   # 何も起動せず exit 4 で止める。hook（guard-review-in-flight.sh）と同じライブラリ・同じ記録を
   # 読むので、hook が数えた起動・multi-review.sh 経由の起動を二重に数えない。判定・母集団・
-  # 通過口（FF_REVIEW_ROUND_ACK=1 を起動コマンドの先頭へ）・無効化（FF_REVIEW_ROUND_LIMIT=0）の
+  # 通過口（利用者が続行を選んだ 1 巡だけ、FF_REVIEW_ROUND_ACK=1 を起動コマンドの先頭へ）・無効化（FF_REVIEW_ROUND_LIMIT=0）の
   # 正本は tests/lib/review-round-counter.sh のヘッダ。ライブラリを読めない回は判定不能として
   # 警告だけ出して通す（fail-soft）。
   if [[ "$TASK_TYPE" == "review" ]]; then

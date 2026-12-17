@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: case 61-I は外側だけを打ち切る。内側の監視親に停止を伝えない版では内側の親・子・孫の 3 件が赤（2026-12-17 macOS）。
+# 空振り検出: case 61 は親・子・孫の PID が未記録なら赤。監視親が直接の子だけを止める変異では逐次・並列とも子と孫が残り 61-F が 4 件赤（対照 25 件 pass、2026-12-17 macOS）。
 # 空振り検出: case 39-J（Issue `#3211`、未追跡ファイルの除外 FF_GATE_RECORD_IGNORE_UNTRACKED、cases/startup-guards.sh）は対照 1216/0。起動ガードが記録器へ問い合わせない変異で 10 件（39-J1 の実行・件数・パス・記録、39-J2 の一覧）、終了時の再評価が除外を見ない変異で 1 件（39-J1 の「走行中に汚れた」）、clean な木でパターンを検査しない変異で 3 件（39-J4）が赤（2026-12-08 macOS / bash 3.2 / git 2.49 実測、各変異の bash 構文 rc 0）。
 # 空振り検出: 同じ除外のレビュー 1 巡目の追加（39-J1 の子 suite への非伝播・39-J5〜J7・40-A2・55-L4/L5）は対照 1247/0。待機明けの再確認が除外を見ない変異で 4 件（55-L4 / 55-L5）、起動時の問い合わせを既定一覧の回だけに戻す変異で 6 件（39-J6 / 39-J7）、ff_suite_env_isolate が除外指定を残す変異で 1 件（39-J1）、終了時の再評価が除外を見ない変異で 3 件（39-J1・40-A2）が赤。40-A2 の除外対象は走行中の midrun より前に並ぶ名前にしてある（後ろだと 20 行の打ち切りで表示から落ち、一覧の針が 39-J1 頼みで空振りした。2026-12-09 macOS / bash 3.2 / git 2.49 実測、各変異の bash 構文 rc 0。変異の計測は startup-guards / startup-wait の 2 ファイルだけを読む写しで行った）。
 # 空振り検出: 同じ除外のレビュー 2 巡目の追加（39-J8・39-J9・55-L6）は対照 1263/0。起動ガードが記録器へ問い合わせ直さず起動時の結果を使う変異で 2 件（39-J9。起動時の問い合わせの直後に追跡ファイルを書き換える記録器の包みで再現する）、起動ガードの計画書の 2 択を除外前の一覧で判定する変異で 1 件（39-J8）、待機明けの計画書の 2 択を除外前の一覧で判定する変異で 1 件（55-L6）が赤（2026-12-09 macOS / bash 3.2 / git 2.49 実測、各変異の bash 構文 rc 0。計測は 1 巡目と同じ写しで行った）。
@@ -691,6 +693,7 @@ suite_cases_source "$SCRIPT_DIR/cases" unit-isolation.sh
 suite_cases_source "$SCRIPT_DIR/cases" elapsed-and-selection.sh
 suite_cases_source "$SCRIPT_DIR/cases" execution-contracts.sh
 suite_cases_source "$SCRIPT_DIR/cases" malloc-env-isolation.sh
+suite_cases_source "$SCRIPT_DIR/cases" suite-timeout.sh
 # 残りの cases は上のファイルから同じ関数で読む（case 47・53・56・58）。
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
 

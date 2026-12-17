@@ -11,6 +11,115 @@ REPORT = '# Multi-CLI Review \u2014 Integrated Report\n\nvalid report\n'
 
 
 class ContinueRoundCases:
+    def _blocked_parent(self, second=0):
+        self.commit_diff()
+        self.record(
+            plan='codex-cli:code-review claude-code:comprehensive-review',
+            results='codex-cli:code-review\tcomplete\nclaude-code:comprehensive-review\tcomplete\n',
+            text=self._typed_report([('codex-cli / code-review', 1, 0),
+                                     ('claude-code / comprehensive-review', second, 0)],
+                                    suffix='\n<!-- CRITICAL_BLOCK -->\n'))
+        parent = self.external / 'blocked.json'
+        shutil.copyfile(self.receipt, parent)
+        # Use a fresh output so the previous-output guard cannot decide for the verifier.
+        self.output = self.external / 'retry-output'
+        self.receipt = self.output / 'review-evidence.json'
+        Path('file.txt').write_text('fix')
+        self.git('commit', '-qam', 'fix')
+        return str(parent)
+
+    def test_critical_retry_only_runs_selected_lane(self):
+        parent = self._blocked_parent()
+        check = self._check_continue('--file', parent, '--perspectives', 'code-review')
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(check.stdout.strip(), 'verify-critical')
+        plugin = self.plugin_copy('retry')
+        stub, calls, _ = self.stub('retry')
+        run = self.review(plugin, stub, '--continue-review', parent, '--output-dir', str(self.output))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(calls.read_text(), 'x')
+        result = self.call('verify', '--required', 'code-review,comprehensive-review')
+        self.assertEqual(result.stdout.strip(), 'code-review,comprehensive-review')
+        self.assertEqual(self._check_continue('--file', str(self.receipt)).stdout.strip(), 'converged')
+        # A forged child plan must not turn an unrelated rerun into a resolution.
+        self.mutate(lambda r: r.update(plan=['codex-cli:comprehensive-review'],
+                                       results={'codex-cli:comprehensive-review': 'complete'}))
+        self.call('verify', success=False)
+
+    def test_critical_retry_rejects_omission_before_launch(self):
+        parent = self._blocked_parent(second=1)
+        check = self._check_continue('--file', parent, '--perspectives', 'code-review')
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn('comprehensive-review', check.stderr)
+        plugin = self.plugin_copy('omit')
+        stub, calls, _ = self.stub('omit')
+        run = self.review(plugin, stub, '--continue-review', parent, '--output-dir', str(self.output))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('comprehensive-review', run.stderr)
+        self.assertFalse(calls.exists())
+        self.call('begin', '--parent', parent, '--plan',
+                  'codex-cli:code-review claude-code:comprehensive-review')
+
+    def test_critical_retry_requires_same_files_and_verified_zero(self):
+        parent = self._blocked_parent()
+        self.output.mkdir()
+        # Explicit CLI changes keep the perspective. A low-confidence finding
+        # quoting diagnostic words is not a producer diagnostic.
+        self.record(plan='claude-code:code-review', results='claude-code:code-review\tcomplete\n',
+                    extra=('--parent', parent),
+                    text=self._typed_report([('claude-code / code-review', 0, 0)],
+                                            suffix='### 未確認 › 低信頼の指摘\n'
+                                                   '- claude-code / code-review — fail-safe.sh severity=critical\n'))
+        self.call('verify', '--required', 'code-review,comprehensive-review')
+        for text in (REPORT, self._typed_report([('other', 0, 0)]),
+                     self._typed_report([('code-review', 1, 0)]),
+                     self._typed_report([('code-review', 0, 0)], suffix='<!-- CRITICAL_BLOCK -->')):
+            self.record(extra=('--parent', parent), text=text)
+            self.call('verify', success=False)
+        Path('new.txt').write_text('extra')
+        self.git('add', 'new.txt')
+        self.git('commit', '-qm', 'wider change')
+        self.call('begin', '--parent', parent, '--plan', 'codex-cli:code-review', success=False)
+        check = self._check_continue('--file', parent, '--perspectives', 'code-review')
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn('full review', check.stderr)
+
+    def test_critical_retry_rejects_ambiguous_parent_and_unavailable_child(self):
+        self.commit_diff()
+        block = '<!-- CRITICAL_BLOCK -->'
+        for suffix, rows in ((block, [('code-review', 0, 0)]),
+                             (block, [('other', 1, 0)]),
+                             ('書式の崩れた判定行が severity=critical を名乗っていたため、表の件数に関わらず Critical ありとして扱った観点（fail-safe）: codex-cli/code-review\n'
+                              + block, [('code-review', 1, 0)])):
+            self.record(text=self._typed_report(rows, suffix=suffix))
+            self.call('begin', '--parent', str(self.receipt), '--plan', 'codex-cli:code-review',
+                      success=False)
+        plan = 'codex-cli:code-review claude-code:comprehensive-review'
+        self.record(plan=plan, results='codex-cli:code-review\tcomplete\nclaude-code:comprehensive-review\tcomplete\n',
+                    text=self._typed_report([('code-review', 0, 0), ('comprehensive-review', 1, 0)],
+                                            suffix=block))
+        self.record(plan=plan, results='codex-cli:code-review\tcomplete\nclaude-code:comprehensive-review\tunavailable\n',
+                    extra=('--parent', str(self.receipt), '--main', 'codex-cli'),
+                    text=self._typed_report([('code-review', 0, 0)]))
+        self.call('verify', success=False)
+
+    def test_mixed_critical_perspectives_must_all_rerun(self):
+        self.commit_diff()
+        plan = 'codex-cli:code-review codex-cli:test-analysis'
+        results = 'codex-cli:code-review\tcomplete\ncodex-cli:test-analysis\tcomplete\n'
+        for blocking in (0, 1):
+            markers = ('<!-- CRITICAL_BLOCK -->\n' if blocking else '') + '<!-- CRITICAL_NONBLOCK -->'
+            self.record(plan=plan, results=results, text=self._typed_report(
+                [('code-review', blocking, 0), ('test-analysis', 1, 0)], suffix=markers))
+            self.call('verify', success=not blocking)
+            self.call('begin', '--parent', str(self.receipt), '--plan', 'codex-cli:code-review',
+                      success=False)
+            check = self._check_continue('--file', str(self.receipt), '--perspectives', 'code-review,test-analysis')
+            self.assertEqual(check.stdout.strip(), 'verify-critical', check.stderr)
+            self.record(plan=plan, results=results, extra=('--parent', str(self.receipt)),
+                        text=self._typed_report([('code-review', 0, 0), ('test-analysis', 0, 0)]))
+            self.call('verify', '--required', 'code-review,test-analysis')
+
     def _typed_report(self, rows, prefix='', suffix=''):
         table_lines = '\n'.join(
             f'| {persp} | {crit} | {warn} | 0 | 0 | 0 | 0 |'

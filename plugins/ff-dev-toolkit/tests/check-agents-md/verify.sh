@@ -6,6 +6,7 @@
 # FF_DEV_TOOLKIT_AGENTS_MD_HOME で fixture を注入する。
 #
 # 空振り検出: AGENTS.md 不在・CLAUDE.md/.claude/CLAUDE.md/CLAUDE.local.md・祖先 CLAUDE.md の各隠蔽、
+#   入れ子の worktree では親の独立行 import を除外しない旧実装で 7b が赤。親の写し・参照先不在・途中の階層は警告を要求。
 #   グローバル ~/.claude/CLAUDE.md 除外、独立行 @AGENTS.md 互換ブリッジ除外（本文中言及は除外しない）、
 #   FF_DEV_TOOLKIT_SKIP=agents-md、ASDD hooks=false、git リポジトリ外無出力、hooks.json / hooks.codex.json 配線と
 #   変異対照（AGENTS.md 不在通知と CLAUDE.local.md 検出を潰す変異で赤）を固定する。
@@ -13,6 +14,7 @@
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/check-agents-md.sh hooks/asdd-hook-gate.sh hooks/asdd-feature.mjs hooks/hooks.json hooks/hooks.codex.json
 # run-all-depends: scripts/lib/l4-declarations.*
+# run-all-depends: tests/lib/git-fixture.sh tests/lib/git-isolated.gitconfig
 # run-all-not-depends: /AGENTS.md fixture の一時ディレクトリに書くファイル名だけで実物は読まない
 # run-all-not-depends: tests/init-agents-md/fixtures/expected/AGENTS.md fixture の一時ディレクトリに書くファイル名だけで別 suite の fixture は読まない
 set -euo pipefail
@@ -158,6 +160,49 @@ if [ "$RUN_RC" -eq 0 ] && [ -z "$RUN_OUT" ] && [ -z "$RUN_ERR" ]; then
 else
   bad "互換ブリッジを誤検出した（out=${RUN_OUT}）"
 fi
+
+# ---- 7b. 入れ子の linked worktree から親の互換ブリッジを判定 ----
+# shellcheck source=../lib/git-fixture.sh
+. "$SCRIPT_DIR/../lib/git-fixture.sh"
+# 単体起動でも利用者の署名設定やグローバル hook を引き継がない。
+export GIT_CONFIG_GLOBAL="$SCRIPT_DIR/../lib/git-isolated.gitconfig" GIT_CONFIG_NOSYSTEM=1
+ff_git_fixture_init "$REPO_BRIDGE"
+git -C "$REPO_BRIDGE" add AGENTS.md CLAUDE.md
+git -C "$REPO_BRIDGE" commit -qm bridge
+NESTED="$REPO_BRIDGE/.claude/worktrees/x"
+git -C "$REPO_BRIDGE" worktree add -q --detach "$NESTED" HEAD
+pushd "$NESTED" >/dev/null
+# ルートの上書きを空にし、実際の cwd から Git に解決させる。
+run_hook "$TARGET" "" "$FAKE_HOME"
+if [ "$RUN_RC" -eq 0 ] && [ -z "$RUN_ERR" ] && [ -z "$RUN_OUT" ]; then
+  ok "入れ子の worktree と親がともに @AGENTS.md を読み込む場合は無出力"
+else
+  bad "親の互換ブリッジを誤検出した（rc=${RUN_RC}, out=${RUN_OUT}）"
+fi
+
+expect_nested_warning() {
+  local expected="$1" label="$2" unexpected="$3"
+  run_hook "$TARGET" "" "$FAKE_HOME"
+  if [ "$RUN_RC" -eq 0 ] && [ -z "$RUN_ERR" ] && jq -e --arg path "$expected" --arg other "$unexpected" '
+    .hookSpecificOutput.hookEventName == "SessionStart" and
+    (.systemMessage | contains($path)) and
+    (.systemMessage | contains($other) | not) and
+    (.systemMessage | contains("worktrees/x/CLAUDE.md") | not)
+  ' <<<"$RUN_OUT" >/dev/null; then
+    ok "$label"
+  else
+    bad "$label の警告が不正（rc=${RUN_RC}, out=${RUN_OUT}）"
+  fi
+}
+cp "$REPO_BRIDGE/AGENTS.md" "$REPO_BRIDGE/CLAUDE.md"
+expect_nested_warning "bridge/CLAUDE.md" "親の本文の写しは警告" "worktrees/CLAUDE.md"
+cp "$NESTED/CLAUDE.md" "$REPO_BRIDGE/CLAUDE.md"
+mv "$REPO_BRIDGE/AGENTS.md" "$REPO_BRIDGE/.claude/worktrees/"
+expect_nested_warning "bridge/CLAUDE.md" "親の AGENTS.md がなければ警告" "worktrees/CLAUDE.md"
+cp "$NESTED/AGENTS.md" "$REPO_BRIDGE/AGENTS.md"
+cp "$NESTED/CLAUDE.md" "$REPO_BRIDGE/.claude/worktrees/"
+expect_nested_warning "worktrees/CLAUDE.md" "作業ツリーのルート以外では import があっても警告" "bridge/CLAUDE.md"
+popd >/dev/null
 
 # ---- 8. 本文中言及・フェンス内例示・行頭自然文・AGENTS.md不在時ブリッジは除外しない ---
 REPO_PROSE="$FAKE_HOME/work/prose"

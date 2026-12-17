@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 #
-# 並列実行のラッパー subshell を SIGKILL し、「終了コードを残さず子が消えた」経路を
+# 並列実行の監視親を SIGKILL し、「終了コードを残さず子が消えた」経路を
 # 作る疑似 suite（tests/run-all/verify.sh 専用の fixture。Issue #595）。
 #
-# run-all.sh の並列経路は各 suite を `( bash "$script" >out; echo $? >rc.part; mv ... ) &`
-# で起動するので、この fixture の親プロセス（${PPID}）はそのラッパー subshell である。
+# run-all.sh は各 suite を監視する Perl プロセス（この fixture の親）を起動する。
 # ラッパーを SIGKILL すると rc が置かれないまま消え、ランナー側の gone 判定
 # （pass にも fail にも倒さず「未実行」へ数える）が発火する。
 #

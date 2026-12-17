@@ -60,7 +60,12 @@ mkdir -p "$SYS" "$GHBIN" "$WINBIN"
 # 複製になり、/usr/bin から離れた exe が DLL を見つけられないため。
 for tool in dirname basename mktemp rm timeout sleep sh tr; do
   real="$(command -v "$tool" 2>/dev/null)" || continue
-  printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$SYS/$tool"
+  # rm だけは呼び出し元の PATH で起動する。ホストが PATH の先頭へ置く rm（対象を検査してから PATH 上の
+  # 次の rm を呼ぶ）を転送すると、絞った PATH では次の rm がこの転送スクリプトになり、呼び合って終わらない
+  # （ACE-3265-1）。ホストの検査は働いたままにする。%q の $'…' は dash が読めないので bash で動かす。
+  caller_path=""
+  [ "$tool" != rm ] || caller_path="$(printf 'export PATH=%q' "$PATH")"
+  printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$caller_path" "$real" > "$SYS/$tool"
   chmod +x "$SYS/$tool"
 done
 [ -x "$SYS/mktemp" ] && [ -x "$SYS/sh" ] || fail "転送スクリプトを作れません（mktemp / sh がこのホストに見つからない）"

@@ -292,7 +292,27 @@ case "$*" in
   *)
     case " $* " in
       *" push "*":refs/heads/ff-release/issue-transaction "*)
-        printf '%s\n' "$*" >>"$RELEASE_RT_STATE/lock-push.log" ;;
+        printf '%s\n' "$*" >>"$RELEASE_RT_STATE/lock-push.log"
+        if [[ -f "$RELEASE_RT_STATE/lock-takeover-barrier" ]]; then
+          expected_parent="$(cat "$RELEASE_RT_STATE/lock-takeover-barrier")"
+          push_src=""
+          for arg in "$@"; do
+            case "$arg" in
+              *:refs/heads/ff-release/issue-transaction) push_src="${arg%%:*}" ;;
+            esac
+          done
+          if [[ -n "$push_src" && "$("$RELEASE_RT_GIT" rev-parse --verify --quiet "${push_src}^" 2>/dev/null || true)" == "$expected_parent" ]]; then
+            if mkdir "$RELEASE_RT_STATE/lock-barrier-a" 2>/dev/null; then
+              :
+            else
+              mkdir "$RELEASE_RT_STATE/lock-barrier-b" 2>/dev/null || true
+            fi
+            for ((barrier_i = 0; barrier_i < 100; barrier_i++)); do
+              [[ -d "$RELEASE_RT_STATE/lock-barrier-a" && -d "$RELEASE_RT_STATE/lock-barrier-b" ]] && break
+              sleep 0.1
+            done
+          fi
+        fi ;;
     esac
     exec "$RELEASE_RT_GIT" "$@" ;;
 esac
@@ -642,6 +662,7 @@ STUB
     wait_release_hook_result || bad "PostToolUse の古い gh 確認後の再更新が完了しない"
   fi
   release_withdraw_cases
+  release_lock_takeover_cases
 }
 # $1=Issue index: the state JSON on the first line of the body
 release_issue_state() {
@@ -874,4 +895,197 @@ JQ
     [[ "$(release_head)" == "$tip" ]]; then
     ok "取り下げの後の dry-run は最新の develop から後着の修正を新しい版として準備する"
   else bad "取り下げの後の dry-run が後着の修正を新しい版として準備しない (rc=$RC)"; dump; fi
+}
+
+# Stale lock auto-takeover on queue updates (--update-release-issue; Issue `#3269`):
+# - Queue updates automatically take over locks older than 600s without --take-over,
+#   logging the takeover and the original lock timestamp.
+# - Locks within the 600s lease are respected without modifying the lock or Issue.
+# - Concurrent queue updates racing on the same expired lock let exactly one succeed.
+# - Queue lock takeover never alters a recorded release owner, and release runs still
+#   require --take-over for both expired locks and expired owners.
+# - Malformed lock timestamps fail closed (unavailable / rc=2) without taking over.
+release_lock_takeover_cases() {
+  echo "-- release: queue lock auto-takeover, concurrency, and owner preservation --"
+  local issue_db="$STATE/release-issues.json" lock_ref="refs/heads/ff-release/issue-transaction"
+  local other="$TMP/other-releaser" stale_ts stale_iso live_ts race_ts race_iso owner_ts owner_iso
+  local old_ts lock_before saved tip stale_sha p1 p2 rc1 rc2 win_log lose_log running_before fixed_sha
+  put_lock_ref() { # $1=commit subject
+    local subject="$1" parent tree commit
+    parent="$(git -C "$SSOT_ORIGIN" rev-parse --verify --quiet "$lock_ref" || true)"
+    tree="$(git -C "$SSOT_ORIGIN" mktree </dev/null)" || return 1
+    if [[ -n "$parent" ]]; then
+      commit="$(git -C "$SSOT_ORIGIN" -c user.name="$ID_NAME" -c user.email="$ID_MAIL" commit-tree "$tree" -p "$parent" -m "$subject")" || return 1
+    else
+      commit="$(git -C "$SSOT_ORIGIN" -c user.name="$ID_NAME" -c user.email="$ID_MAIL" commit-tree "$tree" -m "$subject")" || return 1
+    fi
+    git -C "$SSOT_ORIGIN" update-ref "$lock_ref" "$commit"
+  }
+  iso_of_epoch() {
+    local out
+    out="$(jq -nr --argjson s "$1" '$s | todateiso8601')" || return 1
+    printf '%s' "${out%$'\r'}"
+  }
+  git -C "$SSOT" fetch -q origin develop
+  git -C "$SSOT" checkout -q -B develop refs/remotes/origin/develop
+
+  # AC 1: An expired lock (>600s, well under 6h) is taken over automatically by queue update
+  # without --take-over, reporting the takeover and original lock timestamp.
+  stale_ts=$(( $(date +%s) - 601 ))
+  stale_iso="$(iso_of_epoch "$stale_ts")"
+  put_lock_ref "release-issue: held stale.auto $stale_ts"
+  commit_push "docs: auto takeover stale lock"
+  tip="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+  run_orch --update-release-issue
+  if [[ "$RC" -eq 0 ]] && has "ℹ 期限切れの release Issue 更新用ロック（開始 ${stale_iso}）を引き継ぎました" &&
+    has "RELEASE_ISSUE_URL=" &&
+    jq -e --arg sha "$tip" '.[2].state == "open" and (.[2].body | contains($sha))' "$issue_db" >/dev/null &&
+    [[ "$(git -C "$SSOT_ORIGIN" log -1 --format=%s "$lock_ref")" == 'release-issue: free' ]]; then
+    ok "期限（10 分）を過ぎたロックは人の指定（--take-over）なしで受付更新が引き継ぎ、引き継ぎと元のロック時刻を出力して更新する"
+  else
+    bad "期限切れロックの自動引き継ぎに失敗、または元のロック時刻が出ない (rc=$RC)"; dump
+  fi
+
+  # AC 1 (post-merge hook path): detached queue update via post-merge hook also succeeds and preserves takeover + original timestamp.
+  if [[ -n "$HOOK" && -f "$HOOK" ]]; then
+    stale_ts=$(( $(date +%s) - 700 ))
+    stale_iso="$(iso_of_epoch "$stale_ts")"
+    put_lock_ref "release-issue: held hook.stale $stale_ts"
+    commit_push "docs: post-merge auto takeover stale lock"
+    tip="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+    rm -f "$SSOT/.git/ff-release-hook-result"
+    local merge_event='{"tool_input":{"command":"gh pr merge 77 --squash"}}'
+    OUT="$(bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" <<<"$merge_event" 2>&1)"
+    if wait_release_hook_result &&
+      grep -q 'issues/3 RELEASE_DUE=' "$SSOT/.git/ff-release-hook-result" &&
+      grep -qF "期限切れの release Issue 更新用ロック（開始 ${stale_iso}）を引き継ぎました" "$SSOT/.git/ff-release-hook-result" &&
+      ! grep -q '更新できません' "$SSOT/.git/ff-release-hook-result" &&
+      jq -e --arg sha "$tip" '.[2].state == "open" and (.[2].body | contains($sha))' "$issue_db" >/dev/null &&
+      [[ "$(git -C "$SSOT_ORIGIN" log -1 --format=%s "$lock_ref")" == 'release-issue: free' ]]; then
+      OUT="$(bash "$SSOT/.claude/hooks/session-start-sync-drift.sh" </dev/null 2>&1)"
+      if has "前回の受付更新結果:" && has "issues/3 RELEASE_DUE=" &&
+        has "期限切れの release Issue 更新用ロック（開始 ${stale_iso}）を引き継ぎました" &&
+        wait_release_hook_result; then
+        ok "マージ後フック経由の受付更新も期限切れロックを自動で引き継ぎ、引き継ぎと元のロック時刻を次回通知まで残してロックを解放する"
+      else
+        bad "マージ後フック経由の引き継ぎ結果が次回フック通知に届かない"; dump
+      fi
+    else
+      bad "マージ後フック経由の期限切れロック自動引き継ぎに失敗、または結果に引き継ぎと元のロック時刻が無い"; dump
+      [[ ! -f "$SSOT/.git/ff-release-hook-result" ]] || printf '    | hook-result: %s\n' "$(cat "$SSOT/.git/ff-release-hook-result")" >&2
+    fi
+  fi
+
+  # AC 2: A lock within the 600s lease (540s old, taken after commit_push for a 60s margin) is respected.
+  commit_push "docs: respect live lock"
+  live_ts=$(( $(date +%s) - 540 ))
+  put_lock_ref "release-issue: held live.lock $live_ts"
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")"
+  saved="$(cat "$issue_db")"
+  run_orch --update-release-issue
+  if [[ "$RC" -eq 1 ]] && has "別のプロセスが release Issue を更新中（10 分以上残る場合は次回の受付更新で自動引き継ぎ）" && ! has "引き継ぎました" &&
+    [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")" == "$lock_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "期限内（10 分未満）のロックは尊重して更新せずに止まり、ロック ref と Issue は変わらない"
+  else
+    bad "期限内のロックを上書きした、または停止の挙動が違う (rc=$RC)"; dump
+  fi
+
+  # AC 3: Two concurrent queue updates racing to take over the same expired lock:
+  # deterministic barrier ensures both push from the exact same stale parent SHA; exactly one succeeds.
+  git -C "$other" fetch -q origin develop
+  git -C "$other" checkout -q -B develop refs/remotes/origin/develop
+  race_ts=$(( $(date +%s) - 3600 ))
+  race_iso="$(iso_of_epoch "$race_ts")"
+  put_lock_ref "release-issue: held race.stale $race_ts"
+  stale_sha="$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")"
+  tip="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+  rm -rf "$STATE/lock-barrier-a" "$STATE/lock-barrier-b" "$STATE/race1.log" "$STATE/race2.log"
+  printf '%s\n' "$stale_sha" >"$STATE/lock-takeover-barrier"
+  bash "$SSOT/scripts/release-dev-toolkit.sh" --update-release-issue >"$STATE/race1.log" 2>&1 &
+  p1=$!
+  bash "$other/scripts/release-dev-toolkit.sh" --update-release-issue >"$STATE/race2.log" 2>&1 &
+  p2=$!
+  rc1=0; wait "$p1" || rc1=$?
+  rc2=0; wait "$p2" || rc2=$?
+  rm -f "$STATE/lock-takeover-barrier"
+  win_log=""; lose_log=""
+  if [[ "$rc1" -eq 0 && "$rc2" -eq 1 ]]; then
+    win_log="$(cat "$STATE/race1.log")"; lose_log="$(cat "$STATE/race2.log")"
+  elif [[ "$rc1" -eq 1 && "$rc2" -eq 0 ]]; then
+    win_log="$(cat "$STATE/race2.log")"; lose_log="$(cat "$STATE/race1.log")"
+  fi
+  if [[ -d "$STATE/lock-barrier-a" && -d "$STATE/lock-barrier-b" && -n "$win_log" ]] &&
+    [[ "$win_log" == *"ℹ 期限切れの release Issue 更新用ロック（開始 ${race_iso}）を引き継ぎました"* && "$win_log" == *"RELEASE_ISSUE_URL="* ]] &&
+    [[ "$lose_log" == *"別のプロセスが期限切れの release Issue 更新用ロックを先に引き継いだ"* && "$lose_log" != *"引き継ぎました"* && "$lose_log" != *"RELEASE_ISSUE_URL="* ]] &&
+    [[ "$(git -C "$SSOT_ORIGIN" log -1 --format=%s "$lock_ref")" == 'release-issue: free' ]] &&
+    jq -e --arg sha "$tip" '[.[] | select(.state == "open")] | length == 1 and (.[0].body | contains($sha))' "$issue_db" >/dev/null; then
+    ok "2 つの受付更新が同じ期限切れロックを同時に引き継ごうとすると片方だけが成功し、成功側だけが引き継ぎを出力してロックを解放する"
+  else
+    bad "同時引き継ぎで片方だけ成功する排他が成立しない (rc1=$rc1 rc2=$rc2 barrier_a=$(test -d "$STATE/lock-barrier-a" && echo yes || echo no) barrier_b=$(test -d "$STATE/lock-barrier-b" && echo yes || echo no))"
+    printf '    | race1:\n%s\n    | race2:\n%s\n' "$(cat "$STATE/race1.log")" "$(cat "$STATE/race2.log")" >&2
+  fi
+  rm -rf "$STATE/lock-barrier-a" "$STATE/lock-barrier-b"
+
+  # AC 4 & guard: When a release owner is recorded (even with an expired owner timestamp),
+  # (a) a release run without --take-over still refuses to take over an expired lock (>6h) or owner, and
+  # (b) a queue update takes over the expired lock, creates/updates the queued Issue, and leaves the owner untouched.
+  fixed_sha="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+  jq -c --arg sha "$fixed_sha" '
+    .[2].body |= (
+      split("\n")
+      | (.[0] | ltrimstr("<!-- ff-release-state ") | rtrimstr(" -->") | fromjson
+         | .status = "running" | .fixed_head = $sha
+         | .owner = {executor:"active-releaser",host:"other-host",token:"keep-owner-token",started:1,expect_version:"9.9.9",approved_head:$sha}) as $st
+      | .[0] = ("<!-- ff-release-state " + ($st | tojson) + " -->")
+      | join("\n")
+    )
+  ' "$issue_db" >"$STATE/owner-preserve.json"
+  cp "$STATE/owner-preserve.json" "$issue_db"
+  running_before="$(jq -c '.[2]' "$issue_db")"
+  old_ts=$(( $(date +%s) - 25000 ))
+  put_lock_ref "release-issue: held old.run $old_ts"
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")"
+  run_orch --executor intruder --expect-version 9.9.9 --approved-head "$fixed_sha"
+  if [[ "$RC" -eq 1 ]] && has "別のプロセスが release Issue を更新中" && ! has "引き継ぎました" &&
+    [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")" == "$lock_before" && "$(jq -c '.[2]' "$issue_db")" == "$running_before" ]]; then
+    ok "公開リリースの本実行は 6 時間を過ぎたロックでも --take-over なしでは引き継がない"
+  else
+    bad "公開リリースの本実行が --take-over なしでロックを引き継いだ、または挙動が違う (rc=$RC)"; dump
+  fi
+  # Even with a free lock, taking over an expired release owner still requires --take-over.
+  put_lock_ref 'release-issue: free'
+  run_orch --executor intruder --expect-version 9.9.9 --approved-head "$fixed_sha"
+  if [[ "$RC" -eq 1 ]] && has "active-releaser が走行中" && [[ "$(jq -c '.[2]' "$issue_db")" == "$running_before" ]]; then
+    ok "公開リリースの担当が期限切れでも、本実行は --take-over なしでは担当を奪わない"
+  else
+    bad "公開リリースの担当が --take-over なしで変わった (rc=$RC)"; dump
+  fi
+  commit_push "docs: next queue while release running"
+  tip="$(git -C "$SSOT_ORIGIN" rev-parse develop)"
+  owner_ts=$(( $(date +%s) - 700 ))
+  owner_iso="$(iso_of_epoch "$owner_ts")"
+  put_lock_ref "release-issue: held owner.stale $owner_ts"
+  run_orch --update-release-issue
+  if [[ "$RC" -eq 0 ]] && has "ℹ 期限切れの release Issue 更新用ロック（開始 ${owner_iso}）を引き継ぎました" &&
+    has "RELEASE_ISSUE_URL=" &&
+    [[ "$(jq -c '.[2]' "$issue_db")" == "$running_before" ]] &&
+    jq -e --arg sha "$tip" 'length == 4 and .[3].state == "open" and (.[3].body | contains("\"status\":\"queued\"")) and (.[3].body | contains($sha))' "$issue_db" >/dev/null &&
+    [[ "$(git -C "$SSOT_ORIGIN" log -1 --format=%s "$lock_ref")" == 'release-issue: free' ]]; then
+    ok "公開リリースの担当が記録されていても、受付更新が期限切れロックを引き継ぐときにリリースの担当は変わらず、次の受付 Issue だけを更新する"
+  else
+    bad "受付更新のロック引き継ぎで公開リリースの担当が変わった、または次の受付を更新できない (rc=$RC)"; dump
+  fi
+
+  # Fail-closed on malformed lock timestamp (miss-probe / corrupted lock ref).
+  put_lock_ref "release-issue: held broken.token not-a-timestamp"
+  lock_before="$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")"
+  saved="$(cat "$issue_db")"
+  run_orch --update-release-issue
+  if [[ "$RC" -eq 2 ]] && has "Issue 更新用 ref の内容が不正" && ! has "引き継ぎました" &&
+    [[ "$(git -C "$SSOT_ORIGIN" rev-parse --verify "$lock_ref")" == "$lock_before" && "$(cat "$issue_db")" == "$saved" ]]; then
+    ok "時刻が壊れたロックは期限切れと誤認せず fail-closed（unavailable / rc=2）で止まり、ロックを変えない"
+  else
+    bad "時刻が壊れたロックを引き継いだ、または fail-closed で止まらない (rc=$RC)"; dump
+  fi
+  put_lock_ref 'release-issue: free'
 }

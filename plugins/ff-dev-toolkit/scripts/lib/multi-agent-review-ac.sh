@@ -21,6 +21,13 @@ review_ac_load_helper() { # <path>
 review_ac_load_helper "${SCRIPT_DIR}/lib/github-input.sh"
 review_ac_load_helper "${SCRIPT_DIR}/lib/merge-message.sh"
 
+# 自動取得を行う回か。判定はここ 1 か所に置き、取得・入力記録・再実行の案内が同じ答えを使う。
+# 空でない説明文とは併用する。`--description ''` は「取得しない」の指定。
+review_ac_enabled() {
+  [[ "$REVIEW_AC_AUTO" == true ]] || return 1
+  [[ "$DESCRIPTION_EXPLICIT" != true || -n "$DESCRIPTION" ]]
+}
+
 review_ac_note() {
   printf 'ℹ️ review AC: %s\n' "$*" >> "$REVIEW_AC_DIAGNOSTICS"
 }
@@ -677,9 +684,31 @@ PY
   esac
 }
 
+# アダプタへ渡す文を作る。説明文と自動取得分が両方あるときだけ、出どころの見出しで分ける。
+# 見出しの読み方は adapter-common-git.sh の固定文が述べる: 区画が説明文の見出しで始まるときだけ
+# 見出しが出どころを示し、最初の自動取得の見出しから後ろは取得分。自動取得分は必ず後ろへ置くので、
+# Issue 本文が見出しを真似ても説明文には見えない。説明文が自動取得の見出しを引用した回は、
+# そこから後ろが取得分として読まれる（手書きの文が取得分に見えるだけで、逆は起きない）。
+# 片方しか無い回は見出しを足さず、その文をそのまま渡す。
+review_ac_write_prompt_context() {
+  local out="$REVIEW_AC_TMP/prompt-context.txt"
+  if [[ -z "$DESCRIPTION" ]]; then
+    cat "$REVIEW_AC_TMP/context.txt" > "$out"
+  elif [[ ! -s "$REVIEW_AC_TMP/context.txt" ]]; then
+    printf '%s' "$DESCRIPTION" > "$out"
+  else
+    {
+      printf '## Caller-supplied description (--description)\n\n%s\n\n' "$DESCRIPTION" \
+        && printf '## Auto-acquired context (fetched from GitHub by multi-review)\n' \
+        && cat "$REVIEW_AC_TMP/context.txt"
+    } > "$out"
+  fi
+}
+
 prepare_review_ac() {
-  [[ "$REVIEW_AC_AUTO" == true && "$DESCRIPTION_EXPLICIT" != true ]] || return 0
+  review_ac_enabled || return 0
   local head pending='' reuse=false snapshot="$OUTPUT_DIR/.review-ac.json" previous_auto=false prior=''
+  local description_line
   head="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
   REVIEW_AC_BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null)" || REVIEW_AC_BRANCH=''
   REVIEW_AC_REPOSITORY="$(_github_input_repository 2>/dev/null)" || REVIEW_AC_REPOSITORY=''
@@ -692,9 +721,12 @@ prepare_review_ac() {
     prior="$(cat "$OUTPUT_DIR/.resume-cache/last-inputs")" || return 1
     case $'\n'"$prior"$'\n' in *$'\n'"head=$head"$'\n'*) ;; *) prior='' ;; esac
   fi
+  # 説明文を変えた（付けた・外した）起動は別の入力なので、前回の取得結果を引き継がない。
+  description_line="$(hash_text_value description "$DESCRIPTION")" || return 1
+  case $'\n'"$prior"$'\n' in *$'\n'"$description_line"$'\n'*) ;; *) prior='' ;; esac
   case $'\n'"$prior"$'\n' in *$'\nreview-ac=auto\n'*) previous_auto=true ;; esac
   # 前回が AC なしで続行した回（review-ac=unavailable）の同じ HEAD の再開は、AC なしのまま揃える。
-  # 前回の description は空なので、後から python3 が入っても取得し直すと入力が変わり再開できない。
+  # 後から python3 が入っても、取得し直すと入力が変わり再開できない。
   case $'\n'"$prior"$'\n' in
     *$'\nreview-ac=unavailable\n'*)
       if [[ "$RESUME" == true || -n "$pending" ]]; then
@@ -704,12 +736,12 @@ prepare_review_ac() {
       fi
       ;;
   esac
-  # An omitted explicit description is an input mismatch, not a missing AC receipt.
+  # A changed or omitted description is an input mismatch, not a missing AC receipt.
   # Leave it to the existing delegation guard, before fetching or writing anything.
   if [[ "$RESUME" == true && -n "$pending" && "$previous_auto" != true ]]; then return 0; fi
   if [[ "$previous_auto" == true && ( "$RESUME" == true || -n "$pending" ) ]]; then reuse=true; fi
-  # 取得できないときは理由を出して継続する。python3 が無いホストで説明文なしの
-  # 既定起動を止めない。同じ HEAD の再利用は元の入力を失わないよう拒否したまま。
+  # 取得できないときは理由を出して継続する（説明文があれば説明文だけで続ける）。python3 が
+  # 無いホストで起動を止めない。同じ HEAD の再利用は元の入力を失わないよう拒否したまま。
   # 続行した回は review-ac=unavailable として記録し、再開を上の分岐で AC なしに揃える。
   if ! command -v python3 >/dev/null 2>&1; then
     if [[ "$reuse" == true ]]; then
@@ -764,8 +796,9 @@ PY
   if [[ ! -f "$REVIEW_AC_TMP/reused" ]]; then
     review_ac_acquire || { rm -rf "$REVIEW_AC_TMP"; return 1; }
   fi
-  DESCRIPTION="$(cat "$REVIEW_AC_TMP/context.txt" && printf X)" || return 1
-  DESCRIPTION="${DESCRIPTION%X}"
+  REVIEW_AC_CONTEXT="$(cat "$REVIEW_AC_TMP/context.txt" && printf X)" || return 1
+  REVIEW_AC_CONTEXT="${REVIEW_AC_CONTEXT%X}"
+  review_ac_write_prompt_context || return 1
   cat "$REVIEW_AC_DIAGNOSTICS" >&2
 }
 
@@ -787,11 +820,13 @@ payload = dict(version=1, head=head, repository=repo, branch=branch,
                context=pathlib.Path(tmp, 'context.txt').read_bytes().decode('utf-8'),
                diagnostics=pathlib.Path(tmp, 'diagnostics.txt').read_bytes().decode('utf-8', 'replace'))
 data = dict(payload=payload, sha256=hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
-for name, content in (('.review-ac.json', json.dumps(data, ensure_ascii=False)), ('.review-ac-context.txt', payload['context'])):
+# The snapshot keeps only what was fetched; the prompt file also carries the caller's text.
+for name, content in (('.review-ac.json', json.dumps(data, ensure_ascii=False).encode('utf-8')),
+                      ('.review-ac-context.txt', pathlib.Path(tmp, 'prompt-context.txt').read_bytes())):
     fd, temp = tempfile.mkstemp(prefix='.ac-save.', dir=out)
     try:
         with os.fdopen(fd, 'wb') as f:
-            f.write(content.encode('utf-8'))
+            f.write(content)
         os.replace(temp, pathlib.Path(out, name))
     finally:
         if os.path.exists(temp):

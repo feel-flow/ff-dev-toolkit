@@ -234,15 +234,19 @@ BODY
     bad "RE5b: 非デフォルト base 併用 PR の挙動が違う（block=${re5b_block_rc} ready=${RC}）: ${OUT} / ${ERR}"
   fi
 
-  # RE6: 先着停止（--subject / --body 欠落）と Refs 報告欠落の併発 → 上書きせず併記する
+  # RE6: 先着停止（--subject / --body 欠落）と Refs 報告欠落の併発 → 上書きせず併記する。
+  # コミット由来の抵触（conflict-commit）は既定値の組み立て（Issue `#3225`）で先着停止にならないので、
+  # コミット件名を抵触の無い形（KEYWORD_GATE=ok。明示が必須のまま）へ差し替えて先着停止を作る
   printf '%s\n' "$unfilled_body" >"$work_dir/bodies/${ref_a}.md"
   printf 'OPEN\n' >"$work_dir/states/${ref_a}.state"
   printf '{"comments":[]}\n' >"$work_dir/comments/${ref_a}.json"
   _ff_re_write_pr "Refs ${h}${ref_a}" '[]'
+  jq '.commits |= map(.messageHeadline = "chore: x")' "$TMP/pr.json" >"$work_dir/pr-commits.json"
+  cp "$work_dir/pr-commits.json" "$TMP/pr.json"
   STUB_ISSUE_BODY_DIR="$work_dir/bodies" STUB_ISSUE_STATE_DIR="$work_dir/states" STUB_ISSUE_COMMENTS_DIR="$work_dir/comments" \
     run_finish "$WORK" precheck "$PRN"
   if [ "$RC" -eq 1 ] && has_line "$OUT" "PRECHECK=blocked" \
-    && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
+    && has_line "$OUT" "KEYWORD_GATE=ok" && has_line "$OUT" "MERGE_MESSAGE_GATE=required" \
     && has_line "$OUT" "EFFORT_REPORT_MISSING=owner/repo${h}${ref_a}" \
     && has_text "$ERR" "--subject / --body が無い" \
     && has_text "$ERR" "／さらにRefs 対象の Issue に effort_ai_actual が空で"; then

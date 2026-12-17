@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 空振り検出: run_windows_acl_cases は、private の Windows 分岐を外した写しで 6 件、chmod 700 の代わりの private-staging を外した写しで 1 件、ancestors の Windows 分岐を外した写しで 1 件が赤（Windows 11 の Git Bash、2026-10-30 実測、Issue `#2478`）。実 helper の回は Windows だけで走り、他の OS では理由付きで skip する。
 # 空振り検出: native-temp-aliasはmacOSのprivate user tempで2/0。標準別名の認識除去は1/1、case集合の空化は0/1で赤（syntax0、2026-10-28実測）。TMPDIR変更後の正常表記とsuffixリンク拒否を対にし、non-Darwinは実機対象外と明記する。
+# 空振り検出: Issue `#2869` の外部復旧先と所有マーカーの回帰は、復旧先の判定から、リポジトリの照合だけ・復旧ディレクトリの確認だけ・両方を外す3変異は各1件（228/1）、所有マーカーの全体照合を外す変異は2件（227/2）が赤（rc=1）。無変異対照は229/0（2026-12-16 macOS実測）。
 #
 # multi-agent-stale-outputs: 前回実行の観点ファイルが「今回の結果」として読まれない
 # ことの実挙動検査（Issue #537 / #654）。

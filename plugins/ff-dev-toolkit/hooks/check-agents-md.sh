@@ -76,7 +76,7 @@ has_agents_md=0
 [ -f "$repo_root/AGENTS.md" ] && has_agents_md=1
 
 # ---- 隠蔽する CLAUDE.md 系ファイルの探索（cwd または repo_root から祖先方向） ---
-# ルートの CLAUDE.md にコードフェンス外の独立行 `@AGENTS.md` import があり AGENTS.md も実在する場合は互換経路として除外する。
+# 各作業ツリー直下の CLAUDE.md がコードフェンス外の独立行 `@AGENTS.md` で実在する AGENTS.md を読み込む場合は除外する。
 has_agents_import() {
   local f="${1:-}"
   [ -r "$f" ] || return 1
@@ -108,6 +108,15 @@ has_agents_import() {
   ' "$f" 2>/dev/null
 }
 
+# 祖先の作業ツリーは、親チェックアウトでも別リポジトリでも同じ条件で判定する。
+# 途中のディレクトリは同名の 2 ファイルがあっても除外しない。
+is_worktree_root() {
+  local dir="$1" top
+  [ "$dir" = "$repo_root" ] && return 0
+  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [ "$(canon_dir "$top")" = "$dir" ]
+}
+
 # セッションの cwd が repo_root 配下にある場合は cwd から祖先方向へ探索し、
 # サブディレクトリ（例: packages/app/CLAUDE.md）の隠蔽も検出する。
 start_dir="$repo_root"
@@ -131,8 +140,9 @@ while :; do
       cand_canon="${cand_dir%/}/${cand##*/}"
       [ "$cand_canon" = "$user_global_claude" ] && continue
     fi
-    # 同一ルートの CLAUDE.md に独立行の @AGENTS.md import がある場合は互換目的として除外
-    if [ "$has_agents_md" -eq 1 ] && [ "$cur" = "$repo_root" ] && [ "$rel" = "CLAUDE.md" ] && has_agents_import "$cand"; then
+    # import 先の有無は CLAUDE.md がある作業ツリーごとに判定する。
+    if [ "$rel" = "CLAUDE.md" ] && [ -f "$cur/AGENTS.md" ] &&
+       has_agents_import "$cand" && is_worktree_root "$cur"; then
       continue
     fi
     shadowing="${shadowing:+${shadowing}, }${cand}"

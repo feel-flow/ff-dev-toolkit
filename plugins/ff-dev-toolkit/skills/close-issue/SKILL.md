@@ -86,9 +86,9 @@ squash commit メッセージも 9 語（`close`/`closes`/`closed`/`fix`/`fixes`
 MCP: 取得値: MCPで最終 headRefOid と subject/body 原文。形式: merge_pull_request の6引数。渡し先: 手順7のMCP merge（Refs 2a/2b保持）。不足時: MCP 必須不足は停止。
 
 - `conflict-title`: `gh pr edit "${PR_NUMBER}" --title "<Issue 参照なし件名>"` で改題し手順 1 から再実行。
-- `conflict-commit` / Refs 運用既定: `KEYWORD_SUGGEST` を参考に `--subject "<件名 (#PR)>" --body "Refs #${REFS_ISSUE}（open 維持の理由）"` で 2b を通し、`MERGE_COMMAND` を打ち直さず手順 7 へ持ち越す（Refs 0 件なら省略）。
+- `conflict-commit` / Refs 運用既定: `KEYWORD_SUGGEST` を参考に `--subject "<件名 (#PR)>" --body "Refs #${REFS_ISSUE}（open 維持の理由）"` で 2b を通し、`MERGE_COMMAND` を打ち直さず手順 7 へ持ち越す（Refs 0 件なら省略）。本文が Refs だけの squash で `conflict-commit` の回は、省略しても script が既定値（PR タイトル + `(#PR)` / 本文の Refs 行）を組み立てて 2b を当てる（`MERGE_MESSAGE_SOURCE=default`。[merge-gate.md](references/merge-gate.md) の 2b）。
 
-<!--48671cc526a3b596-->
+<!--fea81c30f7255f67-->
 MCP: 取得値: MCPでPR title/headRefOid。形式: 新 title 原文の構造化引数。渡し先: update_pull_request → fresh後読 → precheck。不足時: MCP 必須不足は停止。
 
 - **2c（レビュースレッド）**: GraphQL は `REVIEW_THREADS_UNANSWERED` ≥ 1 で停止する。各スレッドへ判定を返信する。CCR は `REVIEW_THREADS_UNRESOLVED` ≥ 1 で停止する。対応して解決し、手順 1 へ戻る（取得失敗は rc 2。[merge-gate.md](references/merge-gate.md)）。

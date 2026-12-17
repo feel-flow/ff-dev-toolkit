@@ -15,6 +15,7 @@ import unittest
 sys.dont_write_bytecode = True
 from cases_host_delegation import HostDelegationCases  # noqa: E402
 from cases_continue_round import ContinueRoundCases  # noqa: E402
+from cases_dismissal import DismissalCases  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/review-evidence.py'
 REPORT = '# Multi-CLI Review — Integrated Report\n\nvalid report\n'
@@ -29,7 +30,7 @@ CLOCK_AT = ('import runpy, sys, time\n'
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
-class Evidence(HostDelegationCases, ContinueRoundCases, unittest.TestCase):
+class Evidence(HostDelegationCases, ContinueRoundCases, DismissalCases, unittest.TestCase):
     def setUp(self):
         for name in list(os.environ):
             if name.startswith('GIT_'):

@@ -35,7 +35,12 @@ if [ "${1:-}" != --worker ]; then
   # ACE-2269-7 / ACE-1866-2: no host PATH tail, and forwarding scripts, not copied binaries.
   for dep in jq cat mktemp rm cmp awk dirname chmod mkdir; do
     real="$(command -v "$dep")" || exit 1
-    printf '#!/bin/bash\nexec %q "$@"\n' "$real" >"$TMP/bin/$dep"
+    # rm だけは呼び出し元の PATH で起動する。ホストが PATH の先頭へ置く rm（対象を検査してから PATH 上の
+    # 次の rm を呼ぶ）を転送すると、絞った PATH では次の rm がこの転送スクリプトになり、呼び合って終わらない
+    # （ACE-3265-1）。ホストの検査は働いたままにする。
+    caller_path=""
+    [ "$dep" != rm ] || caller_path="$(printf 'export PATH=%q' "$PATH")"
+    printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$caller_path" "$real" >"$TMP/bin/$dep"
     chmod +x "$TMP/bin/$dep" || exit 1
   done
   bash_path="$(command -v bash)" || exit 1

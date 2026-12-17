@@ -1,7 +1,7 @@
 # Review AC context
 
 実 wrapper／orchestrator／adapter を実行し、gh とモデル CLI は fixture に置き換える。
-`bash verify.sh` で、明示優先・全レーン・取得不足・gh/file・長文・resume／ホスト委譲回収を検証する。
+`bash verify.sh` で、説明文との併用と出どころの区別・空の説明文での停止・全レーン・取得不足・gh/file・長文・resume／ホスト委譲回収を検証する。
 本文の argv 化は adapter 起動時の引数を観測し、32KB を超える引数を拒否する fixture でも検出する。
 これは Windows 実機検証ではない。case 不在／空でも完了 marker がなければ赤にする。
 

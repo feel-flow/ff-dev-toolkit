@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run-all-required: yes — AC 自動投入・明示優先・再開入力固定の回帰を消さない。
-# 空振り検出: case 不在/空・構成ファイル空・取得配線なし・節集合空・file照合0件・resume再取得・本文argv化・共通helper不在/空の10変異が各rc1（2026-10-24 macOS実測）、無変異84件pass（2026-11-07 macOS実測）。完了marker不在も赤。拡張後の Issue 背景/スコープ外抽出（supp_names 空化）、PR 本文 untrusted 封入（PR 出力分岐無効化）、行頭三連バッククォート除外除去、字下げコード内 ff-effort 保護除去、空親見出し保持除去、writing.md 見出し（再現手順等）除去の独立変異はいずれも rc=1（基準 114 件緑、SURVIVED 0。2026-11-21 macOS 実測）。
+# run-all-required: yes — AC 自動投入・説明文との併用・再開入力固定の回帰を消さない。
+# 空振り検出: case 不在/空・構成ファイル空・取得配線なし・節集合空・file照合0件・resume再取得・本文argv化・共通helper不在/空の10変異が各rc1（2026-10-24 macOS実測）、無変異84件pass（2026-11-07 macOS実測）。完了marker不在も赤。拡張後の Issue 背景/スコープ外抽出（supp_names 空化）、PR 本文 untrusted 封入（PR 出力分岐無効化）、行頭三連バッククォート除外除去、字下げコード内 ff-effort 保護除去、空親見出し保持除去、writing.md 見出し（再現手順等）除去の独立変異はいずれも rc=1（基準 114 件緑、SURVIVED 0。2026-11-21 macOS 実測）。説明文との併用の 15 変異（説明文つきの取得なし・空の説明文でも取得・見出しなし・説明文の欠落・取得 0 件での見出し付与・説明文を変えた再開での再利用・入力記録から取得分のハッシュ除去・再実行案内の取得指定欠落と本文混入・証跡の境界への Issue 混入・固定文の出どころ説明の除去・見出しが効く条件の除去・値の無い説明文の飲み込み・オプションに似た説明文の誤読・スナップショットへの説明文混入）もいずれも rc=1（基準 151 件緑、SURVIVED 0。2026-12-16 macOS 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/multi-review.sh scripts/multi-agent.sh scripts/lib/multi-agent-*.sh

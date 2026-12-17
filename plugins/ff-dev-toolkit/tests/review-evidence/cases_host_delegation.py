@@ -112,6 +112,9 @@ class HostDelegationCases:
             self.assertEqual(task['cli'], 'claude-code')
             self.assertEqual(task['handoff-format'], '2')
             self.assertTrue(Path(task['prompt-file']).is_file())
+            # The host reviewer gets the same follow-up scope as a CLI lane, only on a continuation.
+            self.assertEqual('## Review Scope (follow-up round)' in Path(task['prompt-file']).read_text(encoding='utf-8'),
+                             '--continue-review' in context['cmd'])
             self.assertEqual(Path(task['output-file']).name, task['perspective'] + '.response.md')
             self.assertEqual(Path(task['prompt-file']).parent, Path(task['output-file']).parent)
         self.assertIn('Wait until ALL pending delegated responses have been written', result.stderr)

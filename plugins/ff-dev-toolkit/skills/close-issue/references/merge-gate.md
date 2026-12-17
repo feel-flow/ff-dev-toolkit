@@ -42,16 +42,26 @@ MCP: 取得値: MCP の同じ PR の title/body/全 commits/closingIssuesReferen
 | origin | 対応 |
 | --- | --- |
 | `title` のみ（`KEYWORD_GATE=conflict-title`） | `gh pr edit "${PR_NUMBER}" --title "<Issue 参照を含まない件名>"` で改題し、**手順 1 から再実行する**（script は rc 1 で止まる） |
-| `commit:<sha>` / `commit-body:<sha>` を含む（`conflict-commit`） | コミットは書き換えられない。2a では止めず、マージ時に `--subject` / `--body` を明示して 2b の結果をマージの条件にする。`KEYWORD_SUGGEST` は改題案または本文の書き換え案。**`--merge-method merge` の回だけは 2a で止める**（下の「マージ方式の明示」） |
+| `commit:<sha>` / `commit-body:<sha>` を含む（`conflict-commit`） | コミットは書き換えられない。2a では止めず、マージ時の件名・本文を 2b で検査し、2b の結果をマージの条件にする。`--subject` / `--body` を省略した回は、本文の Issue 参照が Refs だけなら script が既定値を組み立てる（2b の「既定値の組み立て」）。`KEYWORD_SUGGEST` は改題案または本文の書き換え案。**`--merge-method merge` の回だけは 2a で止める**（下の「マージ方式の明示」） |
 
-<!--b03324af0bdbc3a5-->
+<!--4ba6c6a7db37429b-->
 MCP: 取得値: MCP のPR title/headRefOid。形式: 新 title 原文の構造化引数。渡し先: update_pull_request.title → fresh GET → precheck。不足時: MCP 必須不足は operation / field / page を示して停止。
 
 **2a の抵触で無条件に停止しない**のはこのためで、script は `NON_TITLE_CONFLICTS`（title 以外の抵触数）で分岐する。`KEYWORD_INSPECTED` は実際に検査した行数で、完了報告へ転記する（上流の commits が切り詰められていれば script が検査不成立で止まる）。
 
 #### 2b. 実際に渡す squash メッセージの検査（マージの条件）
 
-`--subject` と `--body` を両方明示した squash merge のメッセージは**その 2 つだけで決まる**（コミットメッセージは畳み込まれない。実測で確認済み）。片方でも省略すると、リポジトリ設定（`squash_merge_commit_title` / `squash_merge_commit_message`）に応じて PR タイトルやコミットメッセージが供給源になる。だから Refs 運用では抵触の有無に関わらず両方明示が既定で、`--subject` / `--body` を渡さなければ script は `MERGE_MESSAGE_GATE=required` で止まる。検査を通った文字列は script が `MERGE_COMMAND` へ引用して載せる — **文字列を打ち直さずそのまま手順 7 へ持ち越す**（`--subject` のコピペこそが実際の再発経路。人が打ち直した時点で、そこが検査とマージの間の継ぎ目になり 2b は何も保証しなくなる）。
+`--subject` と `--body` を両方明示した squash merge のメッセージは**その 2 つだけで決まる**（コミットメッセージは畳み込まれない。実測で確認済み）。片方でも省略すると、リポジトリ設定（`squash_merge_commit_title` / `squash_merge_commit_message`）に応じて PR タイトルやコミットメッセージが供給源になる。だから Refs 運用では両方を渡す（明示するか、下の既定値を script に組み立てさせる）ことが既定で、どちらにも当たらない回の script は `MERGE_MESSAGE_GATE=required` で止まる。
+
+**既定値の組み立て**: 次をすべて満たす回は、`--subject` / `--body` を省略しても止めず、script が既定値を組み立てて 2b を当てる。
+
+- PR 本文の Issue 参照が Refs だけ（Closes 群が空で、散文の closing keyword も無い）
+- 2a が `KEYWORD_GATE=conflict-commit`（コミット由来の抵触。PR タイトル自体の抵触は含まない）
+- マージ方式が squash（既定）
+
+既定の件名は PR タイトル + ` (#<PR番号>)`、既定の本文は PR 本文から引用領域（コードブロック・コード span・HTML コメント）を除いた可視行のうち Refs 参照を含む行を、出現順に改行で連ねたもの（前後の空白だけを除き、行頭の `- ` や `> ` は残す。行内のコード span は可視行では消えるので、そのまま写したい本文は明示する）。PR タイトルが空・Refs 行が 0 件の回は組み立てず、理由を 1 行で名指しして明示を求める。使った回は `MERGE_MESSAGE_SOURCE=default` と、既定値を使った旨の 1 行（stderr）が出る。既定値が 2b に抵触する回（PR タイトルとコミットの両方が抵触するなど）は `MERGE_MESSAGE_GATE=conflict` で従来どおり止まり、停止理由は既定のメッセージが抵触したと名指しするので、`--subject` / `--body` を明示して（タイトルが抵触するなら改題でもよい）再実行する。PR タイトルだけが抵触する（`conflict-title`。改題で消せる）回、本文に Closes がある（Closes と Refs の併用、または散文の closing keyword）回、merge commit 方式の回、抵触が無い（`KEYWORD_GATE=ok`）回は組み立てず、従来どおり明示を求める。明示した `--subject` / `--body` は既定値より優先する。
+
+検査を通った文字列は script が `MERGE_COMMAND` へ引用して載せる — **文字列を打ち直さずそのまま手順 7 へ持ち越す**（`--subject` のコピペこそが実際の再発経路。人が打ち直した時点で、そこが検査とマージの間の継ぎ目になり 2b は何も保証しなくなる）。
 
 <a id="merge-method"></a>
 
