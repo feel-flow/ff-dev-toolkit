@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 修正前の判定で (n22) の converged / verify-warning 委譲がともに deny で赤、非委譲・破損・symlink は緑（2026-12-18 実測）。
 # 空振り検出: 上限の案内で「質問せず進め」を「都度質問して進め」に反転すると hook (n4) と本体 (n16) が赤（916/2、2026-12-17 実測）。
 # 空振り検出（Issue `#3081`）: `(n22)` の収束済み `--continue-review` 免除・`.cont` 1 HEAD 制限・バイパス拒否に対し、`review-evidence.py` の親再帰・`CRITICAL_NONBLOCK`・base 鮮度・`--cli/--mode/--route` 観点省略・値オプション消費の 5 独立変異がすべて赤、無変異対照は全件緑（2026-11-30 macOS 実測）。
 # 空振り検出: 算術展開判定（ws_extract_substs の arith_end 分岐）無効化で (k-arith) が rc=1→0 赤転、OUTPUT_DIR_NAMES から .review-results-precheck 除去で (p-precheck) が deny→素通し赤転、WS_TOOLKIT_SAFE_SEGMENT=1 無効化で (o6c) 動的変数連続抽出が rc=1→0 赤転することを 3 独立変異で実測（2026-11-29 macOS / Bash 3.2）。

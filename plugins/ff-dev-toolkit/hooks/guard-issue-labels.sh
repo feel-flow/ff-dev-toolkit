@@ -6,25 +6,27 @@
 # `out-of-scope-issue` / `create-issue` の verify-then-skip 契約（実在確認のうえ
 # 種別 / 優先度 / `follow-up` を付与する）は SKILL.md に書かれた**手順**であり、
 # 素の `gh issue create` を直接叩いた瞬間に丸ごと迂回される。迂回は外から見えず、
-# backlog 側で「発生源が PR レビュー由来か」「優先度は何か」が失われる。本ガードは
-# その迂回を起票の直前に機械で捕まえる。
+# backlog 側で「種別は何か」「優先度は何か」が失われる。本ガードはその迂回を起票の直前に
+# 機械で捕まえる（「発生源が PR レビュー由来か」を示す `follow-up` の付与は止めも案内もせず、
+# `out-of-scope-issue` の手順が担う。下の B 節）。
 #
 # ── 二段の設計（非対称を潰さない）──────────────────────────────────────────
 #   A) 種別（type）/ 優先度（priority）の欠落は**違反**として止める。
 #      どちらの起票スキルでも必須なので、`--label` に 1 つも該当が無い起票は
 #      経路によらず契約違反である。片系統だけの充足を「充足」と読まない
 #      （type はあるが priority が無い形も止める）。
-#   B) `follow-up` の欠落は止めない。起票が PR レビュー・実装由来かどうかは
-#      コマンド文字列から機械的に読めず、`create-issue` は意図的に付けない
-#      （着手前の起票ゲートであって派生発見の記録ではない）。一律に違反とすると
-#      正しい起票まで止まるため、**表示のみの案内**（systemMessage）に留める。
+#   B) `follow-up` の欠落は止めず、何も表示しない（Issue `#3279`）。起票が PR レビュー・
+#      実装由来かどうかはコマンド文字列から機械的に読めず、`create-issue` は意図的に付けない
+#      （着手前の起票ゲートであって派生発見の記録ではない）。以前は表示のみの案内
+#      （systemMessage）を出していたが、systemMessage は利用者の画面にだけ出てエージェントへ
+#      届かないので起票の内容を変えられず、着手前の正しい起票のたびに利用者を中断させていた。
+#      派生起票での付与は `out-of-scope-issue` の手順が担う。種別と優先度が揃った起票は
+#      ラベル一覧を照会せずに通す。`follow-up` の名前は、種別として数えないためにだけ正本から引く。
 #
 # A を「抜け道付き deny」にするのは、止めない警告の出口が無いため（PreToolUse の
 # `additionalContext` はエージェントへ届くが、Claude Code の CLI と Remote Control の画面にも
 # 表示される。Issue `#2614`。既存 3 ガードと同じ判断）。抜け道は deny の
-# 文面自体に案内する。B が systemMessage なのは、止めるコストのほうが大きい側
-# （利用者向け表示チャネルでエージェントのコンテキストには入らない、という制約を
-# 承知のうえで表示のみに留める）。
+# 文面自体に案内する。
 #
 # ── ラベル名の正本 ────────────────────────────────────────────────────────
 # **本ファイルはラベル名を列挙しない。** 実行時に
@@ -72,7 +74,8 @@
 #   3. セグメントを引用符を解いてトークン化し、`--label` / `-l`（`=` 形・カンマ区切りを
 #      含む）を集める
 #   4. 軸別表から系統を引き、欠落系統を出す
-#   5. 欠落系統が対象リポジトリに実在するときだけ止める / 案内する
+#   5. 指定したラベルだけで種別と優先度が揃っていればラベル一覧を照会せずに通し、それ以外は
+#      照会して（別命名の優先度もここで見分ける）、欠落系統が対象リポジトリに実在するときだけ止める
 #
 # 既知の限界（判定できず素通しする形）:
 #   - `--label` を変数展開・コマンド置換で組み立てる形
@@ -208,7 +211,7 @@ esac
 
 # jq / gh のどちらかが無ければ判定材料を作れない。stdin は上で読み切ってある。
 command -v jq >/dev/null 2>&1 || exit 0
-# MCP 経路は gh が無くても、与えられたラベルだけで足りる判定（3 系統が揃っている）までは進める
+# MCP 経路は gh が無くても、与えられたラベルだけで足りる判定（種別と優先度が揃っている）までは進める
 command -v gh >/dev/null 2>&1 || [ "$GUARD_ROUTE" = "mcp" ] || exit 0
 
 tool="$(printf '%s' "$input" | jq -r '.tool_name // ""' 2>/dev/null)" || exit 0
@@ -518,7 +521,8 @@ case "$first_priority" in
   *:*) PRIORITY_PREFIX="${first_priority%%:*}:" ;;
 esac
 
-# `follow-up` は名前を書かず、分類の補完 軸から**選ぶ**（正本を 1 つに保つ）。
+# `follow-up` は名前を書かず、分類の補完 軸から**選ぶ**（正本を 1 つに保つ）。使い道は
+# 種別として数えないことだけ（欠落は止めず、案内もしない。ヘッダの B）。
 FOLLOWUP_NAME="$(printf '%s\n' "$CLASSIFY_NAMES" | grep -Ex 'follow[-_]?up' 2>/dev/null | head -1)"
 
 # ---- 4b) 種別の否定名簿（GitHub デフォルトのうち種別でないもの）----------------
@@ -781,24 +785,25 @@ is_type_label() { # <name>
 # 通ってしまう）。
 has_type=0
 has_priority=0
-has_followup=0
 scan_given_labels() {
   has_type=0
   has_priority=0
-  has_followup=0
   local lb
   while IFS= read -r lb; do
     [ -n "$lb" ] || continue
     is_priority_label "$lb" && has_priority=1
     is_type_label "$lb" && has_type=1
-    [ -n "$FOLLOWUP_NAME" ] && [ "$lb" = "$FOLLOWUP_NAME" ] && has_followup=1
   done <<EOF
 $given_labels
 EOF
 }
 scan_given_labels
 
-if [ "$has_type" -eq 1 ] && [ "$has_priority" -eq 1 ] && [ "$has_followup" -eq 1 ]; then
+# 種別と優先度が揃っていれば止める系統が無いので、ラベル一覧を照会せずに通す（`follow-up` の有無は
+# 見ない。ヘッダの B。Issue `#3279`）。ここで揃うのは、指定したラベルだけで種別と優先度を見分けられた
+# 回に限る。別命名の優先度（`P1-High` など）は一覧を照会して detect_priority_alias で見分けてから、
+# 下の 2 回目の判定で通す（MCP 経路では照会に失敗した回の通知もそこで出る）。
+if [ "$has_type" -eq 1 ] && [ "$has_priority" -eq 1 ]; then
   exit 0
 fi
 
@@ -826,13 +831,11 @@ label_count="$(printf '%s\n' "$repo_labels" | grep -c '' 2>/dev/null)" || mcp_sk
 
 priority_available=0
 type_available=0
-followup_available=0
 type_example=""
 priority_example=""
 scan_repo_labels() {
   priority_available=0
   type_available=0
-  followup_available=0
   type_example=""
   priority_example=""
   local lb
@@ -845,7 +848,6 @@ scan_repo_labels() {
       type_available=1
       [ -n "$type_example" ] || type_example="$lb"
     fi
-    [ -n "$FOLLOWUP_NAME" ] && [ "$lb" = "$FOLLOWUP_NAME" ] && followup_available=1
   done <<EOF
 $repo_labels
 EOF
@@ -860,7 +862,7 @@ if [ "$priority_available" -eq 0 ] && detect_priority_alias "$repo_labels"; then
   PRIORITY_ALIAS_ACTIVE=1
   scan_repo_labels
   scan_given_labels
-  if [ "$has_type" -eq 1 ] && [ "$has_priority" -eq 1 ] && [ "$has_followup" -eq 1 ]; then
+  if [ "$has_type" -eq 1 ] && [ "$has_priority" -eq 1 ]; then
     exit 0
   fi
 fi
@@ -875,12 +877,10 @@ if [ "$GUARD_ROUTE" = "mcp" ]; then
   label_target="GitHub MCP の issue_write（method: create）に渡す labels "
   add_line="2) 上の系統を labels へ足す（対象リポジトリで実在を確認済みの例を上に添えています）"
   skip_line="3) 意図的にラベル無しで起票する場合は、gh で FF_ISSUE_LABEL_ACK=1 gh issue create ... を実行する（その 1 回だけ通る）。gh を使えないなら hook の環境変数 FF_DEV_TOOLKIT_SKIP=issue-label を設定して再起動してから再実行する（GitHub MCP の呼び出しにはコマンド先頭の環境代入を付けられないため。この変数はガードの無効化そのもので、セッションの間 Bash 経路の gh issue create も含めて止まるので、済んだら外して再起動する）"
-  followup_hint="labels に ${FOLLOWUP_NAME} も足してください"
 else
   label_target="gh issue create に付ける --label "
   add_line="2) 上の系統を --label で足す（対象リポジトリで実在を確認済みの例を上に添えています）"
   skip_line="3) 意図的にラベル無しで起票する場合は FF_ISSUE_LABEL_ACK=1 を先頭に置いて再実行する（その 1 回だけ通る）"
-  followup_hint="--label ${FOLLOWUP_NAME} も付けてください"
 fi
 
 if [ -n "$missing" ]; then
@@ -895,13 +895,5 @@ if [ -n "$missing" ]; then
   exit 0
 fi
 
-# follow-up は機械的に判定できないので止めない（表示のみの案内）。
-if [ "$has_followup" -eq 0 ] && [ "$followup_available" -eq 1 ]; then
-  # 文面で種別 / 優先度の充足を主張しない。ここへ来る経路には「付いている」場合と
-  # 「対象リポジトリにその系統が実在せず要求しなかった」場合の両方がある。
-  jq -n --arg m "ℹ️ ff-dev-toolkit guard（起票ラベル契約）: この起票が PR レビュー・実装から派生した発見なら、${followup_hint}（out-of-scope-issue の契約）。着手前の起票（create-issue 相当）なら不要です。" \
-    '{systemMessage: $m}' 2>/dev/null
-  exit 0
-fi
-
+# 欠けた系統が対象リポジトリに実在しない（要求できない）起票は通す。follow-up の欠落は案内しない（ヘッダの B）。
 exit 0

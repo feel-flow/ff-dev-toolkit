@@ -708,18 +708,51 @@ N22_MAIN_Q="$(printf "'%s'" "$(printf '%s' "$N22_MAIN_R2" | sed "s/'/'\\\\''/g")
 
 # Fix 2 (H3): 空白・括弧・アポストロフィ入りパスでも hook を通り通常巡数（*.tsv）を増やさない
 n_commit "n22 r3 converged"
+mkdir -p "$DELEG_DIR"
+echo '# n22' > "$DELEG_DIR/code-review.prompt.md"
+n22_delegate() {
+  run_hook "$(generic_agent_json "$DELEG_MARK" n22-delegate)" "$N_DEF"
+}
+n22_expect_lane() {
+  n22_delegate
+  if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && [ "$(lane_count)" = 1 ] && [ "$(n_heads)" = 2 ]; then
+    ok "(n22) $1 の委譲だけが巡を増やさずレーンを取る"
+  else
+    bad "(n22) $1 の委譲が通らない: $OUT"
+  fi
+  clear_lanes
+}
+n22_delegate
+assert_n_deny "(n22) 免除前の委譲は 3 巡目として deny"
 run_hook "$(bash_json "bash scripts/multi-review.sh --continue-review ${N22_PRE_Q} --perspective security-analysis --base ${N_BASE_BRANCH}")" "$N_DEF"
 if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && [ "$(n_heads)" = "2" ] && case "$MESSAGE" in *'収束済み証跡からの継続再レビュー'*) true ;; *) false ;; esac; then
   ok "(n22) 空白入りパスの先行証跡 (0C/0W) --continue-review は 3 巡目でも hook を通り免除メッセージを出す"
 else
   bad "(n22) 先行証跡の --continue-review が期待どおりでない: rc=$RC dec=[$DECISION] heads=$(n_heads) msg=[$MESSAGE] out=[$OUT]"
 fi
+n22_expect_lane converged
+run_hook "$(n_agent pr-review-toolkit:code-reviewer)" "$N_DEF"
+assert_n_deny "(n22) 同じ HEAD でも委譲でない Agent は deny"
+# 収束済みの記録が Warning のテストを通さないよう隔離する。
+N22_KEY="$(n_file)"
+N22_KEY="${N22_KEY%.tsv}"
+rm -f "$N22_KEY.converged"
 run_hook "$(bash_json "bash scripts/multi-review.sh --continue-review ${N22_MAIN_Q} --require-prior-review ${N22_PRE_Q} --perspective code-review --base ${N_BASE_BRANCH}")" "$N_DEF"
 if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && [ "$(n_heads)" = "2" ] && case "$MESSAGE" in *'収束確認の継続再レビュー'*) true ;; *) false ;; esac; then
   ok "(n22) 空白・括弧・アポストロフィ入りパスの通常証跡 (0C/1W) --continue-review は 1 HEAD に限り hook を通り .cont へ記録される"
 else
   bad "(n22) 通常証跡の --continue-review が期待どおりでない: rc=$RC dec=[$DECISION] heads=$(n_heads) msg=[$MESSAGE] out=[$OUT]"
 fi
+n22_expect_lane verify-warning
+mv "$N22_KEY.cont" "$N22_KEY.saved"
+ln -s "$N22_KEY.saved" "$N22_KEY.cont"
+n22_delegate
+assert_n_deny "(n22) 正しい記録を指す symlink でも委譲を deny"
+rm "$N22_KEY.cont"
+{ cat "$N22_KEY.saved"; echo broken; } > "$N22_KEY.cont"
+n22_delegate
+assert_n_deny "(n22) 同じ HEAD の後ろが破損した免除記録でも委譲を deny"
+mv "$N22_KEY.saved" "$N22_KEY.cont"
 # 両区間とも --continue-review の && 連結（同一 H3）は通り、片側欠落・単独 & 連結は deny
 run_hook "$(bash_json "bash scripts/multi-review.sh --continue-review ${N22_PRE_Q} --perspective security-analysis --base ${N_BASE_BRANCH} && bash scripts/multi-review.sh --continue-review ${N22_MAIN_Q} --perspective code-review --base ${N_BASE_BRANCH}")" "$N_DEF"
 if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && [ "$(n_heads)" = "2" ] && case "$MESSAGE" in *'継続再レビュー'*) true ;; *) false ;; esac; then
@@ -780,6 +813,8 @@ case "$REASON" in
   *) bad "(n22) CRITICAL_NONBLOCK 理由が欠けている: $REASON" ;;
 esac
 # H3 で .cont 枠を使用済みなので、H4 で古い R2 (0C/1W) を使い回しても・H3 継続 Warning=1 を使っても deny
+n22_delegate
+assert_n_deny "(n22) 祖先 HEAD の免除を委譲へ引き継がない"
 run_hook "$(bash_json "bash scripts/multi-review.sh --continue-review ${N22_MAIN_Q} --base ${N_BASE_BRANCH}")" "$N_DEF"
 assert_n_deny "(n22) .cont 枠使用後の H4 で古い R2 (0C/1W) 親証跡を使い回しても deny"
 run_hook "$(bash_json "bash scripts/multi-review.sh --continue-review ${N22_CW_Q} --base ${N_BASE_BRANCH}")" "$N_DEF"

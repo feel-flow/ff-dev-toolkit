@@ -5,7 +5,8 @@
 # 各分岐を固定する:
 #   1. type 系も priority 系も無い gh issue create → deny（欠落系統名 + 抜け道を同じ文面で案内）
 #   2. type はあるが priority が無い → priority の欠落として deny（片系統の充足を充足と読まない）
-#   3. type / priority が揃い follow-up が無い → deny せず systemMessage の案内だけ
+#   3. type / priority が揃った起票 → follow-up の有無によらず無出力で通す（案内も出さない。Issue `#3279`）。
+#      follow-up は種別として数えない（follow-up + priority だけの起票は種別の欠落で止める）
 #   4. 案内した抜け道（環境代入の前置）を明示的に使った起票 → 素通し
 #   5. ラベル一覧を信用できない（照会失敗 / 空 / 上限到達）→ 素通し
 #   6. gh issue create を含まない Bash と、heredoc 本文にだけ現れる形 → 素通し。
@@ -35,8 +36,8 @@
 # 変異検出: ラベル名の @sh 引用を外すと空白を含むラベル名のケースが赤（2026-10-18 実測）。
 #
 # run-all-required: no — jq 不在での skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。既存の Bash ガード suite と同じ扱い）
-# 空振り検出: 検査対象 hooks/guard-issue-labels.sh を「exit 0 だけ」の空ファイルへ差し替えると 53 件が赤になる（2026-09-18 実測。先頭は AC1「type 系も priority 系も無い起票は停止する」。対象の不在・0 件出力を「違反なし」へ倒さないことの実測）。
-# 空振り検出: 軸別表の優先度行から名前空間を落とす（`priority:critical` → `critical`）と、水準語の抽出が 0 件になって 23 件が赤になる（2026-09-18 実測。AC1「欠落系統に優先度が無い」/ AC2「type はあるが priority が無い起票は停止する」/ 別命名の全 deny 検査。書式変更による抽出空振りを「違反なし」へ畳まない）。
+# 空振り検出: 検査対象 hooks/guard-issue-labels.sh を、環境分離のセンチネル（FF_DEV_TOOLKIT_SKIP / FF_ISSUE_LABEL_ACK）を書いたコメントだけ残して振る舞いを空（stdin を読んで exit 0）にしたファイルへ差し替えると 66 件が赤になり、前置フィルタの静的照合で suite が止まる（2026-12-17 実測。先頭は AC1「type 系も priority 系も無い起票は停止する」。対象の不在・0 件出力を「違反なし」へ倒さないことの実測）。センチネルも無い「exit 0 だけ」のファイルは isolate_hook_env が名簿の空振りとして冒頭で止める（同日実測）。
+# 空振り検出: 軸別表の優先度行から名前空間を落とす（`priority:critical` → `critical`）と、水準語の抽出が 0 件になって 36 件が赤になる（2026-12-17 再実測。先頭は AC1「欠落系統に優先度が無い」。AC2「type はあるが priority が無い起票は停止する」・別命名の全 deny 検査・--repo の判定を含む。書式変更による抽出空振りを「違反なし」へ畳まない）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -153,14 +154,6 @@ assert_not_deny() { # <label>
   fi
 }
 
-assert_message_only() { # <label>
-  if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && [ -n "$MESSAGE" ]; then
-    ok "$1"
-  else
-    bad "$1: exit=$RC decision=[$DECISION] out=[$OUT]"
-  fi
-}
-
 echo "guard-issue-labels: 停止する側（type / priority の欠落）"
 run_hook 'gh issue create --title t --body b'
 assert_deny "AC1: type 系も priority 系も無い起票は停止する"
@@ -206,26 +199,25 @@ run_hook 'gh issue create --title t --label=priority:high'
 assert_deny "--label=<値> 形も解釈する"
 run_hook 'gh issue create --title t -l priority:high'
 assert_deny "-l 短縮形も解釈する"
+# follow-up は分類の補完で、種別として数えない（案内をやめても、種別の代わりにはならない。Issue `#3279`）。
+run_hook 'gh issue create --title t --label follow-up --label priority:high'
+assert_deny "follow-up + 優先度だけの起票は種別の欠落として停止する"
 
 echo "guard-issue-labels: 停止しない側"
 run_hook 'gh issue create --title t --label bug --label priority:high'
-assert_message_only "AC3: type / priority が揃い follow-up が無い起票は停止せず案内だけ"
-case "$MESSAGE" in
-  *follow-up*) ok "AC3: 案内が follow-up を名指しする" ;;
-  *) bad "AC3: 案内に follow-up が無い: [$MESSAGE]" ;;
-esac
-case "$MESSAGE" in
-  *create-issue*) ok "AC3: 案内が create-issue 経由なら不要である旨を添える" ;;
-  *) bad "AC3: create-issue の但し書きが無い: [$MESSAGE]" ;;
-esac
+assert_silent "AC3: type / priority が揃えば follow-up が無くても何も表示しない（Issue \`#3279\`）"
+# Issue `#3279` の実例: 着手前の起票（種別 + 独自ラベル + 優先度）は 1 回目から何も表示せず、入力も書き換えない。
+run_hook 'gh issue create --title "記事の企画" --body-file issue.md --label enhancement --label content --label priority:medium'
+assert_silent "AC3: 着手前の起票（enhancement / content / priority:medium）は follow-up の案内を出さない"
 run_hook 'gh issue create --title t --label bug --label priority:high --label follow-up'
 assert_silent "3 系統が揃った起票は無出力"
 run_hook 'gh issue create --title t --label "bug,priority:high,follow-up"'
 assert_silent "カンマ区切りの --label も 3 系統として読む"
-run_hook 'gh issue create --title t --label enhancement --label priority:medium --repo example/repo'
-assert_message_only "--repo <値> の起票でも同じ判定へ入る（stub は label list 以外を非 0 で拒否する）"
-run_hook 'gh issue create --title t --label enhancement --label priority:medium --repo=example/repo'
-assert_message_only "--repo=<値> 形も解釈する"
+# --repo の起票もラベル一覧の照会まで進む（優先度を欠かせて照会させる。stub は label list 以外を非 0 で拒否する）。
+run_hook 'gh issue create --title t --label enhancement --repo example/repo'
+assert_deny "--repo <値> の起票でも同じ判定へ入る"
+run_hook 'gh issue create --title t --label enhancement --repo=example/repo'
+assert_deny "--repo=<値> 形も解釈する"
 
 echo "guard-issue-labels: 契約どおりの起票を止めない（行継続 / 引用符）"
 # 両起票スキルの「ステップ 3: 起票（単独コマンド）」テンプレートそのものの形。
@@ -252,12 +244,13 @@ assert_deny "対: 行継続でもラベルが無ければ停止する（継続�
 # 引用符の中の区切り文字で分割すると、常用形（Markdown 表を含む本文・タイトル）が
 # 誤 deny される。既存ガードは同じ近道でも fail-open へ倒れるが、本ガードは発火条件が
 # 「ラベルが無い」なので fail-closed へ反転する。
+# 分割すると先頭のセグメントにラベルが残らず deny になるので、無出力は分割していない証拠になる。
 run_hook 'gh issue create --title "A | B" --label bug --label priority:high'
-assert_message_only '--title "A | B" のパイプは分割点にしない'
+assert_silent '--title "A | B" のパイプは分割点にしない'
 run_hook 'gh issue create --body "a; b" --label bug --label priority:high'
-assert_message_only '--body "a; b" のセミコロンは分割点にしない'
+assert_silent '--body "a; b" のセミコロンは分割点にしない'
 run_hook 'gh issue create --body "a && b" --label bug --label priority:high'
-assert_message_only '--body "a && b" の && は分割点にしない'
+assert_silent '--body "a && b" の && は分割点にしない'
 # 対: 引用符の**外**の区切りは従来どおり分割する（分割をやめたのではない）
 run_hook 'gh issue list --label bug | head -1; gh issue create --title t'
 assert_deny "対: 引用符の外の ; と | は分割点のまま（後続セグメントの起票を検出する）"
@@ -292,7 +285,7 @@ assert_not_deny "AC5: 対象リポジトリに priority 系が実在しないな
 run_hook 'gh issue create --title t --label priority:high' "$TARGET" 'FF_STUB_LABELS_MODE=notype'
 assert_not_deny "AC5: 対象リポジトリに種別へ使える名前が 1 件も無いなら種別を要求しない"
 run_hook 'gh issue create --title t --label bug --label priority:high' "$TARGET" 'FF_STUB_LABELS_MODE=nofollowup'
-assert_silent "AC5: 対象リポジトリに follow-up が実在しないなら案内も出さない"
+assert_silent "AC5: 種別と優先度が揃えば、ラベル一覧を照会する前に無出力で通る（follow-up の実在は問わない。Issue \`#3279\`）"
 
 echo "guard-issue-labels: 種別の否定名簿（GitHub デフォルトのうち種別でないもの）"
 run_hook 'gh issue create --title t --label wontfix --label priority:high'
@@ -300,19 +293,19 @@ assert_deny "GitHub デフォルトの非種別ラベル 1 個では種別を充
 run_hook 'gh issue create --title t --label "good first issue" --label priority:high'
 assert_deny "空白を含む非種別ラベルも値ごと読んで種別を充足させない（断片で素通ししない）"
 run_hook 'gh issue create --title t --label documentation --label priority:high'
-assert_message_only "対: デフォルトのうち種別として使う名前は充足させる（否定名簿へ入れない）"
+assert_silent "対: デフォルトのうち種別として使う名前は充足させる（否定名簿へ入れない）"
 # 対: 空白を含む**固有の**種別ラベルは充足させる。素朴な空白分割へ戻すと値が断片へ
 # 割れ、断片は種別候補から外れるので誤 deny になる（トークン化の回帰を検出する針）。
 run_hook 'gh issue create --title t --label "my type" --label priority:high' "$TARGET" \
   'FF_STUB_LABELS_MODE=custom' "FF_STUB_LABELS=my type
 priority:high
 follow-up"
-assert_message_only "対: 空白を含む固有の種別ラベルは値ごと読んで充足させる"
+assert_silent "対: 空白を含む固有の種別ラベルは値ごと読んで充足させる"
 # 残した穴を現状として固定する。消費プロジェクト固有の種別名（`feature` など）を
 # 誤ブロックしないために否定形判定のまま残しており、未知の名前空間ラベル 1 個での
 # 種別充足はここでは塞がない。後で締めたときにこの行が差分として見える。
 run_hook 'gh issue create --title t --label area:api --label priority:high'
-assert_message_only "既知の穴: 未知の名前空間ラベル 1 個で種別が充足する（現状を固定）"
+assert_silent "既知の穴: 未知の名前空間ラベル 1 個で種別が充足する（現状を固定）"
 
 echo "guard-issue-labels: 優先度の別命名（綴りを消費側の実体から引く）"
 # 消費側の実測（feel-flow/hearing-realtime, 付与実績 592 件）と同じ命名。正本の綴り
@@ -364,7 +357,7 @@ case "$MISSING_LINE" in
 esac
 
 alias_run 'gh issue create --title t --label bug --label P1-High'
-assert_message_only "別命名: 種別 + 別命名の優先度が揃えば停止しない"
+assert_silent "別命名: 種別 + 別命名の優先度が揃えば停止しない"
 alias_run 'gh issue create --title t --label bug --label P1-High --label follow-up'
 assert_silent "別命名: 3 系統が揃った起票は無出力"
 
@@ -375,7 +368,7 @@ run_hook 'gh issue create --title t --label docs-low' "$TARGET" 'FF_STUB_LABELS_
   "FF_STUB_LABELS=bug
 follow-up
 docs-low"
-assert_message_only "1 水準だけの一致は優先度系統として採らない（誤ブロックしない側へ倒す）"
+assert_silent "1 水準だけの一致は優先度系統として採らない（誤ブロックしない側へ倒す）"
 run_hook 'gh issue create --title t --label bug --label follow-up' "$TARGET" 'FF_STUB_LABELS_MODE=custom' \
   "FF_STUB_LABELS=bug
 follow-up
@@ -508,11 +501,7 @@ esac
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug","priority:high","follow-up"]')"
 assert_silent "3 系統が揃っていれば無音"
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug","priority:high"]')"
-assert_message_only "follow-up の欠落は止めずに案内だけ出す"
-case "$MESSAGE" in
-  *'labels に follow-up も足して'*) ok "follow-up の案内が MCP のラベルの渡し方で書かれている" ;;
-  *) bad "follow-up の案内が MCP 経路の形でない: [$MESSAGE]" ;;
-esac
+assert_silent "種別と優先度が揃えば、follow-up が無くても止めず案内も出さない（Issue \`#3279\`）"
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["good first issue","priority:high","follow-up"]')"
 assert_deny "空白を含むラベル名も 1 つの名前として読む（デフォルトの非種別ラベルは種別を充足しない）"
 run_mcp mcp__github__issue_write '{"method":"update","owner":"acme","repo":"widgets","issue_number":3,"labels":[]}'
@@ -525,11 +514,17 @@ if NOGH_PATH="$(ff_path_without_gh "$TEST_TMP/nogh-bin" jq awk sed grep tr head 
   ff_mcp_assert_message "AC4: gh が PATH に無ければ止めずに、判定を省略したことを systemMessage で出す" "gh が PATH に無い"
   run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug","priority:high","follow-up"]')" PATH="$NOGH_PATH"
   assert_silent "gh が無くても、3 系統が揃っていれば（ラベル一覧を読む必要が無いので）無音"
+  # 種別と優先度だけの起票も照会の前に通ることをここで固定する（Issue `#3279`）。照会まで進むと、MCP 経路は
+  # 判定を省略した理由を systemMessage で出すので、早期終了の条件へ follow-up を戻した hook はここで赤になる。
+  run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug","priority:high"]')" PATH="$NOGH_PATH"
+  assert_silent "gh が無くても、種別と優先度が揃っていれば（follow-up が無くても）照会せずに無音"
 else
   bad "gh だけを外した PATH を作れない（gh が残る・bash が消える）ため、AC4 の検査が成立しない"
 fi
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug"]')" FF_STUB_LABELS_MODE=fail
 ff_mcp_assert_message "gh label list が失敗したら止めずに理由を出す（Bash 経路は無音のまま）" "gh label list が失敗"
+run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug","priority:high"]')" FF_STUB_LABELS_MODE=fail
+assert_silent "種別と優先度が揃っていれば照会しないので、gh label list が失敗する環境でも無音（Issue \`#3279\`）"
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug"]')" FF_STUB_LABELS_MODE=empty
 ff_mcp_assert_message "gh label list の出力が空なら止めずに理由を出す（Bash 経路は無音のまま）" "出力が空"
 run_mcp mcp__github__issue_write "$(mcp_issue_input '["bug"]')" FF_STUB_LABELS_MODE=limit
@@ -600,23 +595,20 @@ run_hook 'gh issue create --title t --label bug --label sev:high' "$COPY_HOOK" \
 sev:critical
 sev:high
 follow-up"
-assert_message_only "変異 2 対: 差し替えた新名は優先度として読まれる（停止せず案内だけ）"
+assert_silent "変異 2 対: 差し替えた新名は優先度として読まれる（停止しない）"
 cp "$LABEL_SKILL" "$COPY_SKILL"
 
-# 変異 3: 分類の補完 軸の follow-up を改名する → 案内が新名を名指しする
-perl -0pi -e 's/`follow-up`/`followup`/g' "$COPY_SKILL"
-run_hook 'gh issue create --title t --label bug --label priority:high' "$COPY_HOOK" \
-  'FF_STUB_LABELS_MODE=custom' "FF_STUB_LABELS=bug
+# 変異 3: 分類の補完 軸の follow-up を改名する → 新名を種別として数えなくなる（follow-up の名前も正本から引く）
+FOLLOWUP_RENAMED_LABELS="bug
 priority:high
 followup"
-if [ "$RC" -eq 0 ] && [ -z "$DECISION" ]; then
-  case "$MESSAGE" in
-    *"--label followup"*) ok "変異 3: 正本で改名した follow-up の新名を案内が名指しする" ;;
-    *) bad "変異 3: 案内が新名を名指ししない: [$MESSAGE]" ;;
-  esac
-else
-  bad "変異 3: 停止してしまった: exit=$RC decision=[$DECISION] out=[$OUT]"
-fi
+run_hook 'gh issue create --title t --label followup --label priority:high' "$COPY_HOOK" \
+  'FF_STUB_LABELS_MODE=custom' "FF_STUB_LABELS=$FOLLOWUP_RENAMED_LABELS"
+assert_silent "変異 3 前: 正本の follow-up と綴りの違う followup は種別として数える"
+perl -0pi -e 's/`follow-up`/`followup`/g' "$COPY_SKILL"
+run_hook 'gh issue create --title t --label followup --label priority:high' "$COPY_HOOK" \
+  'FF_STUB_LABELS_MODE=custom' "FF_STUB_LABELS=$FOLLOWUP_RENAMED_LABELS"
+assert_deny "変異 3: 正本で改名した follow-up の新名は種別として数えない（名前を直書きしていない証拠）"
 cp "$LABEL_SKILL" "$COPY_SKILL"
 
 # 変異 4: 軸別表そのものを壊す（ヘッダを改名）→ 何も主張しない
@@ -631,34 +623,45 @@ run_hook 'gh issue create --title t --label wontfix --label priority:high' "$COP
 assert_deny "変異 5 前: 隔離コピーでも非種別デフォルトは種別を充足しない"
 perl -0pi -e 's/^\| *`wontfix` *\|.*\n//m' "$COPY_DEFAULTS"
 run_hook 'gh issue create --title t --label wontfix --label priority:high' "$COPY_HOOK"
-assert_message_only "変異 5: デフォルトラベル表から行を落とすと否定名簿から外れる（名前を直書きしていない証拠）"
+assert_silent "変異 5: デフォルトラベル表から行を落とすと否定名簿から外れる（名前を直書きしていない証拠）"
 cp "$DEFAULTS_MD" "$COPY_DEFAULTS"
 
 # 変異 6: 否定名簿の正本 (2)（create-issue 手順 5 の type 行）を落とす → 差分が
 # 取れず名簿は空になり、非種別デフォルトも種別として充足する（fail-open 側へ倒れる）
 perl -0pi -e 's/^\| *type *\|.*\n//m' "$COPY_CREATE_ISSUE"
 run_hook 'gh issue create --title t --label wontfix --label priority:high' "$COPY_HOOK"
-assert_message_only "変異 6: type 行を落とすと否定名簿を作れず種別判定が緩む（fail-open）"
+assert_silent "変異 6: type 行を落とすと否定名簿を作れず種別判定が緩む（fail-open）"
 cp "$CREATE_ISSUE_MD" "$COPY_CREATE_ISSUE"
 
 # 変異 7: 軸別表の優先度行から名前空間を落とす（`priority:critical` → `critical`）→
 # 水準語（`:` 以降）を切り出せなくなり、別命名の綴りを引けない。水準語の正本が軸別表で
 # あることの実測（hook 側に水準語を直書きしていたらここは緑のまま残る）。
+# 無出力だと「hook が丸ごと早期 exit した」回（`[ -n "$PRIORITY_NAMES" ] || exit 0`）と区別できない。
+# ラベルの無い起票で種別の欠落だけを名指しする deny まで見て、**判定へ到達したうえで別命名を
+# 引けなかった（優先度を要求しなくなった）**ことを固定する。無変異では種別と優先度の両方を名指しする。
+alias_run 'gh issue create --title t' "$COPY_HOOK"
+assert_deny "変異 7 前: 別命名のリポジトリでラベルの無い起票は停止する"
+case "$MISSING_LINE" in
+  *種別*優先度* | *優先度*種別*) ok "変異 7 前: 欠落系統として種別と優先度の両方を名指しする" ;;
+  *) bad "変異 7 前: 種別と優先度の両方を名指ししない: [$MISSING_LINE]" ;;
+esac
 perl -0pi -e 's/`priority:/`/g' "$COPY_SKILL"
-alias_run 'gh issue create --title t --label bug' "$COPY_HOOK"
-# `assert_not_deny` だと「hook が丸ごと早期 exit した」回とも区別できない
-# （`[ -n "$PRIORITY_NAMES" ] || exit 0`）。follow-up の案内が出ることまで見て、
-# **判定へ到達したうえで別命名を引けなかった**ことを固定する。
-assert_message_only "変異 7: 軸別表から名前空間を落とすと別命名を引けず旧形の fail-open へ戻る"
+alias_run 'gh issue create --title t' "$COPY_HOOK"
+assert_deny "変異 7: 軸別表から名前空間を落としても、種別の欠落では判定へ到達して停止する"
+case "$MISSING_LINE" in
+  *優先度*) bad "変異 7: 別命名を引けないのに優先度を要求している: [$MISSING_LINE]" ;;
+  *種別*) ok "変異 7: 軸別表から名前空間を落とすと別命名を引けず、優先度を要求しない旧形の fail-open へ戻る" ;;
+  *) bad "変異 7: 欠落系統に種別が無い: [$MISSING_LINE]" ;;
+esac
 cp "$LABEL_SKILL" "$COPY_SKILL"
 
 # 変異 8: 判定を旧形へ戻す（別命名の採用を無効化）→ 同じリポジトリで優先度が要求されなく
 # なり、さらに優先度ラベルが種別として充足する（報告された二重の fail-open が再現する）。
 perl -0pi -e 's/^  PRIORITY_ALIAS_ACTIVE=1$/  PRIORITY_ALIAS_ACTIVE=0/m' "$COPY_HOOK"
 alias_run 'gh issue create --title t --label bug' "$COPY_HOOK"
-assert_message_only "変異 8: 別命名の採用を無効化すると優先度が要求されなくなる（旧形の再現）"
+assert_silent "変異 8: 別命名の採用を無効化すると優先度が要求されなくなる（旧形の再現）"
 alias_run 'gh issue create --title t --label P1-High' "$COPY_HOOK"
-assert_message_only "変異 8 対: 同時に優先度ラベルが種別として充足する（二重の fail-open）"
+assert_silent "変異 8 対: 同時に優先度ラベルが種別として充足する（二重の fail-open）"
 cp "$TARGET" "$COPY_HOOK"
 alias_run 'gh issue create --title t --label bug' "$COPY_HOOK"
 assert_deny "変異 8 復元: hook を戻すと再び優先度を要求する"

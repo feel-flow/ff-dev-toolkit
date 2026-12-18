@@ -1007,7 +1007,7 @@ else
     "$SCRIPT_DIR/guard-review-in-flight/verify.sh"
     # PreToolUse（Bash）の起票ラベル契約ガード（hooks/guard-issue-labels.sh）。
     # 起票スキルを経由しない gh issue create に対し、種別 / 優先度の欠落は抜け道付き
-    # deny、follow-up の欠落は systemMessage の案内だけ、という二段を stdin JSON
+    # deny、種別 / 優先度が揃えば follow-up の有無によらず無出力（Issue `#3279`）を stdin JSON
     # fixture で固定する。ラベル一覧を信用できないとき（照会失敗 / 空 / 上限到達）に
     # 止めないこと、heredoc 本文の素通しと終端行直後の実コマンド検出の対、
     # ラベル名の正本が setup-github-labels の軸別表であることを隔離コピーへの

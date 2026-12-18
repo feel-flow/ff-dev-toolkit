@@ -1013,7 +1013,13 @@ main() {
       echo "ERROR: task '${TASK_TYPE}' requires a git diff, but the current directory is not inside a git repository." >&2
       exit 1
     fi
-    if [[ "$STAGED_DIFF" != "true" ]] && ! git rev-parse --verify --quiet "${BASE_BRANCH}^{commit}" >/dev/null 2>&1; then
+  fi
+  # 追跡 ref は別プロセスの fetch で動く。空差分の判定・照合・配布・証跡の起点を揃える。
+  RESUME_BASE_OID=''
+  if [[ "$IN_GIT_REPO" == true ]]; then
+    if [[ "$STAGED_DIFF" == true ]]; then
+      RESUME_BASE_OID='(staged)'
+    elif ! RESUME_BASE_OID="$(git rev-parse --verify --quiet "${BASE_BRANCH}^{commit}")"; then
       echo "ERROR: base branch '${BASE_BRANCH}' does not resolve to a commit." >&2
       echo "       Fix: pass --base <branch>, set MULTI_AGENT_BASE_BRANCH, or run: git remote set-head origin -a" >&2
       exit 1
@@ -1025,7 +1031,7 @@ main() {
         echo "ℹ️  No staged changes to review — skipping without starting any CLI." >&2
         exit 0
       fi
-    elif git diff --quiet "${BASE_BRANCH}...HEAD" 2>/dev/null && git diff --quiet HEAD 2>/dev/null; then
+    elif git diff --quiet "${RESUME_BASE_OID}...HEAD" 2>/dev/null && git diff --quiet HEAD 2>/dev/null; then
       echo "ERROR: nothing to review — branch diff against '${BASE_BRANCH}' and working-tree changes are both empty." >&2
       exit 1
     fi

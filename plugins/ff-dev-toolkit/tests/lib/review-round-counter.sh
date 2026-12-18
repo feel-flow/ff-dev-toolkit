@@ -62,6 +62,10 @@
 #     4. `--perspective` 指定時は親証跡のカバレッジ内であること。`--cli` / `--mode pair|cross-model` /
 #        `--route fast|full` 併用時は `--perspective` 明示が必須。`--fresh` / `--resume` 併用と
 #        他セグメントに `--continue-review` が無い連結起動は免除不可
+#   収束済みの免除 HEAD は Warning の 1 HEAD 枠と別の `<鍵>.converged` へ記録する。
+#   Agent 起動は実在する委譲プロンプトを指す FF-REVIEW-DELEGATED の場合だけ、同じブランチの
+#   .cont / .converged に同じ HEAD があれば免除を引き継ぐ。読めない記録や symlink は
+#   Bash 起動時の免除にも Agent への引き継ぎにも使わない。
 #   いずれかを満たさない場合は fail-closed で免除せず、通常の 2 巡上限へフォールバックする
 #   （deny 時は免除不可の理由を添える）。B（ハードな巡数の上限を外し、停止条件だけにする）は
 #   採用しない。未解消の Critical / Warning がある間はマージしない。
@@ -377,8 +381,10 @@ rr_agent_is_launch() {
   # Windows の jq.exe は改行を \r\n で出す。落とさないと、最後の行以外に置いた
   # FF_REVIEW_ROUND_ACK=1 が `…=1\r` になって一致せず、抜け道が効かない（Issue `#2017`）
   prompt="${prompt//$'\r'/}"
-  if ! is_review_lock_type "$subagent"; then
-    [ -n "$prompt" ] && is_delegated_review_prompt "$prompt" || return 1
+  if [ -n "$prompt" ] && is_delegated_review_prompt "$prompt"; then
+    RR_CONTINUE_MODE="delegated"
+  elif ! is_review_lock_type "$subagent"; then
+    return 1
   fi
   while IFS= read -r line; do
     [ "$line" = "FF_REVIEW_ROUND_ACK=1" ] && RR_ACK=1
@@ -569,38 +575,42 @@ rr_verify_converged_continuations() { # <repo root>
   esac
 }
 
-# 実効 Warning > 0 の親証跡に対する収束確認（verify-warning）は、現在系列につき 1 HEAD に限る。
-# 記録は <git common dir>/ff-review-rounds/<ブランチの鍵>.cont（*.tsv 集計へ混ぜない）。
+# rr_read / rr_filter_lineage の出力を局所化し、通常巡の集計に混ぜない。
+rr_delegated_head_recorded() { # <record> <head>
+  local RR_HEADS RR_COUNT
+  [ -f "$1" ] && [ ! -L "$1" ] && rr_read "$1" || return 1
+  printf '%s\n' "$RR_HEADS" | grep -Fx "$2" >/dev/null
+}
+
+# 実効 Warning > 0 の親証跡に対する収束確認（verify-warning）だけ現在系列につき 1 HEAD に限る。
 # 通す場合は rc 0（新規 HEAD なら RR_PENDING_* へ記録先を張る）。上限到達・読取不可は rc 1。
 rr_cont_check_and_arm() { # <repo root> <cont file> <head>
   local root="$1" cont_file="$2" head="$3"
-  local saved_heads="$RR_HEADS" saved_count="$RR_COUNT" saved_dropped="$RR_DROPPED" h=""
+  local RR_HEADS RR_COUNT RR_DROPPED h=""
   if [ -L "$cont_file" ]; then
-    RR_CONTINUE_REJECT="継続検証の記録が symlink のため免除不可"
+    RR_CONTINUE_REJECT="継続検証の記録が symlink のため免除不可: $cont_file"
     return 1
   fi
   if [ -e "$cont_file" ]; then
-    if ! rr_read "$cont_file"; then
-      RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
-      RR_CONTINUE_REJECT="継続検証の記録を読めないため免除不可"
+    if [ ! -f "$cont_file" ] || ! rr_read "$cont_file"; then
+      RR_CONTINUE_REJECT="継続検証の記録を読めないため免除不可: $cont_file"
       return 1
     fi
     while IFS= read -r h; do
       if [ "$h" = "$head" ]; then
-        RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
         return 0
       fi
     done <<EOF
 $RR_HEADS
 EOF
-    rr_filter_lineage "$root" "$head"
-    if [ "$RR_COUNT" -ge 1 ]; then
-      RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
-      RR_CONTINUE_REJECT="未解消の Warning を残したままの再継続は 1 HEAD まで（既に検証済み HEAD あり）"
-      return 1
+    if [ "$RR_CONTINUE_VERDICT" = "verify-warning" ]; then
+      rr_filter_lineage "$root" "$head"
+      if [ "$RR_COUNT" -ge 1 ]; then
+        RR_CONTINUE_REJECT="未解消の Warning を残したままの再継続は 1 HEAD まで（既に検証済み HEAD あり）"
+        return 1
+      fi
     fi
   fi
-  RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
   RR_PENDING_FILE="$cont_file"
   RR_PENDING_ROUND=1
   RR_PENDING_HEAD="$head"
@@ -670,9 +680,14 @@ EOF
     RR_PENDING_HEAD="$head"
     return 0
   fi
-  if [ -n "$RR_CONTINUE_MODE" ]; then
+  if [ "$RR_CONTINUE_MODE" = "delegated" ]; then
+    if rr_delegated_head_recorded "${file%.tsv}.cont" "$head" ||
+       rr_delegated_head_recorded "${file%.tsv}.converged" "$head"; then
+      return 0
+    fi
+  elif [ -n "$RR_CONTINUE_MODE" ]; then
     if rr_verify_converged_continuations "$root"; then
-      if [ "$RR_CONTINUE_VERDICT" = "converged" ]; then
+      if [ "$RR_CONTINUE_VERDICT" = "converged" ] && rr_cont_check_and_arm "$root" "${file%.tsv}.converged" "$head"; then
         rr_warn "収束済み証跡からの継続再レビュー（--continue-review）のため、巡回上限のカウント対象外として通します（ブランチ ${branch} / HEAD ${short}）。"
         return 0
       elif [ "$RR_CONTINUE_VERDICT" = "verify-warning" ]; then

@@ -17,7 +17,8 @@
 #   M. 変異検出
 #   P. PostToolUse（Bash）: 同じ判定の未引用 scalar を additionalContext でエージェントへ返し、止めない
 #   X. equals / scalar expansion（Issue `#1942`）: `===` の equals 展開（not found）による中断と未引用 scalar の単語分割差を判定し、
-#      zsh が無いホストでは実シェルでの確認だけを Z 系と同じ検査単位の skip にする（suite 全体の skip にしない）
+#      zsh が無いホストでは実シェルでの確認だけを Z 系と同じ検査単位の skip にする（suite 全体の skip にしない）。
+#      helper の scalar 警告は hook が利用者の画面へ出さない（Issue `#3279`。登録入口の検査と AC1 が固定する）
 #
 # 変異検出: hook のホスト判定（zsh | zsh-*) の分岐）を bash にも当たるよう書き換えたコピーは AC4（bash ホストでは発火しない）と同形の検査を赤にする（M1）。
 # 変異検出: 判定ヘルパの `case` パターン除外（cs[d] == 3 の語を読み飛ばす行）を消したコピーは N 系の case パターン検査と同形の検査を赤にする（M2）。
@@ -882,13 +883,40 @@ assert_unavailable 'ASDD unknown denies actual equals candidate'
 printf 'asdd_hook_enabled() { return 3; }\n' > "$xdir/hooks/asdd-hook-gate.sh"
 run_on "$xdir/hooks/guard-zsh-glob.sh" 'echo ==='
 assert_pass 'ASDD disabled is silent'
+# 値の分からない未引用 scalar は利用者の画面へ出さない（Issue `#3279`）。helper の systemMessage は書き換えを試す合図で、
+# エージェントへは P 系の PostToolUse additionalContext が届ける。
 run_on "$TARGET" 'echo $P'
-assert_warn 'registered entrypoint emits scalar warning'
+assert_pass 'registered entrypoint keeps scalar detection off the screen'
 run_on "$TARGET" 'echo ==='
 assert_fire 'registered entrypoint denies equals'
 run_on "$TARGET" 'grep $P --include=*.md'
-assert_fire 'registered entrypoint merges glob deny and scalar warning'
-if printf '%s' "$OUT" | jq -se 'length == 1 and (.[0].systemMessage | contains("単語分割"))' >/dev/null; then ok 'one JSON includes both channels'; else bad 'multiple JSON or warning lost'; fi
+assert_fire 'registered entrypoint denies glob next to a scalar'
+if printf '%s' "$OUT" | jq -se 'length == 1 and (.[0] | has("systemMessage") | not)' >/dev/null; then ok 'one JSON without a scalar screen warning'; else bad "multiple JSON or scalar warning on screen: [$OUT]"; fi
+# Issue `#3279` AC1: 固定の一覧を 1 件ずつ検索する呼び出しは、入力の自動書き換えが無い zsh で、同じセッションの
+#   1 回目・2 回目とも画面へ何も出さずに通す。書き換えに対応したホスト（permission_mode なし）でも同じ。
+#   エージェントへの PostToolUse の通知は同じセッションで 1 回だけ届く（`#2616` の頻度）。
+ac1_cmd='for d in blog news reports media guides; do grep -rliE "copilot" $d --include=index.mdx; done'
+ac1_state="$TEST_TMP/ac3279-state"
+ac1_json() { # <session_id> <hook_event_name>
+  jq -nc --arg c "$ac1_cmd" --arg d "$TEST_TMP" --arg s "$1" --arg e "$2" \
+    '{tool_name: "Bash", tool_input: {command: $c}, tool_response: {stdout: "", stderr: ""}, cwd: $d, hook_event_name: $e, session_id: $s}'
+}
+for i in 1 2; do
+  RC=0
+  OUT="$(ac1_json ac1-plain PreToolUse | env SHELL=/bin/zsh FF_DEV_TOOLKIT_STATE_DIR="$ac1_state" bash "$TARGET" 2>/dev/null)" || RC=$?
+  assert_pass "AC1 書き換えの無い zsh: 一覧を 1 件ずつ検索する呼び出しは ${i} 回目も画面へ何も出さない"
+  RC=0
+  OUT="$(ac1_json ac1-claude PreToolUse | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP" FF_DEV_TOOLKIT_STATE_DIR="$ac1_state" bash "$PLUGIN_ROOT/hooks/run-bash-hooks.sh" "$TARGET" 2>/dev/null)" || RC=$?
+  assert_pass "AC1 集約入口・permission_mode なし: ${i} 回目も画面へ何も出さない"
+done
+RC=0
+OUT="$(ac1_json ac1-plain PostToolUse | env SHELL=/bin/zsh FF_DEV_TOOLKIT_STATE_DIR="$ac1_state" bash "$TARGET" 2>/dev/null)" || RC=$?
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e '(.hookSpecificOutput.additionalContext | contains("単語分割")) and (has("systemMessage") | not)' >/dev/null 2>&1; then
+  ok 'AC1 エージェントへは PostToolUse の additionalContext で 1 回目に届く'
+else bad "AC1 PostToolUse の 1 回目にエージェント向けの通知が無い: exit=$RC out=[$OUT]"; fi
+RC=0
+OUT="$(ac1_json ac1-plain PostToolUse | env SHELL=/bin/zsh FF_DEV_TOOLKIT_STATE_DIR="$ac1_state" bash "$TARGET" 2>/dev/null)" || RC=$?
+assert_pass 'AC1 同じセッションの 2 回目の PostToolUse は通知を重ねない'
 
 echo "guard-zsh-glob: P PostToolUse additionalContext（scalar 警告をエージェントへ届ける）"
 # run_post <hook> <command> [NAME=VALUE ...] — PostToolUse の入力（tool_response 付き）で駆動する。

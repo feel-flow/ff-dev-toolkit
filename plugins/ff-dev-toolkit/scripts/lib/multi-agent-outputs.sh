@@ -692,15 +692,10 @@ hash_resume_config() {
 }
 
 compute_resume_input_manifest() {
-  local plan_sorted entry cli persp env_name env_value part head_oid="" base_oid=""
+  local plan_sorted entry cli persp env_name env_value part head_oid=""
   plan_sorted="$(printf '%s\n' "$EXECUTION_PLAN" | LC_ALL=C sort -u)"
   if [[ "$IN_GIT_REPO" == "true" ]]; then
     head_oid="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)" || return 1
-    if [[ "$STAGED_DIFF" == "true" ]]; then
-      base_oid="(staged)"
-    else
-      base_oid="$(git -C "$REPO_ROOT" rev-parse "${BASE_BRANCH}^{commit}" 2>/dev/null)" || return 1
-    fi
   fi
 
   # adapter-common.sh の構成ファイルも identity に入る。配列が無いのに入口だけを
@@ -716,7 +711,7 @@ compute_resume_input_manifest() {
     # 解決結果ではなく指定された名前を使う。解決結果を混ぜると、ローカル base を
     # pull しただけで origin/develop → develop と名乗りが変わり、同じ入力の再実行が
     # 「別の入力」に見えて resume が丸ごと無効化される（base-oid が実体の変化を見る）。
-    printf 'base-ref=%s\nbase-oid=%s\nhead=%s\n' "$BASE_BRANCH_IDENTITY" "$base_oid" "$head_oid"
+    printf 'base-ref=%s\nbase-oid=%s\nhead=%s\n' "$BASE_BRANCH_IDENTITY" "$RESUME_BASE_OID" "$head_oid"
     printf 'staged=%s\ninclude-diff=%s\n' "$STAGED_DIFF" "$INCLUDE_DIFF"
     hash_text_value description "$DESCRIPTION" || return 1
     [[ -z "$RESUME_PARENT_EVIDENCE" ]] || printf '%s\n' "$RESUME_PARENT_EVIDENCE"
@@ -782,14 +777,16 @@ prepare_resume_input() {
     RESUME_PARENT_EVIDENCE="$(hash_file_or_missing continue-review "$REVIEW_EVIDENCE_PARENT")" || return 1
   fi
   if [[ "$IN_GIT_REPO" == true && ( "$TASK_TYPE" == review || "$INCLUDE_DIFF" == true ) ]]; then
-    RESUME_FIXED_DIFF_HASH="$(get_diff_content "$BASE_BRANCH" | git hash-object --stdin)" || return 1
+    RESUME_FIXED_DIFF_HASH="$(get_diff_content "$RESUME_BASE_OID" | git hash-object --stdin)" || return 1
   fi
   RESUME_INPUT_MANIFEST="$(compute_resume_input_manifest)" || return 1
   RESUME_IDENTITY="$(printf '%s\n' "$RESUME_INPUT_MANIFEST" | git hash-object --stdin)" || return 1
   [[ -n "$RESUME_IDENTITY" ]]
 }
 
-print_resume_manifest_changes() { # <prior manifest> <current manifest>; bounded labels, no values
+print_resume_manifest_changes() { # 保存済み入力の値は出さない。実行内の照合だけ前後を出す。
+  local dispatch=false
+  if [[ "$1" == --dispatch ]]; then dispatch=true; shift; fi
   local prior="$1" current="$2" line key side other changed='' count=0 seen=' '
   for side in "$current" "$prior"; do
     if [[ "$side" == "$current" ]]; then other="$prior"; else other="$current"; fi
@@ -799,7 +796,12 @@ print_resume_manifest_changes() { # <prior manifest> <current manifest>; bounded
       if ! printf '%s\n' "$other" | LC_ALL=C awk -v needle="$line" '$0 == needle { found=1; exit } END { exit found ? 0 : 1 }'; then
         seen="${seen}${key} "
         count=$((count + 1))
-        if [[ "$count" -le 8 ]]; then changed="${changed}${changed:+, }${key}"; fi
+        if [[ "$count" -le 8 ]]; then
+          changed="${changed}${changed:+, }${key}"
+          if [[ "$dispatch" == true ]]; then
+            printf '       %s: %s -> %s\n' "$key" "$(resume_manifest_values "$prior" "$key")" "$(resume_manifest_values "$current" "$key")" >&2
+          fi
+        fi
       fi
     done <<< "$side"
   done
@@ -887,24 +889,49 @@ restore_cached_result() { # <cli> <perspective>
   output_artifact copy "${target#"$OUTPUT_DIR"/}" "${cache_file#"$OUTPUT_DIR"/}" || return 1
 }
 
+resume_manifest_values() { # 同じキーの複数観点もまとめて表示する
+  printf '%s\n' "$1" | LC_ALL=C awk -v key="$2" '
+    index($0, key "=") == 1 {
+      printf "%s%s", (found ? ", " : ""), substr($0, length(key)+2)
+      found=1
+    }
+    END { if (!found) printf "(absent)" }'
+}
+
 prepare_resume_execution_plan() {
   local entry cli persp active_plan=""
   FULL_EXECUTION_PLAN="$EXECUTION_PLAN"
   REUSED_TASKS=""
   EXECUTED_TASKS=""
-  local actual_manifest captured_diff prior_manifest
+  local actual_manifest captured_diff prior_manifest live_base live_diff
+  actual_manifest="$(compute_resume_input_manifest)" || return 1
+  if [[ "$actual_manifest" != "$RESUME_INPUT_MANIFEST" ]]; then
+    echo 'ERROR: the resume input changed after the early guard; refusing dispatch.' >&2
+    print_resume_manifest_changes --dispatch "$RESUME_INPUT_MANIFEST" "$actual_manifest"
+    return 1
+  fi
   if [[ -n "$FIXED_DIFF_FILE" ]]; then
     captured_diff="$(git hash-object --no-filters "$FIXED_DIFF_FILE")" || return 1
     [[ "$captured_diff" == "$RESUME_FIXED_DIFF_HASH" ]] || {
       echo 'ERROR: the fixed diff changed after the resume input guard; refusing dispatch.' >&2
+      echo "       fixed-diff: $RESUME_FIXED_DIFF_HASH -> $captured_diff" >&2
       return 1
     }
   fi
-  actual_manifest="$(compute_resume_input_manifest)" || return 1
-  [[ "$actual_manifest" == "$RESUME_INPUT_MANIFEST" ]] || {
-    echo 'ERROR: the resume input changed after the early guard; refusing dispatch.' >&2
-    return 1
-  }
+  # 現在の ref は安全確認だけに使う。差分が同じ前進だけを許し、固定した入力は差し替えない。
+  if [[ "$IN_GIT_REPO" == true && "$STAGED_DIFF" != true ]]; then
+    live_base="$(git -C "$REPO_ROOT" rev-parse --verify "${BASE_BRANCH}^{commit}")" || live_base='(unresolved)'
+    if [[ "$live_base" != "$RESUME_BASE_OID" ]]; then
+      if [[ -z "$FIXED_DIFF_FILE" ]] ||
+         ! git -C "$REPO_ROOT" merge-base --is-ancestor "$RESUME_BASE_OID" "$live_base" ||
+         ! live_diff="$(get_diff_content "$live_base" | git hash-object --stdin)" ||
+         [[ "$live_diff" != "$captured_diff" ]]; then
+        echo 'ERROR: the review base changed after the early guard; refusing dispatch.' >&2
+        echo "       base-oid: $RESUME_BASE_OID -> $live_base" >&2
+        return 1
+      fi
+    fi
+  fi
   save_delegation_state || return 1
   RESUME_CACHE_DIR="${OUTPUT_DIR}/.resume-cache/${RESUME_IDENTITY}"
   local cache_path

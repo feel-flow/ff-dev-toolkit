@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # zsh の equals 展開を deny、未引用 scalar を警告する。
 # 判定本体は既存 lexer を共有する。入力コマンドは評価しない。
-# 値不明の scalar は警告だけ。同一呼び出しの直前代入が一覧を示す形だけ事前停止する。
+# 値不明の scalar は止めない（利用者の画面へは出さず、エージェントへ PostToolUse で知らせる）。
+# 同一呼び出しの直前代入が一覧を示す形だけ事前停止する。
 # 入力書き換えに対応した Claude Code 環境で permission_mode が bypassPermissions のときだけ、guard-zsh-glob.sh が scalar / scalar-list の呼び出しの先頭へ
 # `setopt SH_WORD_SPLIT; ` を付けて通す（Issue `#2491`）。最初の文がその setopt の呼び出しは scalar を対象にしない。
 # heredoc 本文と引用された子シェルのプログラムは対象外。
 # FF_DEV_TOOLKIT_SKIP=zsh-expansion（または covers で zsh-glob）で無効化。
 # 呼び出し先頭の FF_ZSH_EXPANSION_ACK=1 / FF_ZSH_GLOB_ACK=1 は今回だけ両方を免除する。
 # 出口は入力の hook_event_name で切り替える。PreToolUse は equals を deny、scalar を
-# systemMessage（利用者の画面だけに出てエージェントへ届かない）で返す。PostToolUse は
+# systemMessage で返す。この systemMessage は呼び出し元 guard-zsh-glob.sh への合図で、同 hook は
+# 単語分割の書き換えを試すかの判定にだけ使い、利用者の画面へは出さない（Issue `#3279`。値不明の
+# 変数は対応の要否を決められない）。PostToolUse は
 # 同じ判定の scalar を hookSpecificOutput.additionalContext（エージェントの文脈へ届く
 # 非停止の経路）で返し、equals は何も返さない（実行済みで止められず、止める判断は
 # PreToolUse が済ませている）。判定不能は PostToolUse でも実行を止めず、`$` を含む呼び出しに
 # 限り未検査である旨だけを additionalContext で知らせる（fail-soft）。
 # 判定不能の通知は必ず「zsh 展開ガード:」で始め、検出の警告はそれ以外で始める。guard-zsh-glob.sh は
-# この接頭辞で両者を分け、検出の警告だけを同じセッションで 1 回に絞る（Issue `#2616`）。
+# この接頭辞で両者を分け、判定不能の通知は毎回出し、検出の警告は PreToolUse では画面へ出さず
+# PostToolUse の文脈へだけ同じセッションで 1 回返す（Issue `#2616` / `#3279`）。
 input=""
 IFS= read -r -d '' input || true
 # 宣言の判定は共通関数 scripts/lib/l4-declarations.sh（ADR-087）。読めないときは止めない側に倒す

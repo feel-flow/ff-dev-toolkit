@@ -74,7 +74,7 @@ TYPED_SUMMARY_HEADER = (
 )
 
 
-def subject(base, output=None, require_clean=True, include_diff=True):
+def subject(base, output=None, require_clean=True, include_diff=True, base_oid=None):
     root = git('rev-parse', '--show-toplevel')
     branch = git('branch', '--show-current')
     if not branch:
@@ -86,14 +86,17 @@ def subject(base, output=None, require_clean=True, include_diff=True):
         status = git('-C', root, 'status', '--porcelain', '--untracked-files=all', '--', ':(top)**')
         if status:
             raise ValueError('review evidence requires a clean worktree; commit changes and gitignore the output directory or use an external --output-dir')
-    diff_hash = ''
-    if include_diff:
-        diff_hash = hashlib.sha256(subprocess.check_output(
-            ['git', 'diff', '--binary', base + '...HEAD'])).hexdigest()
-    return dict(root=root, branch=branch, head=git('rev-parse', 'HEAD'),
-                base_ref=base, base=git('rev-parse', '--verify', base + '^{commit}'),
-                remotes=git('config', '--get-regexp', r'^remote\..*\.(url|pushurl)$', allow_empty=True),
-                diff=diff_hash)
+    resolved = git('rev-parse', '--verify', base + '^{commit}')
+    if base_oid and not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', base_oid):
+        raise ValueError('invalid pinned base OID')
+    head = git('rev-parse', 'HEAD')
+    pinned = base_oid or resolved
+    result = dict(root=root, branch=branch, head=head, base_ref=base, base=pinned,
+                  remotes=git('config', '--get-regexp', r'^remote\..*\.(url|pushurl)$', allow_empty=True),
+                  diff=diff_at(pinned, head) if include_diff else '')
+    if not base_advance_ok(result, resolved):
+        raise ValueError(f'base-oid: {pinned} -> {resolved}')
+    return result
 
 
 def resolve_base_ref(base_name):
@@ -1032,6 +1035,7 @@ def main():
     parser.add_argument('--file', default='')
     parser.add_argument('--output', default='')
     parser.add_argument('--base', default='')
+    parser.add_argument('--base-oid', help='begin: base commit pinned by the orchestrator')
     parser.add_argument('--plan', default='')
     parser.add_argument('--main', default='')
     parser.add_argument('--results', default='')
@@ -1131,7 +1135,7 @@ def main():
         started_ns = max([now] + [r['finished_ns'] for r in (prior, parent)
                                   if r and r['finished_ns'] - now <= CLOCK_STEP_NS])
         record = dict(schema=1, id=uuid.uuid4().hex,
-                      subject=subject(args.base, args.output), plan=plan, main=args.main,
+                      subject=subject(args.base, args.output, base_oid=args.base_oid), plan=plan, main=args.main,
                       prior=prior, parent=parent, started_ns=started_ns)
         # A round that declares no boundaries of its own keeps the parent's.
         boundaries = extract_boundaries(args.description) or (parent or {}).get('boundaries', '')

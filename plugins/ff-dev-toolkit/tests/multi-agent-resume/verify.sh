@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 証跡側だけの診断では、同じツリーで親の子孫でない HEAD への移動時に nonancestor が赤、他の 5 ケースは緑（2026-12-18 実測）。
+# 空振り検出: 修正前は追跡 ref 前進で誤停止、HEAD・差分変更で前後値を欠き 3 件とも赤。注入箇所が 1 件でなければ停止（2026-12-18 実測）。
 #
 # multi-agent --resume の入力 identity・成功結果キャッシュ・全観点レポート契約
 # （Issue #586）。実 CLI は使わず、逐次実行する codex stub の起動回数で再利用を測る。
@@ -473,6 +475,69 @@ printf 'cache\n' > "$VERSION_REPO/ignored-gate/build.cache"
 mkdir -p "$VERSION_REPO/.review-results"
 printf 'report artifact\n' > "$VERSION_REPO/.review-results/untracked-artifact"
 version_expect_reuse ignored-untracked-artifacts "$VERSION_B"
+rm "$VERSION_REPO/.review-results/untracked-artifact"
+
+echo "== 初回照合から配布までの ref 更新 =="
+# 隔離コピーだけで初回照合直後に ref を動かす。時刻やプロセス間の待ち合わせに依存しない。
+race_script="$VERSION_A/scripts/lib/multi-agent-execute.sh"
+awk '{ print }
+  /^  prepare_resume_input / { print "  git update-ref \"$MOVE_REF\" \"$MOVE_TO\" || return 2"; hits++ }
+  END { if (hits != 1) exit 1 }' "$race_script" > "$TMP/race.sh"
+cp "$TMP/race.sh" "$race_script"
+race_ref=refs/remotes/origin/develop
+race_base="$(git -C "$VERSION_REPO" rev-parse develop)"
+race_head="$(git -C "$VERSION_REPO" rev-parse HEAD)"
+race_commit() {
+  git -C "$VERSION_REPO" commit-tree "$1^{tree}" -p "$1" -m advance
+}
+race_next="$(race_commit "$race_base")"
+race_new_head="$(race_commit "$race_head")"
+race_run() {
+  local label="$1" ref="$2" target="$3"
+  shift 3
+  ( cd "$VERSION_REPO" && run_isolated FF_DEV_TOOLKIT_ROOT="$VERSION_A" HOME="$TMP/version-home" \
+    PATH="$VERSION_BIN:$PATH" MOVE_REF="$ref" MOVE_TO="$target" bash "$VERSION_A/scripts/multi-agent.sh" \
+    --task review --cli codex-cli --base origin/develop --perspective code-review \
+    --output-dir "$TMP/$label" "$@" ) > "$TMP/$label.log" 2>&1
+}
+git -C "$VERSION_REPO" update-ref "$race_ref" "$race_base"
+race_run parent "$race_ref" "$race_base" --evidence || { cat "$TMP/parent.log"; exit 1; }
+race_before="$(count_invocations)"
+if race_run advance "$race_ref" "$race_next" --continue-review "$TMP/parent/review-evidence.json" &&
+   [[ "$(git -C "$VERSION_REPO" rev-parse "$race_ref")" == "$race_next" ]] &&
+   grep -Fxq "base-oid=$race_base" "$TMP/advance/.resume-cache/last-inputs" &&
+   jq -e --arg oid "$race_base" '.subject.base == $oid' "$TMP/advance/review-evidence.json" >/dev/null &&
+   [[ "$(count_invocations)" -eq $((race_before + 1)) ]]; then
+  ok "継続中に追跡 ref が進んでも同じ差分を起動時の base OID で配布"
+else
+  cat "$TMP/advance.log"
+  bad "差分不変の base 前進で配布失敗または OID が変化"
+fi
+race_before="$(count_invocations)"
+race_reject() {
+  local label="$1" ref="$2" target="$3" expected="$4"
+  shift 4
+  if ! race_run "$label" "$ref" "$target" "$@" &&
+     [[ "$(git -C "$VERSION_REPO" rev-parse "$ref")" == "$target" ]] &&
+     grep -Fq "$expected -> $target" "$TMP/$label.log" &&
+     [[ "$(count_invocations)" -eq "$race_before" ]]; then
+    ok "$label: 変更前後を示し配布しない"
+  else
+    cat "$TMP/$label.log"
+    bad "$label: 配布したか診断不足"
+  fi
+}
+parent_receipt="$TMP/parent/review-evidence.json"
+race_reject empty-commit HEAD "$race_new_head" "head: $race_head" --continue-review "$parent_receipt"
+git -C "$VERSION_REPO" update-ref HEAD "$race_head"
+race_reject prior HEAD "$race_new_head" "head: $race_head" --continue-review "$parent_receipt" --require-prior-review "$parent_receipt"
+race_sibling="$(git -C "$VERSION_REPO" commit-tree "$race_head^{tree}" -p "$race_base" -m sibling)"
+race_reject nonancestor HEAD "$race_sibling" "head: $race_new_head" --continue-review "$parent_receipt"
+git -C "$VERSION_REPO" update-ref HEAD "$race_new_head"
+race_merge="$(git -C "$VERSION_REPO" commit-tree "$race_head^{tree}" -p "$race_next" -p "$race_head" -m merge)"
+race_reject parent-base "$race_ref" "$race_merge" "base-oid: $race_next" --continue-review "$parent_receipt"
+git -C "$VERSION_REPO" update-ref "$race_ref" "$race_next"
+race_reject changed "$race_ref" "$race_merge" "base-oid: $race_next"
 
 echo "== 結果 =="
 echo "PASS: $PASS"

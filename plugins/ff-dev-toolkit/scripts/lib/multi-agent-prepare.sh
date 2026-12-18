@@ -326,7 +326,7 @@ create_fixed_diff() {
   local target="${OUTPUT_DIR}/.fixed-diff"
   # get_diff_content は STAGED_DIFF を見て --staged 実行を切り替える（adapter-common）。
   # 同じプロセス内の変数なので、ここでの呼び出しにもそのまま効く。
-  if ! output_artifact capture .fixed-diff get_diff_content "$BASE_BRANCH"; then
+  if ! output_artifact capture .fixed-diff get_diff_content "${RESUME_BASE_OID:-$BASE_BRANCH}"; then
     echo "ERROR: cannot capture this run's diff: ${target}" >&2
     echo "       Every task must review the same bytes; refusing to let each adapter" >&2
     echo "       compute its own diff instead." >&2
@@ -505,7 +505,7 @@ capture_baseline_and_fix_diff() {
   if [[ "$REVIEW_EVIDENCE" == true ]]; then
     REVIEW_EVIDENCE_START="${OUTPUT_DIR}/.evidence-start.$$.json"
     local evidence_args=(begin --file "$REVIEW_EVIDENCE_START" --output "$OUTPUT_DIR"
-      --base "$BASE_BRANCH" --plan "${FULL_EXECUTION_PLAN:-$EXECUTION_PLAN}" --main "${REVIEW_MAIN:-}")
+      --base "$BASE_BRANCH" --base-oid "$RESUME_BASE_OID" --plan "${FULL_EXECUTION_PLAN:-$EXECUTION_PLAN}" --main "${REVIEW_MAIN:-}")
     # 自動取得した Issue / PR の文脈は毎回取り直すので、次の巡へ引き継ぐのは明示された説明文だけ
     # （DESCRIPTION に取得分は入らない。Issue の非目標を呼び出し側の境界として引き継がない）。
     [[ "$DESCRIPTION_EXPLICIT" != true ]] || evidence_args+=("--description=$DESCRIPTION")

@@ -80,9 +80,12 @@
 #
 # ## 出力チャネルと抜け道
 #
-# glob / equals と同じ呼び出しの直前代入が示す一覧scalarは deny。値不明scalarは警告。
-# systemMessage はエージェントへ届かないので、同じ hook を PostToolUse（Bash）にも登録し、
-# scalar だけを `hookSpecificOutput.additionalContext` で実行後に返す（止めない）。
+# glob / equals と同じ呼び出しの直前代入が示す一覧scalarは deny。値不明scalarは利用者の画面に出さない
+# （Issue `#3279`。実値を見ないと対応の要否を決められず、`for d in a b; do grep x $d; done` のような
+# 正常な呼び出しでも、新しいセッション（とサブエージェント）の初回ごとに利用者が作業を止めて警告の意味を
+# 調べることになっていた）。エージェントへは、
+# 同じ hook を PostToolUse（Bash）にも登録し、scalar だけを `hookSpecificOutput.additionalContext` で
+# 実行後に返す（止めない）。
 # 追加検出の契約は tests/lib/zsh-expansion-guard.sh。deny の JSON を組み立てる jq が失敗したら黙って許可に
 # 落とさず、exit 2 + stderr のブロック経路へ落とす。
 # 入力書き換えに対応した Claude hook 環境では、nomatch と equals（`=` だけの語）の書き換え案が
@@ -93,7 +96,10 @@
 # （Issue `#2491`。他の権限モードでは、書き換え後の入力の各文に権限ルールが当たり、read-only の一覧に無い setopt が
 # 承認待ち・拒否を増やすので付けない）。位置引数（`$1`）だけの呼び出しは既存の scalar 検出が数えないので付かない。書き換えた呼び出しの scalar は
 # 警告せず、PostToolUse も scalar を返さない（最初の文が setopt SH_WORD_SPLIT の呼び出しは zsh-expansion-guard.sh が
-# scalar の対象から外す）。入力書き換えに対応しない環境（Codex / grok / 対応前の Claude Code）は従来の警告・deny のまま。
+# scalar の対象から外す）。入力書き換えに対応しない環境（Codex / grok / 対応前の Claude Code）と他の権限モードは、
+# 値不明 scalar を PostToolUse の additionalContext で返すだけで、一覧値の scalar は deny のまま。返した文脈が
+# エージェントへ届くかはホストごとに違い、届かないホストでは値不明 scalar の通知はどこにも出ない
+# （docs/06-reference/HOST-PARITY.md §3 の zsh-expansion-guard 行。Codex は未実測、grok は発火しない）。
 # 同じ環境で、zsh が履歴修飾子として値を書き換える `$name:X`（`"$db:refs"` の `:r` など。引用の内外を問わない）を
 # `${name}:X` へ書き換える（Issue `#2756`。文を足さず語の綴りだけを変え、bash では同じ値になるので、権限判定の
 # 対象になる文が増える単語分割の前置と違い権限モードを問わない）。判定は
@@ -105,10 +111,10 @@
 # 従来どおり無出力で通す（修飾子だけでは deny しない）。zsh-expansion の ACK・無効化で止まる。
 # `bash <<'EOF'` へ包み直す案（Issue `#2491` の案 B）は採らない — 包んだ本文はホストの権限判定・安全確認が中身を
 # 読めない形になり、同じ集約入口の終了コードガードの bash -c 書き換えがホストの安全確認で拒否された実測がある。
-# 止めない通知（未引用 scalar の警告の systemMessage・PostToolUse の additionalContext・書き換えの通知）は、
+# 止めない通知（PostToolUse の未引用 scalar の additionalContext・書き換えの通知）は、
 # 種類ごとに同じセッション（hook 入力の session_id）・同じエージェント（agent_id、親は main）で最初の 1 回だけ出し、
 # 記録を ${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/notices/<session_id>/<agent_id|main>/ に置く（Issue `#2616`。deny と updatedInput は毎回同じ）。
-# permission_mode=bypassPermissions の Claude Code 環境では、未引用 scalar の警告の代わりに先頭へ `setopt SH_WORD_SPLIT; ` を付けた updatedInput を返す（別ガードの ACK が先頭にある呼び出しは除く）。
+# permission_mode=bypassPermissions の Claude Code 環境では、未引用 scalar をそのまま通す代わりに先頭へ `setopt SH_WORD_SPLIT; ` を付けた updatedInput を返す（別ガードの ACK が先頭にある呼び出しは除く）。
 #   - この呼び出しだけ通す: Bash ツールへ渡すコマンドの**先頭の語**を環境代入 `FF_ZSH_GLOB_ACK=1`（equals / scalar のみは `FF_ZSH_EXPANSION_ACK=1`）
 #     にする（前に別の環境代入・文があると無効。引用値の中や途中の文に現れるだけでも無効）。
 #     効く単位は Bash ツールの 1 呼び出しで、先頭に置けば改行で続く文にも効く（guard-exit-code.sh
@@ -182,9 +188,11 @@ case "${host_shell##*/}" in
 esac
 
 # ---- 止めない通知の頻度（Issue `#2616`） --------------------------------------------
-# 止めない通知（未引用 scalar の警告・書き換えの通知）は、通知の種類ごとに同じセッション（hook 入力の
-# session_id）で最初の 1 回だけ出す。PreToolUse の systemMessage も additionalContext も Claude Code の
-# CLI と Remote Control の画面に出るので、呼び出しごとに出すと画面を埋めて読み飛ばされる（ACE-2615-1）。
+# 止めない通知（PostToolUse の未引用 scalar の文脈・書き換えの通知）は、通知の種類ごとに同じセッション（hook 入力の
+# session_id）で最初の 1 回だけ出す。書き換えの通知（PreToolUse の systemMessage と additionalContext）は
+# Claude Code の CLI と Remote Control の画面に出るので、呼び出しごとに出すと画面を埋めて読み飛ばされる
+# （ACE-2615-1）。PostToolUse の scalar の文脈は、同じ注意をエージェントの文脈へ呼び出しごとに重ねないために
+# 絞る（画面に出るかは未実測）。
 # deny と updatedInput（書き換えそのもの）は頻度を絞らない。判定不能・helper 不在の通知（どれも
 # 「zsh 展開ガード:」で始まる）は壊れていることを隠さないよう毎回出す。
 # 出した記録は ${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/notices/<session_id>/<agent_id|main>/<種類>
@@ -194,7 +202,7 @@ esac
 # 集約入口（run-bash-hooks.sh）から呼ばれた回は、作った記録を FF_BASH_HOOKS_NOTICE_LOG へ 1 行ずつ渡す。
 # 集約入口は、通知を載せた JSON を deny 以外で出せなかった回（別のガードの deny・書き換えの競合・
 # 再検査の失敗・打ち切り）にその記録を消し、次の呼び出しで改めて出させる。
-# 同じプロセスで同じ種類をもう一度判定したとき（書き換えを諦めて deny・警告へ戻る経路）は同じ答えを返す。
+# 同じプロセスで同じ種類をもう一度判定したときは同じ答えを返す（1 回目に作った記録で 2 回目を黙らせない）。
 notice_key=""
 notice_key_read=0
 notice_decided=" "
@@ -234,7 +242,7 @@ notice_first() { # <種類> — 0: 出す / 1: このセッション（とエー
   return 0
 }
 
-# 同じホスト入口で equals/scalar も検出する。警告は既存 glob の deny と JSON を分断しない。
+# 同じホスト入口で equals/scalar も検出する。判定不能の通知は既存 glob の deny と JSON を分断しない。
 # equals の deny は入力書き換え（下の try_rewrite）を試すまで保留する（Issue `#2255`）。
 expansion_warning=""
 expansion_deny=""
@@ -243,7 +251,7 @@ rewrite_block_reason=""
 expansion_helper="${BASH_SOURCE[0]%/*}/../tests/lib/zsh-expansion-guard.sh"
 
 # ---- PostToolUse（Bash）: 未引用 scalar の警告をエージェントの文脈へ届ける ----------------
-# PreToolUse の systemMessage は利用者の画面にしか出ずエージェントへ届かない。同じ判定
+# 値不明の scalar は PreToolUse では何も出さない（利用者の画面へ出さない。Issue `#3279`）。同じ判定
 # （zsh-expansion-guard.sh。判定本体は二重化しない）を実行後に当て、scalar だけを
 # hookSpecificOutput.additionalContext で返す。glob / equals の停止は PreToolUse の担当なので
 # ここでは走らせない。実行は既に終わっているので、どの失敗経路でも止めない（fail-soft）:
@@ -301,12 +309,15 @@ else
   esac
   case "$missing_cmd" in *'$'*) expansion_warning='zsh 展開ガード: helper が不在で未検査です。ff-dev-toolkit を更新・復旧してください。' ;; esac
 fi
-# 未引用 scalar の警告（判定不能の通知ではない systemMessage）を、このセッションで出し済みなら落とす（Issue `#2616`）。
+# 未引用 scalar の検出（判定不能の通知ではない systemMessage）は利用者の画面へ出さない（Issue `#3279`）。
+# 値不明の変数は実値を見ないと対応の要否を決められず、引用の要らない正常な呼び出しでも毎回の初回に
+# 出ていた。エージェントへは PostToolUse の additionalContext が届ける。判定不能・helper 不在の通知
+# （「zsh 展開ガード:」で始まる）は、壊れていることを隠さないよう残す。
 # 呼ぶのは出力の直前だけにする — expansion_warning は単語分割の書き換えを試すかの合図も兼ねている。
-drop_shown_scalar_warning() {
+drop_scalar_warning() {
   case "$expansion_warning" in
     '' | 'zsh 展開ガード:'*) : ;;
-    *) notice_first zsh-scalar-screen || expansion_warning="" ;;
+    *) expansion_warning="" ;;
   esac
 }
 emit_expansion_warning() {
@@ -315,7 +326,7 @@ emit_expansion_warning() {
     printf '%s\n' "$expansion_deny"
     return
   fi
-  drop_shown_scalar_warning
+  drop_scalar_warning
   if [ -n "$expansion_warning" ]; then
     jq -n --arg m "$expansion_warning" '{systemMessage: $m}' || printf '%s\n' "$expansion_warning" >&2
   fi
@@ -369,7 +380,7 @@ esac
 
 deny() { # <reason>
   local out rc
-  drop_shown_scalar_warning
+  drop_scalar_warning
   out="$(jq -n --arg reason "$1" --arg warning "$expansion_warning" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}} + (if $warning != "" then {systemMessage: $warning} else {} end)' 2>/dev/null)"
   rc=$?
@@ -457,12 +468,12 @@ try_rewrite() {
     # bypassPermissions のときだけ — Claude Code は書き換え後の入力に権限ルールを当て、`;` で区切った各文に許可を
     # 求めるので、read-only の一覧に無い setopt を前置すると、他のモードでは承認なしで通っていた呼び出し
     # （`ls -la $TMPDIR` など）が毎回の承認待ち（dontAsk / claude -p では拒否）に変わる。欠落・他の値は付けない
-    # （従来の警告 / deny のまま。fail-safe）。既に付いている呼び出しと、別のガードの ACK（先頭の語であることが
+    # （値不明 scalar はそのまま通して PostToolUse の文脈だけで知らせ、一覧 scalar は deny。fail-safe）。既に付いている呼び出しと、別のガードの ACK（先頭の語であることが
     # 条件）を持つ呼び出しにも付けない — 前置すると ACK が先頭の語でなくなり、再検査でそのガードが止める。
     # 付けない回も glob / equals の引用の書き換えは続ける。
     case "$exp_hits" in *scalar*) split_on=1 ;; esac
     # 定義が読めない・空のときは前置しない。空文字を前置すると、引用の書き換えと同居した回に
-    # 「先頭に付けた」と出て scalar の警告が消える。引用の書き換えは続ける（上の「付けない回」）。
+    # 付けていない文を「先頭に付けた」と事実と違う通知が出る。引用の書き換えは続ける（上の「付けない回」）。
     if [ "$split_on" -eq 1 ] && [ -z "${FF_ZSH_WORD_SPLIT_PREFIX-}" ]; then
       split_on=0
     fi
@@ -611,16 +622,16 @@ EOF
   if [ -n "$mod_listed" ] && notice_first zsh-rewrite-modifier; then
     context="${context}zsh 修飾子ガード: zsh は \`\$name:r\` などの \`:\` + 1 文字を履歴修飾子として値へ当てる（\`\"\$db:refs\"\` は \`:r\` で拡張子を落とす）ため、bash と同じ値になる波括弧の形へ書き換える候補を作成しました（${mod_listed#、}）。次の呼び出しからは \`\${name}:\` の形で書いてください。"
   fi
-  # 書き換えを出せたときだけ expansion_warning を消す（jq が失敗して deny・警告へ戻る回は従来の警告を残す）
+  # 書き換えを出せたときだけ expansion_warning を消す（jq が失敗して deny へ戻る回は判定不能の通知を残す）
   if [ "$split_on" -eq 1 ]; then
-    # 前置で解消する未引用 scalar の警告は出さず、書き換えたことを利用者の画面へ知らせる
+    # 書き換えて入力を変えたことは利用者の画面へ知らせる（セッションで 1 回）
     warning_out=""
     if notice_first zsh-word-split; then
       context="${context}zsh 単語分割ガード: 未引用の名前付き変数（\${NAME} の形）を含む呼び出しを bash と同じ規則で単語分割させるため、呼び出しの先頭に ${FF_ZSH_WORD_SPLIT_PREFIX% } を付ける書き換え候補を作成しました（権限モードが bypassPermissions のときだけ付けます。位置引数の \$1 などだけを含む呼び出しには付きません。外す場合は先頭へ FF_ZSH_EXPANSION_ACK=1）。"
       warning_out="zsh 単語分割ガード: 未引用の変数を bash と同じ規則で単語分割させるため、呼び出しの先頭に ${FF_ZSH_WORD_SPLIT_PREFIX% } を付けました（書き換え候補。採用・実行は再検査と通常の権限判定に従います）。"
     fi
   else
-    drop_shown_scalar_warning
+    drop_scalar_warning
     warning_out="$expansion_warning"
   fi
   out="$(printf '%s' "$input" | jq -c --arg command "$rewritten" --arg context "$context" --arg warning "$warning_out" '
@@ -741,7 +752,7 @@ if [ "$rm_candidate" -eq 1 ]; then
   esac
 fi
 fi
-# 未引用 scalar の警告だけの呼び出しも、単語分割の書き換え（Issue `#2491`）を試すために先へ進める。
+# 未引用 scalar の検出だけの呼び出しも、単語分割の書き換え（Issue `#2491`）を試すために先へ進める。
 # 修飾子の候補だけの呼び出しも、`${name}:` への書き換え（Issue `#2756`）を試すために進める（書き換えられなければ従来どおり無出力）。
 [ -n "$hits" ] || [ -n "$rm_hits" ] || [ "$mod_candidate" -eq 1 ] || [ -n "$expansion_deny" ] || [ -n "$expansion_warning" ] || exit 0
 
@@ -804,8 +815,9 @@ if [ -n "$expansion_deny" ]; then
   expansion_warning=""
   exit 0  # EXIT trap が保留した deny を出す
 fi
-# glob の検出が無い（scalar の警告だけの）呼び出しは、書き換えられなかったら従来どおり警告だけを出す。
-[ -n "$hits" ] || exit 0  # EXIT trap が警告を出す
+# glob の検出が無い（scalar の検出だけの）呼び出しは、書き換えられなかったら EXIT trap に任せる
+# （値不明 scalar は画面へ出さないので、出るのは判定不能の通知だけ。Issue `#3279`）。
+[ -n "$hits" ] || exit 0  # EXIT trap が保留した deny・判定不能の通知を出す
 
 # ---- deny 文（検出した実値と書き換え案。最大 5 語） ---------------------------------
 listed=""

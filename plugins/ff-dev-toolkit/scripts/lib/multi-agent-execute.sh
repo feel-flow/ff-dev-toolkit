@@ -283,7 +283,19 @@ execute_tasks() {
       return 2
     fi
   fi
-  capture_baseline_and_fix_diff || return 2
+  if ! capture_baseline_and_fix_diff; then
+    # 先行・親証跡の検証が配布直前の照合より先に止まる場合も、過去の証跡ではなく
+    # この実行の初回照合から動いた ref を示す。元の停止理由はそのまま残す。
+    if [[ "$IN_GIT_REPO" == true && "$STAGED_DIFF" != true ]]; then
+      local start_head live_head live_base
+      start_head="$(resume_manifest_value "$RESUME_INPUT_MANIFEST" head)"
+      live_head="$(git -C "$REPO_ROOT" rev-parse --verify HEAD)" || live_head='(unresolved)'
+      live_base="$(git -C "$REPO_ROOT" rev-parse --verify "${BASE_BRANCH}^{commit}")" || live_base='(unresolved)'
+      [[ "$start_head" == "$live_head" ]] || echo "       head: $start_head -> $live_head" >&2
+      [[ "$RESUME_BASE_OID" == "$live_base" ]] || echo "       base-oid: $RESUME_BASE_OID -> $live_base" >&2
+    fi
+    return 2
+  fi
   prepare_resume_execution_plan || return 2
   clear_planned_outputs || return 2
   # 今回のプランに載っていない前回結果を退避する。プラン**全体**（resume で再利用へ
