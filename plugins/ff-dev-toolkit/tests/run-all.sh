@@ -797,6 +797,10 @@ else
     # dialect-fallback と同じ母集団・伏せ規則で plugin 配下の tracked shell を走査し、既存の分岐は
     # 縮小のみの基線（tests/env-branch-contract/baseline.tsv）で受ける。skip 経路なし。
     "$SCRIPT_DIR/env-branch-contract/verify.sh"
+    # コマンド置換・プロセス置換の本文に直接書いた CR の ANSI-C 引用を tracked shell ソース全体で
+    # 静的に止める（Issue `#3300`）。Git for Windows の bash はその本文を解析し直すときに CR を落とし、
+    # Linux の CI の振る舞いテストでは当たらない。字句の追跡が破綻したら検査不成立の赤。skip 経路なし。
+    "$SCRIPT_DIR/comsub-cr-escape/verify.sh"
     # Jev 判定アダプタ（scripts/jev/jev-judge.sh）と offline 評価ハーネス（jev-eval.sh）の
     # 契約。PATH 先頭の偽 curl で呼び出しの形（-K - で設定を stdin 経由・argv にキーを
     # 載せない）と HTTP ステータス種別ごとの終了コード・再試行・入力不正の不送信・

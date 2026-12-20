@@ -13,6 +13,13 @@ for LANE in codex-cli grok-cli antigravity-cli; do
   else
     bad "--delegate-to-host=${LANE} が handoff しない: rc=${RUN_RC} / $(tail -3 "$RUN_ERR" | tr '\n' ' ')"
   fi
+  # ID からの解決は Claude Code の transcript 配置にしか無い。他ホストの案内は transcript のパスのまま（Issue `#3293`）
+  if grep -qF -- '--extract-subagent-response <transcript.jsonl> --output-file <output-file>' "$RUN_ERR" \
+     && ! grep -qF -- '--agent-id' "$RUN_ERR"; then
+    ok "--delegate-to-host=${LANE} の取り出し案内は transcript のパスを示し、--agent-id を示さない"
+  else
+    bad "--delegate-to-host=${LANE} の取り出し案内が transcript のパスでない: $(grep -F -- '--extract-subagent-response' "$RUN_ERR" | tr '\n' ' ')"
+  fi
   if [ "$LANE" = "antigravity-cli" ]; then
     run_ma "guard-${LANE}" --task review --cli "$LANE" --perspective code-review --base develop \
       --output-dir "$LOD" --resume

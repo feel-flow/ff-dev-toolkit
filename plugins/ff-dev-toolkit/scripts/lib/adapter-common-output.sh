@@ -516,7 +516,11 @@ delegate_task() { # <lane-id> <cli-display-name> <perspective> <prompt> <allowed
         echo "       Response file: ${response_file}" >&2
         echo "       Copying from <task-notification> turns '<', '>' and '&' into '&lt;', '&gt;' and '&amp;'." >&2
         echo "       Re-extract from the subagent transcript JSONL into ${response_file} with:" >&2
-        echo "         --extract-subagent-response <transcript.jsonl> --output-file ${response_file}" >&2
+        # Claude Code は ID で取り出す（Agent の output_file の形は OS で違う。Issue `#3293`）。
+        case "$lane" in
+          claude-code) echo "         --extract-subagent-response --agent-id <agentId> --output-file ${response_file}" >&2 ;;
+          *) echo "         --extract-subagent-response <transcript.jsonl> --output-file ${response_file}" >&2 ;;
+        esac
         echo "       then re-run as instructed by the handoff (with --resume, or without --resume under --require-prior-review / --continue-review); or pass --allow-html-entities if the entity reference is intentional." >&2
         return "$DELEGATION_HTML_ENTITY_EXIT_CODE"
       else

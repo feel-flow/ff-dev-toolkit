@@ -441,6 +441,56 @@ _ff_finish_security_record_cases() {
     bad "R12d: 解決できない --base で off が効いていない（rc=${RC}）: ${OUT} / ${ERR}"
   fi
 
+  # R12e〜R12g: 行単位のルータへ渡せないパス（CR・LF を含む）は判定不能で止め、普通の名前は判定する
+  # （Issue `#3300`）。制御文字のパスは作業ツリーへ書き出せない OS があるので、mktree と commit-tree で
+  # コミットだけを作り、HEAD を付け替えて測る（security-record はコミット間の差分しか読まない）。
+  # パスの値はコマンド置換の外で作る（Git for Windows の bash は置換の本文に直接書いた CR を落とす）。
+  # R12g は対照: 同じ組み立てで名前だけ普通にした回は判定でき（変更 1 件・該当なし）、R12e / R12f の
+  # 停止が組み立ての失敗ではないことを示す。Git Bash で直す前の判定器はこの回も unknown にしていた。
+  local sr_ctl_case sr_ctl_path sr_ctl_tree sr_ctl_head sr_ctl_seed sr_ctl_blob sr_ctl_prev
+  sr_ctl_prev="$(g -C "$sr_work" symbolic-ref -q HEAD)" || sr_ctl_prev=""
+  sr_ctl_seed="$(g -C "$sr_work" rev-parse origin/develop:seed.txt)" || sr_ctl_seed=""
+  sr_ctl_blob="$(printf 'ctl\n' | g -C "$sr_work" hash-object -w --stdin)" || sr_ctl_blob=""
+  for sr_ctl_case in R12e R12f R12g; do
+    case "$sr_ctl_case" in
+      R12e) sr_ctl_path=$'a\rb.md' ;;
+      R12f) sr_ctl_path=$'a\nb.md' ;;
+      R12g) sr_ctl_path='a-b.md' ;;
+    esac
+    sr_ctl_head=""
+    if [ -n "$sr_ctl_prev" ] && [ -n "$sr_ctl_seed" ] && [ -n "$sr_ctl_blob" ]; then
+      sr_ctl_tree="$( { printf '100644 blob %s\tseed.txt\0' "$sr_ctl_seed"; printf '100644 blob %s\t%s\0' "$sr_ctl_blob" "$sr_ctl_path"; } \
+        | g -C "$sr_work" mktree -z)" || sr_ctl_tree=""
+      [ -z "$sr_ctl_tree" ] || sr_ctl_head="$(g -C "$sr_work" commit-tree "$sr_ctl_tree" -p "$sr_base_oid" -m ctl)" || sr_ctl_head=""
+    fi
+    if [ -z "$sr_ctl_head" ] || ! g -C "$sr_work" update-ref --no-deref HEAD "$sr_ctl_head" >/dev/null 2>&1; then
+      bad "${sr_ctl_case}: 制御文字のパスのコミットを組み立てられない（fixture の不備）"
+      continue
+    fi
+    run_finish "$sr_work" security-record --body-file "$sr_body" --base origin/develop
+    if ! g -C "$sr_work" symbolic-ref HEAD "$sr_ctl_prev" >/dev/null 2>&1; then
+      bad "${sr_ctl_case}: HEAD を ${sr_ctl_prev} へ戻せない（後続のケースが別の理由で赤になる）"
+    fi
+    case "$sr_ctl_case" in
+      R12g)
+        if [ "$RC" -eq 0 ] && has_line "$OUT" "SECURITY_SENSITIVE=no" && has_line "$OUT" "SECURITY_RECORD_GATE=not-required" \
+          && ! has_line "$OUT" "SECURITY_DIFF=empty"; then
+          ok "R12g: 同じ組み立てで名前が普通のパスは判定できる（該当なし・rc 0）"
+        else
+          bad "R12g: 普通の名前のパスを判定できない（rc=${RC}）: ${OUT} / ${ERR}"
+        fi
+        ;;
+      *)
+        if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing" \
+          && has_text "$OUT" "SECURITY_UNKNOWN_REASON=変更ファイルを読めません"; then
+          ok "${sr_ctl_case}: 行単位で渡せないパス（$([ "$sr_ctl_case" = R12e ] && echo CR || echo LF)）は判定不能で止まる（rc 1）"
+        else
+          bad "${sr_ctl_case}: 制御文字を含むパスを判定不能にしていない（rc=${RC}）: ${OUT} / ${ERR}"
+        fi
+        ;;
+    esac
+  done
+
   # R13: 引数の誤り・ファイル不在は rc 2（判定不能）
   run_finish "$sr_work" security-record
   if [ "$RC" -eq 2 ] && has_text "$ERR" "--body-file"; then

@@ -272,6 +272,15 @@ o_deny "bash '$TEST_TMP/multi-review.sh' --resume" \
 rm -f "$TEST_TMP/multi-review.sh"
 o_silent "'$MULTI_AGENT' --extract-subagent-response='$O2948_TR' --output-file='$O2948_R1'" \
   "(o6c) 直接実行・= 形式の --extract-subagent-response も通す"
+# Issue `#3293`: Claude Code は取り出し元をエージェント ID で渡す。レビュー凍結中の取り出しを止めない
+o_silent "bash '$MULTI_AGENT' --extract-subagent-response --agent-id a0123456789abcdef --output-file '$O2948_R1' && bash '$MULTI_AGENT' --extract-subagent-response --agent-id=a0123456789abcdef --output-file='$O2948_R2'" \
+  "(o6c) --extract-subagent-response --agent-id <id> / --agent-id=<id> の取り出しを委譲レーン残存中でも通す"
+o_deny "bash '$MULTI_AGENT' --extract-subagent-response --agent-id a0123456789abcdef --output-file '$REPO/src/app.txt'" \
+  "(o6c) --agent-id 形でも --output-file が作業ツリー内なら deny する"
+o_deny "bash '$MULTI_AGENT' --extract-subagent-response --agent-id --output-file '$O2948_R1'" \
+  "(o6c) --agent-id の値が欠けた取り出しは判定不能として deny する"
+o_deny "bash '$MULTI_AGENT' --agent-id a0123456789abcdef --extract-subagent-response '$O2948_TR' --output-file '$O2948_R1'" \
+  "(o6c) --extract-subagent-response の直後にない --agent-id は未対応の引数として deny する"
 o_deny "bash '$MULTI_AGENT' --extract-subagent-response '$O2948_TR' --output-file '$REPO/src/app.txt'" \
   "(o6c) --output-file が作業ツリー内を指す --extract-subagent-response は deny する"
 o_deny "bash '$MULTI_AGENT' --extract-subagent-response '$O2948_TR' --output-file=~/app.txt" \

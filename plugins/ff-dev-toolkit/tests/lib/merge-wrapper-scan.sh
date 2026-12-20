@@ -132,8 +132,8 @@ ff_mw_parse_repo_spec() { # <spec> [<default_host>]
 
 # PR URL（https://<host>/<owner>/<repo>/pull/<N>[/...]）から "<host>\t<owner/repo>" を出力する。
 ff_mw_parse_pr_url() { # <url>
-  local u="${1-}" rest host owner repo tail
-  u="$(ff_mw_lower "${u//$'\r'/}")"
+  local u="${1-}" rest host owner repo tail cr=$'\r'
+  u="$(ff_mw_lower "${u//"$cr"/}")"
   case "$u" in
     https://*/pull/[0-9]* | http://*/pull/[0-9]*) ;;
     *) return 1 ;;

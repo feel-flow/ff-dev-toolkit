@@ -1524,12 +1524,31 @@ ws_judge_toolkit_extract() { # <script_args...> → 0=hit(deny), 1=safe(allow), 
           return $?
         fi
         next_val="$(unquote1 "$1")"
-        case "$next_val" in '' | -*)
-          undeterminable "multi-agent.sh --extract-subagent-response の値が不正（${1}）"
-          return $? ;;
+        # 取り出し元は直後の 1 つ: `--agent-id <id>` / `--agent-id=<id>`（Claude Code。Issue `#3293`）か
+        # transcript のパス。ID は読み取り元の指定で書き込み先ではないので、値の存在だけを確かめる。
+        case "$next_val" in
+          --agent-id)
+            if [ "$#" -lt 2 ]; then
+              undeterminable "multi-agent.sh --agent-id の引数が不足している"
+              return $?
+            fi
+            case "$(unquote1 "$2")" in '' | -*)
+              undeterminable "multi-agent.sh --agent-id の値が不正（${2}）"
+              return $? ;;
+            esac
+            shift 2
+            ;;
+          --agent-id=?*)
+            shift
+            ;;
+          '' | -*)
+            undeterminable "multi-agent.sh --extract-subagent-response の値が不正（${1}）"
+            return $? ;;
+          *)
+            shift
+            ;;
         esac
         seen_src=$((seen_src + 1))
-        shift
         ;;
       --extract-subagent-response=?*)
         seen_src=$((seen_src + 1))

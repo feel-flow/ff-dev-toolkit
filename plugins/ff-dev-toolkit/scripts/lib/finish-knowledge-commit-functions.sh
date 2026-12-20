@@ -165,7 +165,7 @@ kc_probe() {
 # 未登録の外部 Git ホスト（例: GitLab）へ GH_ENTERPRISE_TOKEN 等を送らないため、
 # github.com / *.ghe.com / 明示 GH_HOST / gh の hosts.yml 登録ホスト以外は拒否する。
 _kc_is_trusted_gh_host() { # <host>
-  local host_lc gh_host_lc cfg_dir hosts_file=""
+  local host_lc gh_host_lc cfg_dir hosts_file="" cr=$'\r'
   host_lc="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   [[ -n "$host_lc" ]] || return 1
   case "$host_lc" in
@@ -174,7 +174,7 @@ _kc_is_trusted_gh_host() { # <host>
     [a-z0-9]*.ghe.com) return 0 ;;
   esac
   if [[ -n "${GH_HOST:-}" ]]; then
-    gh_host_lc="$(printf '%s' "${GH_HOST%$'\r'}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    gh_host_lc="$(printf '%s' "${GH_HOST%"$cr"}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
     [[ "$host_lc" == "$gh_host_lc" ]] && return 0
   fi
   if [[ -n "${GH_CONFIG_DIR:-}" ]]; then

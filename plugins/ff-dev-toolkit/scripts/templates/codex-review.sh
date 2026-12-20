@@ -334,9 +334,9 @@ select_cache_toolkit() { # <cache-root> <source> [<glob: 既定は */ff-dev-tool
 # ID 側の sed は LC_ALL=C、比較側は呼出元の locale を使う（同じ locale とは限らない）。
 # git は diff の既存前提。識別だけなので -w で object DB へ書かず、失敗や空出力は採用しない。
 normalized_content_id() {
-  local path="$1" digest
+  local path="$1" digest cr=$'\r'
   [ -f "$path" ] && [ -r "$path" ] || return 1
-  digest="$(LC_ALL=C sed $'s/\r$//' "$path" | git hash-object --stdin)" || return 1
+  digest="$(LC_ALL=C sed "s/${cr}\$//" "$path" | git hash-object --stdin)" || return 1
   [ -n "$digest" ] || return 1
   printf 'git-blob:%s\n' "$digest"
 }

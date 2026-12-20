@@ -127,9 +127,15 @@
 #                           spawns the CLI. See "Host delegation" below.
 #   --allow-html-entities   With --delegate-to-host, accept delegated .response.md containing
 #                           &lt; / &gt; / &amp; when literal HTML entities are intentional.
+#   --extract-subagent-response --agent-id <agentId> --output-file <path>
+#                           Claude Code: extract the final response of the subagent the Agent
+#                           tool launched as <agentId> in this session (CLAUDE_CODE_SESSION_ID)
+#                           from its subagents/agent-<agentId>.jsonl into <path>
+#                           (--agent-id=<agentId> also works).
 #   --extract-subagent-response <transcript.jsonl> --output-file <path>
 #                           Extract a subagent's final response unmodified from transcript JSONL
-#                           into <path> (Claude / Antigravity / Grok / Codex) instead of <task-notification>.
+#                           into <path> instead of <task-notification>. The form for Antigravity /
+#                           Grok / Codex; with Claude Code it still reads a subagents/*.jsonl path.
 #   --dry-run               Show plan without executing
 #   --print-reviewers       Print the resolved review pair (main / sub / sources) plus
 #                           cross_review and its source as key=value lines, then exit

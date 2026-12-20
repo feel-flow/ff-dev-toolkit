@@ -674,7 +674,7 @@ print_failure_advice() {
       echo "     🚫 ${task} — delegated response contains an HTML entity reference (&lt; / &gt; / &amp;) and was NOT adopted." >&2
       echo "        Left intact at: ${entity_resp}" >&2
       echo "        Re-extract from the subagent transcript JSONL into that path (do not copy from <task-notification>):" >&2
-      echo "          bash $(shell_quote "${SCRIPT_DIR}/multi-agent.sh") --extract-subagent-response <transcript.jsonl> --output-file $(shell_quote "$entity_resp")" >&2
+      echo "          bash $(shell_quote "${SCRIPT_DIR}/multi-agent.sh") --extract-subagent-response $(delegation_extract_source_hint "$cli") --output-file $(shell_quote "$entity_resp")" >&2
       if [[ "$evidence_lineage" == true ]]; then
         echo "        Then re-run in the same output directory, or pass --allow-html-entities if intentional:" >&2
       else

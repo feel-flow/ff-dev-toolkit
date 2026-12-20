@@ -417,6 +417,11 @@ ALLOW_HTML_ENTITIES=false
 EXTRACT_MODE=false
 EXTRACT_SUBAGENT_RESPONSE=""
 EXTRACT_OUTPUT_FILE=""
+# `--extract-subagent-response --agent-id <id>` の <id>（Claude Code の Agent が返すエージェント ID）。
+# 取り出し元はスクリプトが CLAUDE_CODE_SESSION_ID のセッションの subagents/agent-<id>.jsonl へ
+# 自分で解決する。ホストが返す output_file は OS で形が違う（macOS / Linux は symlink、Windows の
+# デスクトップ版は 0 バイトの通常ファイル）ので、親にパスを選ばせない（Issue `#3293`）。
+EXTRACT_AGENT_ID=""
 
 # 同じ output-dir を使う別 orchestrator との排他。成果物は run-id で分離せず、利用者が
 # 従来どおり固定パスから読める契約を保つ代わりに、1 output-dir = 1 active run とする。
@@ -528,7 +533,7 @@ print_archive_recovery() { # [critical]: do not advertise a bare operation for k
 }
 
 parse_args() {
-  local archive_conflict="" extract_conflict="" option expect_extract_arg=""
+  local archive_conflict="" extract_conflict="" option expect_extract_arg="" extract_flag_seen=false
   POSITIONAL_PR=""
   for option in "$@"; do
     case "$option" in
@@ -536,6 +541,14 @@ parse_args() {
         archive_conflict="$option" ;;
     esac
     if [[ -n "$expect_extract_arg" ]]; then
+      # `--extract-subagent-response --agent-id <id>`: 取り出し元はパスではなく ID。
+      # --agent-id を値として読み飛ばすと、<id> が単独操作の衝突に数えられる。
+      if [[ "$expect_extract_arg" == --extract-subagent-response ]]; then
+        case "$option" in
+          --agent-id) expect_extract_arg="$option"; continue ;;
+          --agent-id=*) expect_extract_arg=""; continue ;;
+        esac
+      fi
       expect_extract_arg=""
       continue
     fi
@@ -629,23 +642,50 @@ parse_args() {
         shift ;;
       --allow-html-entities) ALLOW_HTML_ENTITIES=true; shift ;;
       --extract-subagent-response)
-        if [[ -n "$EXTRACT_SUBAGENT_RESPONSE" ]]; then
+        if [[ "$extract_flag_seen" == true ]]; then
           echo "ERROR: --extract-subagent-response may be specified only once." >&2
           exit 2
         fi
-        if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
-          echo "ERROR: --extract-subagent-response requires a <transcript.jsonl> path (use ./path if the filename begins with '-')." >&2
-          exit 2
-        fi
-        EXTRACT_MODE=true; EXTRACT_SUBAGENT_RESPONSE="$2"; shift 2 ;;
+        extract_flag_seen=true
+        EXTRACT_MODE=true
+        # 取り出し元は直後の 1 つ: `--agent-id <id>`（Claude Code）か <transcript.jsonl>（その他のホスト）。
+        case "${2:-}" in
+          --agent-id)
+            if [[ $# -lt 3 || -z "${3:-}" || "${3:-}" == -* ]]; then
+              echo "ERROR: --agent-id requires the <agentId> the Agent tool returned." >&2
+              exit 2
+            fi
+            EXTRACT_AGENT_ID="$3"; shift 3 ;;
+          --agent-id=*)
+            EXTRACT_AGENT_ID="${2#--agent-id=}"
+            [[ -n "$EXTRACT_AGENT_ID" ]] || { echo "ERROR: --agent-id requires the <agentId> the Agent tool returned." >&2; exit 2; }
+            shift 2 ;;
+          *)
+            if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+              echo "ERROR: --extract-subagent-response requires --agent-id <agentId> (Claude Code) or a <transcript.jsonl> path (use ./path if the filename begins with '-')." >&2
+              exit 2
+            fi
+            EXTRACT_SUBAGENT_RESPONSE="$2"; shift 2 ;;
+        esac ;;
       --extract-subagent-response=*)
-        if [[ -n "$EXTRACT_SUBAGENT_RESPONSE" ]]; then
+        if [[ "$extract_flag_seen" == true ]]; then
           echo "ERROR: --extract-subagent-response may be specified only once." >&2
           exit 2
         fi
+        extract_flag_seen=true
         EXTRACT_MODE=true; EXTRACT_SUBAGENT_RESPONSE="${1#--extract-subagent-response=}"
         [[ -n "$EXTRACT_SUBAGENT_RESPONSE" ]] || { echo "ERROR: --extract-subagent-response requires a <transcript.jsonl> path." >&2; exit 2; }
         shift ;;
+      --agent-id|--agent-id=*)
+        # 単独の --agent-id は受けない。取り出し元の指定は --extract-subagent-response の直後に置く
+        # 1 か所だけにして、ガード（review-write-scan.sh）の字句判定と同じ文法に保つ。
+        if [[ "$extract_flag_seen" == true ]]; then
+          # 取り出し元を受けた後の 2 つ目は位置違いではなく重複。原因どおりに名指しする。
+          echo "ERROR: --extract-subagent-response takes one source; pass --agent-id <agentId> (or a <transcript.jsonl>) only once." >&2
+          exit 2
+        fi
+        echo "ERROR: --agent-id must directly follow --extract-subagent-response (--extract-subagent-response --agent-id <agentId> --output-file <path>)." >&2
+        exit 2 ;;
       --output-file)
         if [[ -n "$EXTRACT_OUTPUT_FILE" ]]; then
           echo "ERROR: --output-file may be specified only once." >&2
@@ -695,12 +735,12 @@ parse_args() {
   done
 
   if [[ "$EXTRACT_MODE" == true ]]; then
-    if [[ -z "$EXTRACT_SUBAGENT_RESPONSE" || -z "$EXTRACT_OUTPUT_FILE" ]]; then
-      echo "ERROR: --extract-subagent-response requires both <transcript.jsonl> and --output-file <path>." >&2
+    if [[ ( -z "$EXTRACT_SUBAGENT_RESPONSE" && -z "$EXTRACT_AGENT_ID" ) || -z "$EXTRACT_OUTPUT_FILE" ]]; then
+      echo "ERROR: --extract-subagent-response requires --agent-id <agentId> (Claude Code) or <transcript.jsonl>, and --output-file <path>." >&2
       exit 2
     fi
     if [[ "$TASK_TYPE" != review || ( "${WRAPPER_ROUTE:-direct}" != direct && "${WRAPPER_ROUTE:-direct}" != none ) || -n "$POSITIONAL_PR" || -n "$extract_conflict" ]]; then
-      echo "ERROR: --extract-subagent-response is a standalone operation; pass only <transcript.jsonl> and --output-file <path>." >&2
+      echo "ERROR: --extract-subagent-response is a standalone operation; pass only --agent-id <agentId> (or <transcript.jsonl>) and --output-file <path>." >&2
       exit 2
     fi
     return 0

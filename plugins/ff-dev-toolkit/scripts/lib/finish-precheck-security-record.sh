@@ -11,7 +11,9 @@ fi
 # 作成前とマージ直前で同じコミット対から変更を列挙する。GitHub の files は
 # リネーム元を含まないので、件数を問わず Git で両側を確認する。
 ff_security_diff() { # <base OID> <head OID> → 呼び出し元の merge_base / files
-  local oid path
+  # CR と LF はコマンド置換の外で作る。Git for Windows の bash はコマンド置換の本文に直接書いた
+  # CR の ANSI-C 引用を空へ展開し、判定がすべてのパスに一致してしまう（Issue `#3300`）。
+  local oid path cr=$'\r' nl=$'\n'
   for oid in "$1" "$2"; do
     [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || return 1
   done
@@ -20,7 +22,7 @@ ff_security_diff() { # <base OID> <head OID> → 呼び出し元の merge_base /
   # 行単位のルータへ渡せないパスは判定不能。diff 失敗と空の成功を区別する。
   files="$(git -C "$repo_root" -c diff.relative=false diff -z --name-only --no-renames --ignore-submodules=none "$merge_base" "$2" -- 2>/dev/null |
     while IFS= read -r -d '' path; do
-      [[ "$path" != *$'\n'* && "$path" != *$'\r'* ]] || exit 1
+      [[ "$path" != *"$nl"* && "$path" != *"$cr"* ]] || exit 1
       printf '%s\n' "$path"
     done)" || return 1
 }

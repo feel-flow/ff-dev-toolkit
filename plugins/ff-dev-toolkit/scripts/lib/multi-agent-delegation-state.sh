@@ -361,7 +361,7 @@ argv_requests_extract() { # "$@"
     fi
     case "$a" in
       --) break ;;
-      --extract-subagent-response|--extract-subagent-response=*|--output-file|--output-file=*)
+      --extract-subagent-response|--extract-subagent-response=*|--output-file|--output-file=*|--agent-id|--agent-id=*)
         return 0 ;;
       --invocation-display|--wrapper-route|--task|--description|--github-input \
         |--config|--mode|--strategy|--cli|--exclude-cli|--perspective \
@@ -373,13 +373,34 @@ argv_requests_extract() { # "$@"
   return 1
 }
 
+# 委譲応答の取り出し元の書き方（レーン別）。Claude Code はエージェント ID だけを案内する —
+# Agent ツールが返す output_file は OS で形が違い（macOS / Linux は transcript への symlink、
+# Windows のデスクトップ版は 0 バイトの通常ファイル）、パスを親に選ばせると片方で必ず止まる
+# （Issue `#3293`）。ID からの解決は Claude Code の transcript 配置にしか無いので、他のホストは
+# 従来どおり transcript のパスを渡す。
+delegation_extract_source_hint() { # <lane>
+  case "${1:-claude-code}" in
+    claude-code) printf '%s' '--agent-id <agentId>' ;;
+    *) printf '%s' '<transcript.jsonl>' ;;
+  esac
+}
+
 print_delegation_step2_guidance() {
+  local lane="${DELEGATION_LANE:-claude-code}"
   echo "   2) Extract each subagent's final response from its transcript JSONL into the" >&2
   echo "      output-file bound at launch (do NOT copy from <task-notification> text," >&2
   echo "      which escapes <, > and & into &lt;, &gt; and &amp; that --resume refuses):" >&2
-  printf '      bash %s --extract-subagent-response <transcript.jsonl> --output-file <output-file>\n' "$(shell_quote "${SCRIPT_DIR}/multi-agent.sh")" >&2
-  echo "      (Claude Code Agent output_file symlinks into ~/.claude/projects/.../subagents/*.jsonl are resolved automatically;" >&2
-  echo "       for Antigravity, pass transcript_full.jsonl when transcript.jsonl truncates content/tool_calls.)" >&2
+  printf '      bash %s --extract-subagent-response %s --output-file <output-file>\n' \
+    "$(shell_quote "${SCRIPT_DIR}/multi-agent.sh")" "$(delegation_extract_source_hint "$lane")" >&2
+  case "$lane" in
+    claude-code)
+      echo "      (<agentId> is the ID the Agent tool returned at launch. The script finds this" >&2
+      echo "       session's subagents/agent-<agentId>.jsonl itself; do not pass the Agent output_file path.)" >&2
+      ;;
+    antigravity-cli)
+      echo "      (pass transcript_full.jsonl when transcript.jsonl truncates content/tool_calls.)" >&2
+      ;;
+  esac
   echo "      The subagent does not create or modify files." >&2
 }
 
@@ -388,11 +409,12 @@ run_extract_subagent_response() {
     echo "ERROR: --extract-subagent-response requires python3 on PATH." >&2
     return 1
   fi
-  python3 -I -B - "$EXTRACT_SUBAGENT_RESPONSE" "$EXTRACT_OUTPUT_FILE" <<'PY'
+  python3 -I -B - "$EXTRACT_SUBAGENT_RESPONSE" "$EXTRACT_OUTPUT_FILE" "${EXTRACT_AGENT_ID:-}" <<'PY'
 import errno
 import json
 import os
 import pathlib
+import re
 import stat
 import sys
 import tempfile
@@ -482,6 +504,93 @@ def resolve_allowed_transcript_symlink(link_path, original_target):
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         fail(f"refusing symlink target: {original_target}")
     return str(resolved), matched_root, matched_rel
+
+
+# Agent IDs and session IDs become path components below, so allow only characters that can
+# never form a separator, a parent reference or a Windows drive/stream marker (`/`, `\`, `..`, `:`).
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+AGENT_ID_PATH_FALLBACK = ("or pass that subagent's transcript path "
+                          "(<project>/<session>/subagents/agent-<agentId>.jsonl) instead of --agent-id")
+
+
+def same_directory(a, b):
+    # A case-insensitive file system (macOS APFS, Windows) can spell one directory two ways and
+    # realpath() keeps the spelling, so compare the directory itself before falling back to the text.
+    try:
+        return os.path.samefile(str(a), str(b))
+    except OSError:
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def resolve_agent_transcript(agent_id):
+    # Issue `#3293`: take the Claude Code agent ID and resolve <root>/<project>/<session>/subagents/
+    # agent-<id>.jsonl here, instead of trusting the Agent tool's output_file path, whose shape
+    # differs by OS (a symlink on macOS / Linux, a 0-byte regular file on the Windows desktop app).
+    # The lookup stays inside the parent session: an ID that exists only in another session fails.
+    if not SAFE_ID.fullmatch(agent_id):
+        fail(f"invalid agent id (letters, digits, '-' and '_' only): {agent_id!r}")
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session_id:
+        fail("--agent-id needs CLAUDE_CODE_SESSION_ID (Claude Code 2.1.132+ sets it in Bash tool commands); "
+             f"run this from the session that launched the subagent, {AGENT_ID_PATH_FALLBACK}")
+    if not SAFE_ID.fullmatch(session_id):
+        fail(f"invalid CLAUDE_CODE_SESSION_ID: {session_id!r}")
+    roots = []
+    for root in allowed_transcript_roots():
+        if not any(same_directory(root, r) for r in roots):
+            roots.append(root)
+    if not roots:
+        fail("no Claude Code transcript root found (~/.claude/projects or $CLAUDE_CONFIG_DIR/projects)")
+    leaf = f"agent-{agent_id}.jsonl"
+
+    def uninspectable(path, exc):
+        # Folding this into "not found" would misdirect the parent to its ID, and skipping it could
+        # hide the duplicate that makes the lookup ambiguous; stop and name the place instead.
+        fail(f"cannot inspect {path} while looking up agent id {agent_id}: {exc}; "
+             f"fix that entry, {AGENT_ID_PATH_FALLBACK}")
+
+    matches = []
+    for root in roots:
+        try:
+            entries = sorted(os.scandir(str(root)), key=lambda e: e.name)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            uninspectable(root, exc)
+        for entry in entries:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError as exc:
+                uninspectable(root / entry.name, exc)
+            rel = pathlib.Path(entry.name, session_id, "subagents", leaf)
+            try:
+                os.lstat(str(root / rel))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as exc:
+                uninspectable(root / rel, exc)
+            matches.append((root, rel))
+    searched = ", ".join(str(r / "*" / session_id / "subagents" / leaf) for r in roots)
+    if not matches:
+        fail(f"no subagent transcript for agent id {agent_id} in session {session_id} (searched: {searched}); "
+             f"pass the ID the Agent tool returned in this session, {AGENT_ID_PATH_FALLBACK}")
+    if len(matches) > 1:
+        found = ", ".join(str(r / rel) for r, rel in matches)
+        fail(f"agent id {agent_id} matches more than one transcript in session {session_id}: {found}")
+    root, rel = matches[0]
+    cand = root / rel
+    # The roots are already realpath()-resolved, so a symlink or (on Windows) a junction anywhere
+    # between the root and the file makes realpath differ. read_regular_utf8_confined() re-checks
+    # each component with O_NOFOLLOW where dir_fd is supported; Windows has no dir_fd, so this
+    # comparison is the component check there.
+    try:
+        real = os.path.realpath(str(cand))
+    except OSError:
+        fail(f"refusing symlink target: {cand}")
+    if os.path.normcase(real) != os.path.normcase(str(cand)):
+        fail(f"refusing symlink target: {cand}")
+    return root, rel, str(cand)
 
 
 def read_regular_utf8_confined(root_path, rel_path, display_path):
@@ -857,16 +966,26 @@ def extract_codex(rows):
 def main():
     transcript_path = sys.argv[1]
     output_path = sys.argv[2]
+    agent_id = sys.argv[3] if len(sys.argv) > 3 else ""
 
-    resolved_transcript, confined_root, confined_rel = check_non_symlink_ancestors(transcript_path, allow_target_symlink=True)
-    if confined_root is not None and confined_rel is not None:
+    if agent_id:
+        if transcript_path:
+            fail("pass either --agent-id or <transcript.jsonl>, not both")
+        confined_root, confined_rel, transcript_path = resolve_agent_transcript(agent_id)
         raw_jsonl = read_regular_utf8_confined(confined_root, confined_rel, transcript_path)
     else:
-        raw_jsonl = read_regular_utf8(resolved_transcript, transcript_path)
+        resolved_transcript, confined_root, confined_rel = check_non_symlink_ancestors(transcript_path, allow_target_symlink=True)
+        if confined_root is not None and confined_rel is not None:
+            raw_jsonl = read_regular_utf8_confined(confined_root, confined_rel, transcript_path)
+        else:
+            raw_jsonl = read_regular_utf8(resolved_transcript, transcript_path)
 
     lines = raw_jsonl.splitlines()
     if not lines:
-        fail(f"empty transcript: {transcript_path}")
+        # The Claude Code desktop app for Windows leaves the Agent tool's output_file empty (Issue
+        # `#3293`); point there instead of leaving the parent to guess at another path.
+        fail(f"empty transcript: {transcript_path} (if this is the Agent tool's output_file, "
+             "pass --extract-subagent-response --agent-id <agentId> instead)")
     rows = []
     for idx, line in enumerate(lines, 1):
         if not line.strip():

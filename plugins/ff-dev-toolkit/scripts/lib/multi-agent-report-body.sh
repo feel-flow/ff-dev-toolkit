@@ -199,7 +199,7 @@ append_plan_sections() {
           echo "adopted and this report regenerated."
         fi
         echo "Do NOT copy or transcribe from \`<task-notification>\` (it escapes \`<\`, \`>\`, \`&\` into HTML entities);"
-        echo "use \`--extract-subagent-response <transcript.jsonl> --output-file $(delegate_dir_for "$cli_name")/${perspective_name}.response.md\` instead."
+        echo "use \`--extract-subagent-response $(delegation_extract_source_hint "$cli_name") --output-file $(delegate_dir_for "$cli_name")/${perspective_name}.response.md\` instead."
         echo "Absence of a finding here means unchecked, not clean."
       elif [[ -n "$(lane_precheck_block "$cli_name")" && -n "$(skipped_task_cause "${cli_name}/${perspective_name}")" ]]; then
         # 起動前の確認で止めたが、主担当のみの完了にはならなかった回（主担当が未完走・fast 経路で
@@ -256,7 +256,7 @@ append_plan_sections() {
         echo "The delegated response at \`${entity_resp_path}\` contains an HTML entity"
         echo "reference (\`&lt;\`, \`&gt;\`, or \`&amp;\` — typically from copying \`<task-notification>\` text) and was left intact."
         echo "Re-extract from the subagent transcript JSONL into \`${entity_resp_path}\`"
-        echo "using \`--extract-subagent-response <transcript.jsonl> --output-file $(shell_quote "$entity_resp_path")\`, then re-run; or pass"
+        echo "using \`--extract-subagent-response $(delegation_extract_source_hint "$cli_name") --output-file $(shell_quote "$entity_resp_path")\`, then re-run; or pass"
         echo "\`--allow-html-entities\` if the entity reference is intentional."
       else
         echo "⚠️ No output produced by this task — the CLI failed before writing any"

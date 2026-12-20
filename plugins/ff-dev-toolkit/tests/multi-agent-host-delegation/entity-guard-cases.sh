@@ -62,6 +62,14 @@ run_entity_guard_cases() {
   else
     bad "AC5: pending integrated-report missing <task-notification> / --extract-subagent-response guidance"
   fi
+  # Issue `#3293`: on the claude-code lane the pending report's re-extract hint is the agent-ID form.
+  if [[ -f "$report_f" ]] \
+    && grep -qF -- '--extract-subagent-response --agent-id <agentId> --output-file' "$report_f" \
+    && ! grep -qF '<transcript.jsonl>' "$report_f"; then
+    ok "agent-id (pending report): the claude-code re-extract hint names only --agent-id <agentId>"
+  else
+    bad "agent-id (pending report): the claude-code re-extract hint is not the --agent-id form"
+  fi
 
   # AC 1: &lt; / &gt; / &amp; are refused on --resume, leaving .response.md and .request intact
   req_snap_dir="$area/req-snap"
@@ -101,6 +109,16 @@ EOF
       bad "AC1 (${e_char}): response/request mutated or adopted unexpectedly"
     fi
   done
+  # Issue `#3293`: every re-extract hint of the refusal on the claude-code lane (the advice, the
+  # adoption error and the REFUSED report section) is the agent-ID form, never a transcript path.
+  if grep -qF -- '--extract-subagent-response --agent-id <agentId> --output-file' "$RUN_ERR" \
+    && ! grep -qF '<transcript.jsonl>' "$RUN_ERR" \
+    && grep -qF -- '--extract-subagent-response --agent-id <agentId> --output-file' "$report_f" \
+    && ! grep -qF '<transcript.jsonl>' "$report_f"; then
+    ok "agent-id (refusal): the claude-code re-extract hints in stderr and the REFUSED report name only --agent-id <agentId>"
+  else
+    bad "agent-id (refusal): a claude-code re-extract hint is not the --agent-id form"
+  fi
 
   # AC 1 (--sequential --resume): sequential execution also refuses cleanly
   cat > "$resp_f" <<'EOF'
@@ -342,6 +360,13 @@ PY
   PROMPT_FILE=""
   RESPONSE_FILE=""
   run_ma eg-extract-adopt-launch --task review --mode cross-model --perspective code-review --base develop --cli claude-code --delegate-to-host --output-dir "$out_cl"
+  # Issue `#3293`: the claude-code handoff names only the agent-ID form, never a transcript / output_file path.
+  if grep -qF -- '--extract-subagent-response --agent-id <agentId> --output-file <output-file>' "$RUN_ERR" \
+    && ! grep -qF '<transcript.jsonl>' "$RUN_ERR" && ! grep -qF 'output_file symlinks' "$RUN_ERR"; then
+    ok "agent-id (claude-code handoff): step 2 guidance shows only --agent-id <agentId>"
+  else
+    bad "agent-id (claude-code handoff): step 2 guidance still points at a transcript path (rc=${RUN_RC})"
+  fi
   OUT_N=$((OUT_N + 1))
   ext_rc=0
   run_isolated PATH="$STUB_PATH" HOME="$TMP/home" \
@@ -449,6 +474,183 @@ PY
   else
     bad "AC4 (claude-symlink): failed to resolve CLAUDE_CONFIG_DIR transcript symlink (rc=${ext_rc})"
   fi
+
+  # Issue `#3293`: `--extract-subagent-response --agent-id <id>` resolves this session's
+  # subagents/agent-<id>.jsonl itself, so the parent never picks the host's output_file path
+  # (a symlink on macOS / Linux, a 0-byte regular file on the Windows desktop app).
+  # USERPROFILE mirrors HOME because Windows Python resolves Path.home() from it, and the host's
+  # CLAUDE_CONFIG_DIR is dropped so its real transcript tree never joins the lookup (a case that
+  # needs one passes CLAUDE_CONFIG_DIR=..., which env applies after the -u).
+  eg_run_agent_id() { # <label> [-u NAME | NAME=value]... -- <multi-agent args...>
+    local label="$1"
+    shift
+    local -a pre=(-u CLAUDE_CONFIG_DIR) envs=()
+    while [[ $# -gt 0 && "$1" != -- ]]; do
+      if [[ "$1" == -u ]]; then
+        pre+=("$1" "$2")
+        shift 2
+      else
+        envs+=("$1")
+        shift
+      fi
+    done
+    shift
+    OUT_N=$((OUT_N + 1))
+    ext_out="$TMP/out.${OUT_N}.${label}"
+    ext_err="$TMP/err.${OUT_N}.${label}"
+    ext_rc=0
+    run_isolated ${pre[@]+"${pre[@]}"} PATH="$STUB_PATH" HOME="$TMP/home" USERPROFILE="$TMP/home" \
+      ${envs[@]+"${envs[@]}"} FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" "$@" \
+      > "$ext_out" 2> "$ext_err" || ext_rc=$?
+  }
+  eg_expect_agent_id_refusal() { # <label> <rc> <stderr substring> [-u NAME | NAME=value]... -- <args...>
+    local label="$1" want_rc="$2" want_err="$3"
+    shift 3
+    rm -f "$bad_out"
+    eg_run_agent_id "$label" "$@"
+    if [[ "$ext_rc" -eq "$want_rc" ]] && [[ ! -e "$bad_out" ]] && grep -qF -- "$want_err" "$ext_err"; then
+      ok "agent-id negative (${label}): stopped rc=${ext_rc} without writing (${want_err})"
+    else
+      bad "agent-id negative (${label}): expected rc=${want_rc} + '${want_err}' and no output (got rc=${ext_rc}, err=$(tr '\n' ' ' < "$ext_err"))"
+    fi
+  }
+  # Real IDs: a 17-character agent ID and a UUID session ID.
+  local aid="a0123456789abcdef" aid_sess="5f0c2a8e-0b1d-4c3e-9a7f-2d6e8b4c1a90" aid_dir aid_tasks aid_out aid_path_out aid_eq_out
+  aid_dir="$TMP/home/.claude/projects/demo-proj/${aid_sess}/subagents"
+  aid_tasks="$area/aid-tasks"
+  mkdir -p "$aid_dir" "$aid_tasks"
+  cp "$fixtures/claude.jsonl" "$aid_dir/agent-${aid}.jsonl"
+  # Windows desktop shape: the Agent tool's output_file is a 0-byte regular file beside the session.
+  : > "$aid_tasks/${aid}.output"
+  aid_out="$area/out-aid-win.md"
+  eg_run_agent_id aid-win-path CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response "$aid_tasks/${aid}.output" --output-file "$aid_out"
+  if [[ "$ext_rc" -eq 1 ]] && [[ ! -e "$aid_out" ]] && grep -qF 'empty transcript' "$ext_err" \
+    && grep -qF -- '--extract-subagent-response --agent-id <agentId>' "$ext_err"; then
+    ok "agent-id (windows shape): the 0-byte output_file path stops at 'empty transcript' and points to --agent-id"
+  else
+    bad "agent-id (windows shape): the 0-byte output_file path did not stop with 'empty transcript' + the --agent-id hint (rc=${ext_rc})"
+  fi
+  eg_run_agent_id aid-win CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id "$aid" --output-file "$aid_out"
+  if [[ "$ext_rc" -eq 0 ]] && cmp -s "$aid_out" "$fixtures/claude.expected.md"; then
+    ok "agent-id AC1 (windows shape): --agent-id writes the response body with rc 0 beside a 0-byte output_file"
+  else
+    bad "agent-id AC1 (windows shape): --agent-id failed (rc=${ext_rc}, err=$(tr '\n' ' ' < "$ext_err"))"
+  fi
+  # macOS / Linux shape: the output_file is a symlink to the same transcript; the ID form writes the same bytes.
+  ln -s "$aid_dir/agent-${aid}.jsonl" "$aid_tasks/${aid}.link.output"
+  aid_path_out="$area/out-aid-sym-path.md"
+  aid_eq_out="$area/out-aid-sym-id.md"
+  eg_run_agent_id aid-sym-path CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response "$aid_tasks/${aid}.link.output" --output-file "$aid_path_out"
+  local aid_sym_rc="$ext_rc"
+  eg_run_agent_id aid-sym-id CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response "--agent-id=${aid}" --output-file "$aid_eq_out"
+  if [[ "$aid_sym_rc" -eq 0 && "$ext_rc" -eq 0 ]] && cmp -s "$aid_path_out" "$aid_eq_out" \
+    && cmp -s "$aid_eq_out" "$fixtures/claude.expected.md"; then
+    ok "agent-id AC2 (symlink shape): --agent-id=<id> writes the same body as the symlinked output_file path"
+  else
+    bad "agent-id AC2 (symlink shape): ID and symlink path forms differ (path rc=${aid_sym_rc}, id rc=${ext_rc})"
+  fi
+  # CLAUDE_CONFIG_DIR/projects is a transcript root too.
+  local aid_cfg_out="$area/out-aid-cfg.md"
+  mkdir -p "$cfg_dir/projects/demo-proj/sess-aid-cfg/subagents"
+  cp "$fixtures/claude.jsonl" "$cfg_dir/projects/demo-proj/sess-aid-cfg/subagents/agent-acfg000000000001.jsonl"
+  eg_run_agent_id aid-cfg CLAUDE_CONFIG_DIR="$cfg_dir" CLAUDE_CODE_SESSION_ID=sess-aid-cfg -- \
+    --extract-subagent-response --agent-id acfg000000000001 --output-file "$aid_cfg_out"
+  if [[ "$ext_rc" -eq 0 ]] && cmp -s "$aid_cfg_out" "$fixtures/claude.expected.md"; then
+    ok "agent-id (CLAUDE_CONFIG_DIR): --agent-id resolves under CLAUDE_CONFIG_DIR/projects/<project>/<session>/subagents"
+  else
+    bad "agent-id (CLAUDE_CONFIG_DIR): --agent-id failed under CLAUDE_CONFIG_DIR (rc=${ext_rc})"
+  fi
+  # ~/.claude/projects and CLAUDE_CONFIG_DIR/projects naming the same directory are one root, not an
+  # ambiguous pair (users who set CLAUDE_CONFIG_DIR=~/.claude would otherwise never resolve an ID).
+  local aid_same_out="$area/out-aid-same-root.md"
+  eg_run_agent_id aid-same-root CLAUDE_CONFIG_DIR="$TMP/home/.claude" CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id "$aid" --output-file "$aid_same_out"
+  if [[ "$ext_rc" -eq 0 ]] && cmp -s "$aid_same_out" "$fixtures/claude.expected.md"; then
+    ok "agent-id (same root twice): CLAUDE_CONFIG_DIR=~/.claude resolves the ID once instead of reporting it ambiguous"
+  else
+    bad "agent-id (same root twice): CLAUDE_CONFIG_DIR=~/.claude did not resolve (rc=${ext_rc}, err=$(tr '\n' ' ' < "$ext_err"))"
+  fi
+
+  # AC3: a missing ID, an ID from another session, and IDs that would leave the session all stop
+  # at the read boundary and write nothing.
+  mkdir -p "$TMP/home/.claude/projects/demo-proj/sess-other/subagents"
+  cp "$fixtures/claude.jsonl" "$TMP/home/.claude/projects/demo-proj/sess-other/subagents/agent-aother000000000001.jsonl"
+  eg_expect_agent_id_refusal aid-missing 1 'no subagent transcript for agent id' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id a9999999999999999 --output-file "$bad_out"
+  # A stale or foreign session still has a way out: the transcript path form.
+  if grep -qF 'transcript path (<project>/<session>/subagents/agent-<agentId>.jsonl) instead of --agent-id' "$ext_err"; then
+    ok "agent-id (not found): the refusal points to the transcript path form as the way out"
+  else
+    bad "agent-id (not found): the refusal does not point to the transcript path form"
+  fi
+  eg_expect_agent_id_refusal aid-other-session 1 'no subagent transcript for agent id' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id aother000000000001 --output-file "$bad_out"
+  local aid_bad_id aid_bad_n=0
+  for aid_bad_id in 'x/../../../sess-other/subagents/agent-aother000000000001' '..' 'a:b' 'a\b' '.hidden'; do
+    aid_bad_n=$((aid_bad_n + 1))
+    # The label names a log file, so keep only file-name characters of the unsafe ID.
+    # The number keeps IDs that sanitize alike ('a:b' and 'a\b') apart.
+    eg_expect_agent_id_refusal "aid-unsafe-id-${aid_bad_n}-${aid_bad_id//[^A-Za-z0-9_.-]/_}" 1 'invalid agent id' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+      --extract-subagent-response --agent-id "$aid_bad_id" --output-file "$bad_out"
+  done
+  # The second value starts with a valid prefix, so only a whole-value match refuses it.
+  local aid_bad_sess
+  for aid_bad_sess in '../demo-proj/sess-other' "${aid_sess}/../sess-other"; do
+    eg_expect_agent_id_refusal "aid-unsafe-session-${aid_bad_sess//[^A-Za-z0-9_.-]/_}" 1 'invalid CLAUDE_CODE_SESSION_ID' CLAUDE_CODE_SESSION_ID="$aid_bad_sess" -- \
+      --extract-subagent-response --agent-id aother000000000001 --output-file "$bad_out"
+  done
+  eg_expect_agent_id_refusal aid-no-session 1 'needs CLAUDE_CODE_SESSION_ID' -u CLAUDE_CODE_SESSION_ID -- \
+    --extract-subagent-response --agent-id "$aid" --output-file "$bad_out"
+  if grep -qF 'transcript path (<project>/<session>/subagents/agent-<agentId>.jsonl) instead of --agent-id' "$ext_err"; then
+    ok "agent-id (no session): the refusal points to the transcript path form as the way out"
+  else
+    bad "agent-id (no session): the refusal does not point to the transcript path form"
+  fi
+  # A symlinked subagents/ directory or agent file inside the session points outside it.
+  mkdir -p "$TMP/home/.claude/projects/demo-proj/sess-symdir" "$area/aid-outside"
+  cp "$fixtures/claude.jsonl" "$area/aid-outside/agent-asym000000000001.jsonl"
+  ln -s "$area/aid-outside" "$TMP/home/.claude/projects/demo-proj/sess-symdir/subagents"
+  eg_expect_agent_id_refusal aid-symlinked-subagents-dir 1 'refusing symlink target' CLAUDE_CODE_SESSION_ID=sess-symdir -- \
+    --extract-subagent-response --agent-id asym000000000001 --output-file "$bad_out"
+  ln -s "$fixtures/claude.jsonl" "$aid_dir/agent-alink00000000001.jsonl"
+  eg_expect_agent_id_refusal aid-symlinked-agent-file 1 'refusing symlink target' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id alink00000000001 --output-file "$bad_out"
+  # The same session under two project directories is ambiguous; do not pick one.
+  mkdir -p "$TMP/home/.claude/projects/demo-proj/sess-dup/subagents" "$TMP/home/.claude/projects/demo-proj2/sess-dup/subagents"
+  cp "$fixtures/claude.jsonl" "$TMP/home/.claude/projects/demo-proj/sess-dup/subagents/agent-adup000000000001.jsonl"
+  cp "$fixtures/claude.jsonl" "$TMP/home/.claude/projects/demo-proj2/sess-dup/subagents/agent-adup000000000001.jsonl"
+  eg_expect_agent_id_refusal aid-ambiguous 1 'matches more than one transcript' CLAUDE_CODE_SESSION_ID=sess-dup -- \
+    --extract-subagent-response --agent-id adup000000000001 --output-file "$bad_out"
+  # A place that cannot be inspected is not "absent": counting it as absent would hide a duplicate
+  # there and adopt the other transcript. A self-referencing session link fails with ELOOP (not
+  # ENOENT) even for root, so it stands in for any error other than "does not exist".
+  mkdir -p "$TMP/home/.claude/projects/demo-proj/sess-loop/subagents" "$TMP/home/.claude/projects/demo-proj2"
+  cp "$fixtures/claude.jsonl" "$TMP/home/.claude/projects/demo-proj/sess-loop/subagents/agent-aloop00000000001.jsonl"
+  ln -s sess-loop "$TMP/home/.claude/projects/demo-proj2/sess-loop"
+  eg_expect_agent_id_refusal aid-uninspectable 1 'cannot inspect' CLAUDE_CODE_SESSION_ID=sess-loop -- \
+    --extract-subagent-response --agent-id aloop00000000001 --output-file "$bad_out"
+  if grep -qF 'transcript path (<project>/<session>/subagents/agent-<agentId>.jsonl) instead of --agent-id' "$ext_err"; then
+    ok "agent-id (cannot inspect): the refusal points to the transcript path form as the way out"
+  else
+    bad "agent-id (cannot inspect): the refusal does not point to the transcript path form"
+  fi
+  # Argument shape: --agent-id only directly after --extract-subagent-response, one source, a non-empty ID.
+  eg_expect_agent_id_refusal aid-standalone 2 'must directly follow --extract-subagent-response' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --agent-id "$aid" --output-file "$bad_out"
+  eg_expect_agent_id_refusal aid-missing-value 2 '--agent-id requires' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id --output-file "$bad_out"
+  eg_expect_agent_id_refusal aid-empty-value 2 '--agent-id requires' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id= --output-file "$bad_out"
+  eg_expect_agent_id_refusal aid-and-path 2 '--extract-subagent-response may be specified only once' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id "$aid" --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$bad_out"
+  eg_expect_agent_id_refusal aid-duplicate 2 'takes one source' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id "$aid" --agent-id a9999999999999999 --output-file "$bad_out"
+  eg_expect_agent_id_refusal aid-conflict-resume 2 'standalone operation' CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+    --extract-subagent-response --agent-id "$aid" --output-file "$bad_out" --resume
 
   # Negative symlink checks: isolate each boundary with valid Claude transcript content and verify stderr says refusing symlink target
   eg_expect_symlink_refusal() {
@@ -595,7 +797,7 @@ PY
   python3 - "$PLUGIN_ROOT/scripts/lib/multi-agent-delegation-state.sh" "$rel_gen/same-mtime.response.md" "$rel_lane_dir" <<'PY' || eq_rc=$?
 import os, pathlib, sys
 src_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" <<'PY'\n"
+marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" \"${EXTRACT_AGENT_ID:-}\" <<'PY'\n"
 marker_end = "\nPY\n}"
 i = src_text.index(marker_start) + len(marker_start)
 j = src_text.index(marker_end, i)
@@ -630,7 +832,7 @@ PY
   python3 - "$PLUGIN_ROOT/scripts/lib/multi-agent-delegation-state.sh" "$area" "$fixtures/claude.jsonl" <<'PY' || confined_rc=$?
 import io, os, pathlib, sys
 src_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" <<'PY'\n"
+marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" \"${EXTRACT_AGENT_ID:-}\" <<'PY'\n"
 marker_end = "\nPY\n}"
 i = src_text.index(marker_start) + len(marker_start)
 j = src_text.index(marker_end, i)
@@ -662,6 +864,65 @@ PY
     ok "AC4 (claude-symlink confined): dir_fd + O_NOFOLLOW rejects intermediate symlink directory swap"
   else
     bad "AC4 (claude-symlink confined): confined read did not reject intermediate symlink (rc=${confined_rc})"
+  fi
+
+  # Issue `#3293`: Windows has no dir_fd, so the --agent-id resolver's own realpath comparison is the
+  # component check there. On POSIX the confined read above would also refuse, so call the resolver
+  # directly to keep that comparison measurable here.
+  local aid_real_rc=0
+  env -u CLAUDE_CONFIG_DIR HOME="$TMP/home" USERPROFILE="$TMP/home" CLAUDE_CODE_SESSION_ID=sess-symdir \
+    python3 - "$PLUGIN_ROOT/scripts/lib/multi-agent-delegation-state.sh" <<'PY' || aid_real_rc=$?
+import io, pathlib, sys
+src_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" \"${EXTRACT_AGENT_ID:-}\" <<'PY'\n"
+marker_end = "\nPY\n}"
+i = src_text.index(marker_start) + len(marker_start)
+j = src_text.index(marker_end, i)
+ns = {"__name__": "extract_unit"}
+exec(compile(src_text[i:j], sys.argv[1], "exec"), ns)
+
+buf = io.StringIO()
+orig_err = sys.stderr
+sys.stderr = buf
+try:
+    try:
+        ns["resolve_agent_transcript"]("asym000000000001")
+        raise AssertionError("expected the resolver to refuse a symlinked subagents/ directory")
+    except SystemExit as exc:
+        assert exc.code == 1, f"unexpected exit code: {exc.code}"
+finally:
+    sys.stderr = orig_err
+assert "refusing symlink target" in buf.getvalue(), f"unexpected stderr: {buf.getvalue()}"
+PY
+  if [[ "$aid_real_rc" -eq 0 ]]; then
+    ok "agent-id (resolver realpath): resolve_agent_transcript itself refuses a symlinked subagents/ directory"
+  else
+    bad "agent-id (resolver realpath): resolve_agent_transcript did not refuse a symlinked subagents/ directory (rc=${aid_real_rc})"
+  fi
+  # The transcript roots are deduplicated by the directory itself, not by its spelling: realpath()
+  # keeps the spelling on a case-insensitive file system (macOS), so one root could be counted twice
+  # and every ID reported ambiguous. A second name for one directory stands in for that here.
+  local aid_same_rc=0
+  mkdir -p "$area/aid-root-a" "$area/aid-root-b"
+  ln -s aid-root-a "$area/aid-root-alias"
+  python3 - "$PLUGIN_ROOT/scripts/lib/multi-agent-delegation-state.sh" "$area" <<'PY' || aid_same_rc=$?
+import pathlib, sys
+src_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+marker_start = "python3 -I -B - \"$EXTRACT_SUBAGENT_RESPONSE\" \"$EXTRACT_OUTPUT_FILE\" \"${EXTRACT_AGENT_ID:-}\" <<'PY'\n"
+marker_end = "\nPY\n}"
+i = src_text.index(marker_start) + len(marker_start)
+j = src_text.index(marker_end, i)
+ns = {"__name__": "extract_unit"}
+exec(compile(src_text[i:j], sys.argv[1], "exec"), ns)
+area = pathlib.Path(sys.argv[2])
+same = ns["same_directory"]
+assert same(area / "aid-root-a", area / "aid-root-alias"), "two names of one directory were counted as two roots"
+assert not same(area / "aid-root-a", area / "aid-root-b"), "two distinct directories were counted as one root"
+PY
+  if [[ "$aid_same_rc" -eq 0 ]]; then
+    ok "agent-id (root identity): same_directory compares the directory itself, not its spelling"
+  else
+    bad "agent-id (root identity): same_directory did not compare by directory identity (rc=${aid_same_rc})"
   fi
 
   link_dir="$area/sym-dir"
@@ -857,6 +1118,47 @@ SHIM
     else
       bad "AC4 (no-fchmod): failed without os.fchmod (rc=${ext_rc}, err=$(cat "$ext_err"))"
     fi
+
+    # Issue `#3293`: the Windows read path of --agent-id. Windows Python has no dir_fd, so the read
+    # falls back to read_regular_utf8 and the resolver's realpath comparison is the only check on the
+    # components between the root and the file. Empty os.supports_dir_fd to run that branch here.
+    local shim_no_dirfd="$area/py-shim-no-dirfd" marker_no_dirfd="$area/marker-no-dirfd" aid_nodirfd_out="$area/out-aid-no-dirfd.md"
+    mkdir -p "$shim_no_dirfd"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'set -euo pipefail\n'
+      printf "REAL_PY='%s'\n" "${real_py//$sq/$esc}"
+      printf "MARKER='%s'\n" "${marker_no_dirfd//$sq/$esc}"
+      cat <<'SHIM'
+if [[ "${1:-}" == "-I" && "${2:-}" == "-B" && "${3:-}" == "-" ]]; then
+  shift 3
+  exec "$REAL_PY" -I -B -c '
+import os, sys
+marker = sys.argv[1]
+rest = sys.argv[2:]
+src = sys.stdin.read()
+os.supports_dir_fd = set()
+with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+    mf.write("no-dirfd\n")
+sys.argv = ["<stdin>", *rest]
+exec(compile(src, "<extract-subagent-response>", "exec"), {"__name__": "__main__"})
+' "$MARKER" "$@"
+fi
+exec "$REAL_PY" "$@"
+SHIM
+    } > "$shim_no_dirfd/python3"
+    chmod +x "$shim_no_dirfd/python3"
+    eg_run_agent_id aid-no-dirfd PATH="$shim_no_dirfd:$STUB_PATH" CLAUDE_CODE_SESSION_ID="$aid_sess" -- \
+      --extract-subagent-response --agent-id "$aid" --output-file "$aid_nodirfd_out"
+    if [[ "$ext_rc" -eq 0 && -f "$marker_no_dirfd" ]] && cmp -s "$aid_nodirfd_out" "$fixtures/claude.expected.md"; then
+      ok "agent-id AC1 (no dir_fd, the Windows read path): --agent-id writes the response body with rc 0"
+    else
+      bad "agent-id AC1 (no dir_fd, the Windows read path): failed (rc=${ext_rc}, marker=$([[ -f "$marker_no_dirfd" ]] && echo yes || echo no), err=$(tr '\n' ' ' < "$ext_err"))"
+    fi
+    rm -f "$marker_no_dirfd"
+    eg_expect_agent_id_refusal aid-no-dirfd-symlinked-subagents-dir 1 'refusing symlink target' PATH="$shim_no_dirfd:$STUB_PATH" CLAUDE_CODE_SESSION_ID=sess-symdir -- \
+      --extract-subagent-response --agent-id asym000000000001 --output-file "$bad_out"
+    [[ -f "$marker_no_dirfd" ]] || bad "agent-id (no dir_fd): the symlinked subagents/ case did not run through the no-dir_fd shim"
 
     # 2) os.fchmod present on POSIX (Linux/macOS): verify 0600 mode (plain + permissive mkstemp)
     is_posix_fchmod=0

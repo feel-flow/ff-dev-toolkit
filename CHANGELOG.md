@@ -20,6 +20,15 @@
 
 ## [Unreleased]
 
+## [4.2.1] - 2026-12-21
+
+### 修正
+
+- Windows の Claude Code デスクトップ版で、委譲レビューの応答を取り出す `multi-agent.sh --extract-subagent-response` が `empty transcript` で止まる不具合を直しました。デスクトップ版の Agent ツールが返す出力ファイルは 0 バイトの通常ファイルで、応答の実体を指していません。Claude Code では出力ファイルのパスを渡さず、Agent ツールが返したエージェント ID を `--extract-subagent-response --agent-id ID --output-file PATH` の形で渡してください。スクリプトが今のセッション（`CLAUDE_CODE_SESSION_ID`）の `subagents/agent-ID.jsonl` を自分で探し、別のセッションの ID・存在しない ID・置き場の途中の symlink は何も書かずに止めます。権限などで調べられない置き場があるときも、見つからない扱いにせず理由を示して止めます。
+- 委譲時の案内（手順 2、HTML 実体参照で採用を断ったときの再取り出しの案内、統合レポートの未回収・採用拒否の節）も、Claude Code ではこの ID の形だけを示すようになりました。Codex CLI・grok CLI・Google Antigravity は従来どおり transcript のパスを渡します。macOS / Linux で出力ファイルの symlink を渡す従来の形も引き続き動きます。
+- Windows の Git Bash で `finish.sh precheck` が変更ファイルを 1 件も読めず、専用セキュリティゲートの要否を判定できずに止まる不具合を直しました。同じ形で CR を外せていなかった knowledge-commit の GH_HOST の照合とマージラッパーガードの PR URL の解析も直し、コマンド置換の中に CR を直接書いた形を止める検査を加えました。
+- 同じ直しで、導入先へ配置するレビューシムのテンプレート `scripts/templates/codex-review.sh` の内容も変わりました（診断用の内容 ID で CR を外す書き方だけで、振る舞いは変わりません）。シムの内容を pin している導入先は、toolkit 更新後に setup を再実行してシムを置き直し、pin（シムの内容ハッシュを固定するテストなど）を新しい内容へ更新してください。
+
 ## [4.2.0] - 2026-12-20
 
 ### 追加

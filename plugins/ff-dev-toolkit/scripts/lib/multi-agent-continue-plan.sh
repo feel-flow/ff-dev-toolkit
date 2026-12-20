@@ -170,9 +170,9 @@ resolve_continued_cli_unavailability() { # <cli> → sets CONTINUED_CLI_REASON
 build_continued_review_plan() {
   EXECUTION_PLAN=""
   CONTINUED_EVIDENCE_SHA256=""
-  local raw_out="" owners_out="" owners_rc=0 tab=$'\t' first_line=""
+  local raw_out="" owners_out="" owners_rc=0 tab=$'\t' first_line="" cr=$'\r'
   # Windows の Python が出す CRLF は行末の CR だけを落としてから照合する。
-  raw_out="$(run_review_evidence owners --file "$REVIEW_EVIDENCE_PARENT" --print-sha256 | sed $'s/\r$//')" || owners_rc=$?
+  raw_out="$(run_review_evidence owners --file "$REVIEW_EVIDENCE_PARENT" --print-sha256 | sed "s/${cr}\$//")" || owners_rc=$?
   if [[ "$owners_rc" -eq 0 && -n "$raw_out" ]]; then
     first_line="${raw_out%%$'\n'*}"
     if [[ "$first_line" =~ ^sha256:[0-9a-f]{64}$ && "$raw_out" == *$'\n'* ]]; then
