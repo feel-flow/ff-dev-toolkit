@@ -86,7 +86,7 @@ else
   bad "47-P: 文書として扱う拡張子の名簿が想定と違う: [${_chg_p_suffixes}]"
 fi
 _chg_p_full_missing=""
-for _chg_core in "tests/changed-select/" "hooks/hooks.json" "mcp/package.json" "mcp/package-lock.json"; do
+for _chg_core in "tests/changed-select/" "hooks/guard-credential-output.sh" "hooks/guard-checkout-restore.sh" "hooks/hooks.json" "mcp/package.json" "mcp/package-lock.json"; do
   if [ "$(printf '%s\n' "$_chg_plugin_list" | grep -cxF -- "$_chg_core")" -ne 1 ]; then
     _chg_p_full_missing="${_chg_p_full_missing:+${_chg_p_full_missing} }${_chg_core}"
   fi
@@ -111,7 +111,7 @@ if [ -z "$_chg_p_full_extra" ]; then
 else
   bad "47-P: ランナー・共有 lib が実行基盤の契約面の名簿に戻っている: ${_chg_p_full_extra}（ブラックボックス化を戻すなら ADR とこの検査を改める）"
 fi
-for _chg_core in ".github/workflows/" ".github/actions/"; do
+for _chg_core in ".github/workflows/" ".github/actions/" "scripts/release-dev-toolkit.sh" "scripts/sync-dev-toolkit-to-public.sh"; do
   if [ "$(printf '%s\n' "$_chg_repo_list" | grep -cxF -- "$_chg_core")" -ne 1 ]; then
     _chg_p_full_missing="${_chg_p_full_missing:+${_chg_p_full_missing} }${_chg_core}"
   fi

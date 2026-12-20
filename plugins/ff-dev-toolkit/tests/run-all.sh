@@ -138,7 +138,7 @@
 #   - 交差が 0 件なら「何も回さない緑」にせず、登録照合（メタ検査）だけを実行したことを
 #     `suites: selected=0 registered=N` として明示する
 # 「多く回す」の例外は 2 つ:
-#   - 依存を宣言した suite は、字面に出ていても宣言に当たらない変更では選ばない（宣言と実際の参照の照合を
+#   - 依存を宣言した suite は、直接入力の宣言に当たらない変更では選ばない（宣言と実際の参照の照合を
 #     条件にする。ADR-096）
 #   - このランナーからは環境に関係なく常に suite ごと skip する suite（CHANGED_NEVER_RUN_SUITES。公開同期の
 #     直前にだけ明示起動する公開検査）は、選択の条件に当たっても選択に入れず、外したことを 1 行で名乗る。
@@ -1998,7 +1998,6 @@ MISS_PROBE_BASELINE=(
   multi-agent-skip-poisoned-cli
   no-hardcoded-model
   plugin-description-enumeration-selftest
-  plugin-root-contract
   plugin-version-check
   public-dependabot-health
   release-required-selftest
@@ -2948,6 +2947,8 @@ fi
 CHANGED_FULL_PLUGIN_PATHS=(
   "tests/changed-select/"
   "hooks/hooks.json"
+  "hooks/guard-credential-output.sh"
+  "hooks/guard-checkout-restore.sh"
   "mcp/package.json"
   "mcp/package-lock.json"
   # 時間予算（Issue `#3005`）の基線と判定 CLI は、全 suite の判定に効く。基線だけを縮める変更を
@@ -2961,6 +2962,8 @@ CHANGED_FULL_PLUGIN_NONSHELL_DIRS=(
 )
 # リポジトリルートからの相対パス:
 CHANGED_FULL_REPO_PATHS=(
+  "scripts/release-dev-toolkit.sh"
+  "scripts/sync-dev-toolkit-to-public.sh"
   ".github/workflows/"
   ".github/actions/"
 )

@@ -36,7 +36,7 @@ validate_delegation_storage_paths() {
   if [[ -L "$DELEGATION_STATE_DIR" || ( -e "$DELEGATION_STATE_DIR" && ! -d "$DELEGATION_STATE_DIR" ) ]]; then
     delegation_state_error "unsafe state directory: ${DELEGATION_STATE_DIR}"; return 1
   fi
-  for file in metadata manifest invocation unadopted; do
+  for file in metadata manifest invocation unadopted external-results; do
     path="${DELEGATION_STATE_DIR}/${file}"
     if [[ -L "$path" || ( -e "$path" && ( ! -f "$path" || ! -r "$path" ) ) ]]; then
       delegation_state_error "unsafe or unreadable state file: ${path}"; return 1
@@ -303,6 +303,53 @@ invocation-hash=$(printf '%s\n' "$invocation" | git hash-object --stdin)"
   write_delegation_state_file invocation "$invocation" || return 1
   write_delegation_state_file unadopted "$DELEGATION_UNADOPTED_NOTES" || return 1
   write_delegation_state_file metadata "$metadata" || return 1
+}
+
+# exit 3 になった直前の継続だけを対象にする。先行レビューの順序を
+# 証明する回は従来どおり全レーンを起動する。
+save_continuation_results() {
+  [[ -n "$REVIEW_EVIDENCE_PARENT" && -z "$REVIEW_EVIDENCE_PRIOR" ]] || return 0
+  # base 前進で委譲世代だけを維持した回を、以前の base での実行として記録しない。
+  [[ "$DELEGATION_STATE_NEW" == true || "$DELEGATION_PREVIOUS_MANIFEST" == "$RESUME_INPUT_MANIFEST" ]] || return 0
+  local entry cli persp digest results=''
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    cli="${entry%%:*}"
+    persp="${entry#*:}"
+    task_is_delegated "$cli" && continue
+    ff_review_output_regular "$OUTPUT_DIR/$cli/$persp.md" || continue
+    # 完了を明示したヘッダーだけを記録する。本文中の例示は判定に使わない。
+    awk '/^$/ { exit } /^<!-- Status: / { n++; ok=($0 == "<!-- Status: complete -->") }
+         END { exit (n == 1 && ok) ? 0 : 1 }' "$OUTPUT_DIR/$cli/$persp.md" || continue
+    digest="$(git hash-object --no-filters "$OUTPUT_DIR/$cli/$persp.md")" || continue
+    results+="${DELEGATION_GENERATION}:${RESUME_IDENTITY}:${CONTINUATION_CARRYOVER_HASH}:${entry}:${digest}"$'\n'
+  done <<< "$FULL_EXECUTION_PLAN"
+  write_delegation_state_file external-results "$results"
+}
+
+continuation_responses_ready() {
+  local entry cli persp found=false
+  [[ "$DELEGATE_TO_HOST" == true && -n "$REVIEW_EVIDENCE_PARENT" && -z "$REVIEW_EVIDENCE_PRIOR" &&
+     "${FF_REVIEW_RERUN_EXTERNAL:-0}" == 0 && "$DELEGATION_STATE_NEW" == false &&
+     "$DELEGATION_PREVIOUS_MANIFEST" == "$RESUME_INPUT_MANIFEST" ]] || return 1
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    cli="${entry%%:*}"
+    persp="${entry#*:}"
+    task_is_delegated "$cli" || continue
+    delegated_response_waiting "$cli" "$persp" || return 1
+    [[ -f "$(delegate_dir_for "$cli")/$persp.request" ]] || return 1
+    found=true
+  done <<< "$FULL_EXECUTION_PLAN"
+  [[ "$found" == true ]]
+}
+
+continuation_external_advice() {
+  if [[ -n "$REVIEW_EVIDENCE_PRIOR" ]]; then
+    echo "Every non-delegated task runs again to preserve the prior review order."
+  else
+    echo "Completed external tasks with unchanged inputs and verified outputs are reused. Set FF_REVIEW_RERUN_EXTERNAL=1 to run them again."
+  fi
 }
 
 argv_requests_extract() { # "$@"

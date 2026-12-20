@@ -344,8 +344,8 @@ BODY
   hs2b_c="$(g -C "$hs2b_work" rev-parse HEAD)"
   ( cd "$hs2b_work" && env -u FF_DEV_TOOLKIT_ROOT -u CLAUDE_PLUGIN_ROOT -u GROK_PLUGIN_ROOT \
       bash "$PLUGIN_ROOT/scripts/record-gate-head.sh" --gate tests/run-all.sh --status pass --mode fast >/dev/null )
-  jq --arg h "$hs2b_a" '.headRefOid = $h' "$TMP/pr.json" >"$hs2b_seq/1.json"
-  jq --arg h "$hs2b_c" '.headRefOid = $h' "$TMP/pr.json" >"$hs2b_seq/2.json"
+  jq --arg h "$hs2b_a" --arg base "$(g -C "$hs2b_work" rev-parse origin/develop)" '.headRefOid = $h | .baseRefOid = $base' "$TMP/pr.json" >"$hs2b_seq/1.json"
+  jq --arg h "$hs2b_c" --arg base "$(g -C "$hs2b_work" rev-parse origin/develop)" '.headRefOid = $h | .baseRefOid = $base' "$TMP/pr.json" >"$hs2b_seq/2.json"
   cp "$hs2b_seq/2.json" "$hs2b_seq/3.json"
   printf '#!/usr/bin/env bash\ngit -C %q push -q origin %q >/dev/null 2>&1\n' "$hs2b_work" "feature/${h}${PRN}-x" >"$hs2b_seq/2.hook"
   FF_PRECHECK_HEAD_WAIT_ATTEMPTS=2 FF_PRECHECK_HEAD_WAIT_INTERVAL=0 STUB_PR_SEQ_DIR="$hs2b_seq" \

@@ -216,15 +216,15 @@ fi
 
 # dry-run の `git branch -d` 相当の判定基準コミット（実行時の HEAD に揃える）:
 #   - 通常の switch なし掃除モード = HEAD のまま
-#   - PR linked worktree の自動 detach 予定 = ls-remote で得た origin/<base> OID（未取得なら警告して代替）
+#   - 呼び出し元の自動 detach 予定 = ls-remote で得た origin/<base> OID（未取得なら警告して代替）
 #   - それ以外 = origin/<base> → ローカル <base> → HEAD
 DRY_MERGED_BASE_REF=""
 if [ "$DRY_RUN" = "1" ]; then
-  if [ "$NO_SWITCH_MODE" = "1" ] && [ "${IN_PR_WORKTREE_DETACHED:-0}" != "1" ]; then
+  if [ "$NO_SWITCH_MODE" = "1" ] && [ "${CALLER_DETACHED:-0}" != "1" ]; then
     DRY_MERGED_BASE_REF="HEAD"
-  elif [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ] && [ -n "${IN_PR_WORKTREE_DRY_BASE_OID:-}" ] \
-    && git cat-file -e "${IN_PR_WORKTREE_DRY_BASE_OID}^{commit}" 2>/dev/null; then
-    DRY_MERGED_BASE_REF="$IN_PR_WORKTREE_DRY_BASE_OID"
+  elif [ "${CALLER_DETACHED:-0}" = "1" ] && [ -n "${CALLER_DETACH_DRY_BASE_OID:-}" ] \
+    && git cat-file -e "${CALLER_DETACH_DRY_BASE_OID}^{commit}" 2>/dev/null; then
+    DRY_MERGED_BASE_REF="$CALLER_DETACH_DRY_BASE_OID"
   elif git rev-parse --verify --quiet "refs/remotes/origin/$PR_BASE" >/dev/null 2>&1; then
     DRY_MERGED_BASE_REF="refs/remotes/origin/$PR_BASE"
   elif git rev-parse --verify --quiet "refs/heads/$PR_BASE" >/dev/null 2>&1; then
@@ -233,11 +233,11 @@ if [ "$DRY_RUN" = "1" ]; then
     DRY_MERGED_BASE_REF="HEAD"
     echo "⚠️ (dry-run) ${PR_BASE} の先端を解決できないため、'git branch -d' 相当の判定を現在の HEAD で行います（実行時の判定と食い違う可能性があります）。"
   fi
-  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ] && [ -n "${IN_PR_WORKTREE_DRY_BASE_OID:-}" ] \
-    && [ "$DRY_MERGED_BASE_REF" != "$IN_PR_WORKTREE_DRY_BASE_OID" ]; then
-    echo "⚠️ (dry-run) リモート origin/${PR_BASE} (${IN_PR_WORKTREE_DRY_BASE_OID}) はローカルに未取得のため、'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} で代替します（実行時の fetch + detach 後と判定が異なる可能性があります）。"
+  if [ "${CALLER_DETACHED:-0}" = "1" ] && [ -n "${CALLER_DETACH_DRY_BASE_OID:-}" ] \
+    && [ "$DRY_MERGED_BASE_REF" != "$CALLER_DETACH_DRY_BASE_OID" ]; then
+    echo "⚠️ (dry-run) リモート origin/${PR_BASE} (${CALLER_DETACH_DRY_BASE_OID}) はローカルに未取得のため、'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} で代替します（実行時の fetch + detach 後と判定が異なる可能性があります）。"
   fi
-  echo "ℹ️ (dry-run) [gone] ブランチの 'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} を基準に行います（実行時に base へ switch / pull した後の HEAD に相当）。"
+  echo "ℹ️ (dry-run) [gone] ブランチの 'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} を基準に行います（実行時に base へ switch / pull、または origin/${PR_BASE} へ detach した後の HEAD に相当）。"
 fi
 
 if [ -z "$GONE_BRANCHES" ]; then
@@ -249,8 +249,8 @@ else
   # switch なし掃除モードでは呼び出し元のブランチが [gone] のこともある。checkout 中の
   # ブランチは git 自身が削除を拒否するが、失敗（PARTIAL）ではなく名指しのスキップにする
   CURRENT_BRANCH_STEP5="$(git branch --show-current)"
-  if [ "$DRY_RUN" = "1" ] && [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
-    # 実行時は Step 2.6 で origin/<base> へ detach 済みのため、元の PR head は checkout 中ではない
+  if [ "$DRY_RUN" = "1" ] && [ "${CALLER_DETACHED:-0}" = "1" ]; then
+    # 実行時は Step 2.6 / Step 3 で origin/<base> へ detach 済みのため、元の PR head は checkout 中ではない
     CURRENT_BRANCH_STEP5=""
   elif [ "$DRY_RUN" = "1" ] && [ "$NO_SWITCH_MODE" != "1" ]; then
     # 実行時はこの時点で既に base へ switch している。現在の checkout を基準にすると、
@@ -615,9 +615,9 @@ elif [ -n "$AGENT_BRANCHES" ]; then
     || ! grep -q '^worktree ' "$AGENT_WORKTREES"; then
     AGENT_WORKTREES_OK=0
   fi
-  # この機能は常に base を基準にする。他セッションの HEAD はマージ証拠にしない。
+  # 常に base を基準にする（他セッションの HEAD は証拠にしない）。自分を detach した回のローカル base は古いことがある。
   AGENT_BASE_REF="refs/heads/$PR_BASE"
-  if [ "$DRY_RUN" = "1" ] && git rev-parse --verify --quiet "refs/remotes/origin/$PR_BASE" >/dev/null 2>&1; then
+  if { [ "$DRY_RUN" = "1" ] || [ "${CALLER_DETACHED:-0}" = "1" ]; } && git rev-parse --verify --quiet "refs/remotes/origin/$PR_BASE" >/dev/null 2>&1; then
     AGENT_BASE_REF="refs/remotes/origin/$PR_BASE"
   fi
   echo "🧹 worktree-agent-* ローカルブランチの削除候補を確認します:"
@@ -1148,7 +1148,7 @@ if [ "$CURRENT_BRANCH" != "$PR_BASE" ]; then
   if [ "$DRY_RUN" = "1" ]; then
     echo "ℹ️ dry-run のため ${PR_BASE} への復帰は行っていません: ${CURRENT_BRANCH:-（detached）}"
   elif [ "$NO_SWITCH_MODE" = "1" ]; then
-    echo "ℹ️ 呼び出し元のブランチを保持したままです: ${CURRENT_BRANCH:-（detached HEAD）}（switch なし掃除モードのため base への復帰は行っていません）"
+    echo "ℹ️ 呼び出し元は ${CURRENT_BRANCH:-detached HEAD} のままです（switch なし掃除モードのため base への復帰は行っていません）"
   else
     echo "⚠️ 現在のブランチが $PR_BASE ではありません: $CURRENT_BRANCH"
   fi

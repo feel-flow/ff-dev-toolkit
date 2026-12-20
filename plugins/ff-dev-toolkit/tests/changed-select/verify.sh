@@ -133,8 +133,10 @@ fi
 echo "== derive"
 FXD="$WORK/derive"
 fx_write "$FXD" plugins/ff/tests/alpha/verify.sh \
-  'cat "$ROOT/docs/fx-guide.md"'
+  'echo "$ROOT/scripts/ *.sh SKILL.md skills/*/references/*.md plugins/ff"' \
+  'cat "$ROOT/skills/alpha/SKILL.md" "$ROOT/docs/fx-guide.md"'
 fx_write "$FXD" plugins/ff/tests/beta/verify.sh \
+  '# run-all-indirect: docs/fx-other.md' \
   '# run-all-depends: docs/fx-guide.md' \
   'cat "$ROOT/docs/fx-guide.md"' \
   'echo "docs/fx-other.md の名前を出すだけ"'
@@ -214,8 +216,25 @@ rej D3 gamma
 
 derive_run plugins/ff/skills/one/SKILL.md
 sel D4 gamma "宣言 skills/*/SKILL.md"
+rej D4 alpha
+derive_run plugins/ff/skills/alpha/SKILL.md
+sel D4 alpha "skills/alpha/SKILL.md"
+derive_run plugins/ff/skills/beta/references/spec.md
+sel D4 alpha "skills/*/references/*.md"
+derive_run plugins/ff/scripts/noise.sh
+rej D4 alpha
 derive_run plugins/ff/skills/one/deep/SKILL.md
 rej D4 gamma
+
+fx_write "$FXD" plugins/ff/tests/pack/verify.sh 'echo "$ROOT/mcp" "$ROOT/plugins/ff-media-toolkit"'
+fx_write "$FXD" plugins/ff/tests/empty/verify.sh 'echo "SKILL.md *.sh"'
+derive_run plugins/ff/mcp/src/utils.ts
+sel D4 pack "mcp"
+sel D4 empty "fail-safe"
+derive_run plugins/ff-media-toolkit/scripts/tts.mjs
+sel D4 pack "plugins/ff-media-toolkit"
+derive_run plugins/ff/mcp-other/src/utils.ts
+rej D4 pack
 
 derive_run plugins/ff/scripts/lib/deep/fx-x.sh
 sel D5 delta "宣言 scripts/**"
@@ -430,6 +449,16 @@ ck_run
 ck_line C2 "✗ s: 宣言に無い参照: plugins/ff/docs/fx-other.md"
 ck_line C2 "✗ s: 宣言に無い参照: plugins/ff/docs/fx-uniq.md"
 ck_no_free C2
+
+ck_new indirect
+fx_write "$CK" plugins/ff/tests/s/verify.sh '# run-all-indirect: docs/fx-guide.md'
+ck_run
+ck_line C2 "✗ s: run-all-indirect には直接入力の宣言が必要"
+fx_write "$CK" plugins/ff/tests/s/verify.sh \
+  '# run-all-depends: docs/fx-guide.md' \
+  '# run-all-indirect: docs/fx-missing.md'
+ck_run
+ck_line C2 "✗ s: 宣言が実体に当たらない: docs/fx-missing.md"
 
 ck_new unsourced
 fx_write "$CK" plugins/ff/tests/s/verify.sh \

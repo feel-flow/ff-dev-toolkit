@@ -16,63 +16,17 @@ BASE_WORKTREE=""
 BASE_WORKTREE_OID=""
 BASE_WORKTREE_DETACHED=0
 
-if [ "$NO_SWITCH_MODE" = "1" ]; then
-  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
-    if [ "$DRY_RUN" = "1" ]; then
-      echo "ℹ️ (dry-run) 実行時は対象 PR の linked worktree を元のブランチ '${IN_PR_WORKTREE_ORIG_BRANCH}' から origin/${PR_BASE} へ detach して switch なし掃除モードで続行します。"
-    else
-      echo "ℹ️ 対象 PR の linked worktree（元のブランチ: '${IN_PR_WORKTREE_ORIG_BRANCH}'）から switch なし掃除モードで続行します。"
-    fi
-  else
-    echo "ℹ️ 呼び出し元は '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持しています（base=${PR_BASE} / PR head=${PR_HEAD} のいずれでもありません）。"
-    echo "   呼び出し元と別 worktree の HEAD を変更しないため、base への復帰・pull を行わない掃除モードで続行します。"
-  fi
-
-  # base を保持する worktree があれば報告だけする（detach も削除もしない。`#758`:
-  # 他セッションの worktree は保持者パス・clean/dirty・最終更新を報告し、処分は
-  # ユーザー判断に委ねる）。
-  BASE_WORKTREE="$(find_worktree_for_branch "$PR_BASE" || true)"
-  if [ -n "$BASE_WORKTREE" ]; then
-    BASE_HOLDER_STATE="clean"
-    if [ -n "$(git -C "$BASE_WORKTREE" status --porcelain 2>/dev/null)" ]; then
-      BASE_HOLDER_STATE="dirty"
-    fi
-    BASE_HOLDER_LAST="$(git -C "$BASE_WORKTREE" log -1 --format='%cd' --date=iso 2>/dev/null || true)"
-    echo "ℹ️ ${PR_BASE} は別の worktree が保持しています（削除も切り替えもしません。処分はユーザー判断）:"
-    echo "   保持者: ${BASE_WORKTREE}（${BASE_HOLDER_STATE} / 最終コミット: ${BASE_HOLDER_LAST:-不明}）"
-  fi
-
-  if [ "$DRY_RUN" = "1" ]; then
-    dry_run_skip "git fetch --prune origin（リモート追跡 ref を書き換えるため行いません）"
-  else
-    git fetch --prune origin 2>&1 \
-      || die "git fetch --prune が失敗しました。ネットワーク / 認証を確認してください。"
-  fi
-
-  # checkout せずに base を最新化できるなら行う。base がどこかの worktree に
-  # checkout されていると git 自身が拒否する（`#749` の実測）ので、その場合は
-  # スキップして報告する（サマリーの未実施項目にも載せる）。
-  BASE_FF_OUT=""
-  if [ "$DRY_RUN" = "1" ]; then
-    BASE_FF_NOTE="未実施（dry-run）"
-    dry_run_skip "git fetch origin ${PR_BASE}:${PR_BASE}"
-  elif BASE_FF_OUT="$(git fetch origin "$PR_BASE:$PR_BASE" 2>&1)"; then
-    BASE_FF_NOTE="実施済み（git fetch origin ${PR_BASE}:${PR_BASE} で checkout せずに更新）"
-    echo "ℹ️ ${PR_BASE} は checkout せずに最新化しました（git fetch origin ${PR_BASE}:${PR_BASE}）。"
-  else
-    BASE_FF_NOTE="未実施（git fetch origin ${PR_BASE}:${PR_BASE} が拒否された。base を保持する worktree 側で pull すること）"
-    echo "ℹ️ ${PR_BASE} の checkout なし最新化はできませんでした（base を保持する worktree 側で pull してください）:"
-    printf '%s\n' "$BASE_FF_OUT" | sed 's/^/   /'
-  fi
-fi
-
 if [ "$NO_SWITCH_MODE" != "1" ] && [ "$CURRENT_BRANCH_BEFORE" != "$PR_BASE" ]; then
   BASE_WORKTREE="$(find_worktree_for_branch "$PR_BASE" || true)"
 fi
 
 if [ "$NO_SWITCH_MODE" != "1" ] && [ -n "$BASE_WORKTREE" ] && [ "$BASE_WORKTREE" != "$REPO_ROOT" ]; then
-  # ここも Step 1 と同じ除外指定を効かせる。退避は同一 OID への detach なので
-  # 作業ツリーの中身は変わらず、中断しても何も消えない側のガードにあたる。
+  # ここへ来るのはメインのチェックアウトからの起動だけ（linked worktree は Step 2.5 / 2.6 で
+  # switch なし掃除モードになる）。既定では base を保持する worktree に触れず、自分を
+  # origin/<base> へ detach する。--detach-base-worktree のときだけ従来の退避を行う（Issue `#3244`）。
+  #
+  # ここも Step 1 と同じ除外指定を効かせる。どちらの経路もこの worktree の
+  # 作業ツリーの中身は変えないので、中断しても何も消えない側のガードにあたる。
   # 片方だけ緩めると、除外を設定したユーザーが別の dirty ガードで止まる。
   GUARD_ERR_STEP3="$WORK_TMP/guard_status_error.step3"
   BASE_WORKTREE_STATUS=""
@@ -108,26 +62,90 @@ if [ "$NO_SWITCH_MODE" != "1" ] && [ -n "$BASE_WORKTREE" ] && [ "$BASE_WORKTREE"
     else
       printf '%s\n' "$BASE_WORKTREE_STATUS"
     fi
-    die "変更を保護するため、base ブランチの退避と cleanup を中断します。"
+    die "変更を保護するため、${PR_BASE} の切り替えと cleanup を中断します。"
   fi
 
-  BASE_WORKTREE_OID="$(git -C "$BASE_WORKTREE" rev-parse HEAD 2>&1)" \
-    || die "$PR_BASE を保持する worktree の HEAD 取得に失敗しました: $BASE_WORKTREE — $BASE_WORKTREE_OID"
+  if [ "$DETACH_BASE_WORKTREE" = "1" ]; then
+    BASE_WORKTREE_OID="$(git -C "$BASE_WORKTREE" rev-parse HEAD 2>&1)" \
+      || die "$PR_BASE を保持する worktree の HEAD 取得に失敗しました: $BASE_WORKTREE — $BASE_WORKTREE_OID"
+
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "ℹ️ ${PR_BASE} は別の clean worktree が保持しています（実行時は worktree を残して detached へ退避します）:"
+    else
+      echo "ℹ️ $PR_BASE は別の clean worktree が保持しています。worktree を残して detached へ退避します:"
+    fi
+    echo "   $BASE_WORKTREE ($BASE_WORKTREE_OID)"
+    if [ "$DRY_RUN" = "1" ]; then
+      # dirty ガード（上の status 確認と die）は実行時と同じ条件で通過済み。
+      # 見送るのは退避そのものだけで、判定は緩めていない。
+      dry_run_skip "git -C ${BASE_WORKTREE} switch --detach ${BASE_WORKTREE_OID}"
+    else
+      git -C "$BASE_WORKTREE" switch --detach "$BASE_WORKTREE_OID" 2>&1 \
+        || die "$PR_BASE を保持する worktree の detached 退避に失敗しました: $BASE_WORKTREE"
+      BASE_WORKTREE_DETACHED=1
+    fi
+  else
+    # 自分の status の警告では止めない（Step 1 で表示済み。base への switch と同じ扱いで、
+    # 衝突は --no-overwrite-ignore の switch が掃除の前に止める）。
+    detach_caller_to_origin_base "メインのチェックアウト"
+  fi
+fi
+
+if [ "$NO_SWITCH_MODE" = "1" ]; then
+  if [ "${CALLER_DETACHED:-0}" = "1" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "ℹ️ (dry-run) 実行時は${CALLER_DETACH_LABEL}を元のブランチ '${CALLER_DETACH_ORIG}' から origin/${PR_BASE} へ detach して switch なし掃除モードで続行します。"
+    else
+      echo "ℹ️ ${CALLER_DETACH_LABEL}（元のブランチ: '${CALLER_DETACH_ORIG}'）から switch なし掃除モードで続行します。"
+    fi
+  else
+    echo "ℹ️ 呼び出し元は '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持しています（base=${PR_BASE} / PR head=${PR_HEAD} のいずれでもありません）。"
+    echo "   呼び出し元と別 worktree の HEAD を変更しないため、base への復帰・pull を行わない掃除モードで続行します。"
+  fi
+
+  if [ "$DETACH_BASE_WORKTREE" = "1" ]; then
+    echo "ℹ️ --detach-base-worktree は使いません（呼び出し元を ${PR_BASE} へ切り替えない起動のため、他の worktree を退避する必要がありません）。"
+  fi
+
+  # base を保持する worktree があれば報告だけする（detach も削除もしない。`#758`:
+  # 他セッションの worktree は保持者パス・clean/dirty・最終更新を報告し、処分は
+  # ユーザー判断に委ねる）。
+  BASE_WORKTREE="$(find_worktree_for_branch "$PR_BASE" || true)"
+  if [ -n "$BASE_WORKTREE" ]; then
+    BASE_HOLDER_STATE="clean"
+    if [ -n "$(git -C "$BASE_WORKTREE" status --porcelain 2>/dev/null)" ]; then
+      BASE_HOLDER_STATE="dirty"
+    fi
+    BASE_HOLDER_LAST="$(git -C "$BASE_WORKTREE" log -1 --format='%cd' --date=iso 2>/dev/null || true)"
+    echo "ℹ️ ${PR_BASE} は別の worktree が保持しています（削除も切り替えもしません。処分はユーザー判断）:"
+    echo "   保持者: ${BASE_WORKTREE}（${BASE_HOLDER_STATE} / 最終コミット: ${BASE_HOLDER_LAST:-不明}）"
+  fi
 
   if [ "$DRY_RUN" = "1" ]; then
-    echo "ℹ️ ${PR_BASE} は別の clean worktree が保持しています（実行時は worktree を残して detached へ退避します）:"
+    dry_run_skip "git fetch --prune origin（リモート追跡 ref を書き換えるため行いません）"
   else
-    echo "ℹ️ $PR_BASE は別の clean worktree が保持しています。worktree を残して detached へ退避します:"
+    FETCH_PRUNE_NOTE=""
+    if [ "${CALLER_DETACHED:-0}" = "1" ]; then
+      FETCH_PRUNE_NOTE="呼び出し元は origin/${PR_BASE} の detached HEAD のままです（元: ${CALLER_DETACH_ORIG}）。同じコマンドを再実行できます。"
+    fi
+    git fetch --prune origin 2>&1 \
+      || die "git fetch --prune が失敗しました。ネットワーク / 認証を確認してください。${FETCH_PRUNE_NOTE}"
   fi
-  echo "   $BASE_WORKTREE ($BASE_WORKTREE_OID)"
+
+  # checkout せずに base を最新化できるなら行う。base がどこかの worktree に
+  # checkout されていると git 自身が拒否する（`#749` の実測）ので、その場合は
+  # スキップして報告する（サマリーの未実施項目にも載せる）。
+  BASE_FF_OUT=""
   if [ "$DRY_RUN" = "1" ]; then
-    # dirty ガード（上の status 確認と die）は実行時と同じ条件で通過済み。
-    # 見送るのは退避そのものだけで、判定は緩めていない。
-    dry_run_skip "git -C ${BASE_WORKTREE} switch --detach ${BASE_WORKTREE_OID}"
+    BASE_FF_NOTE="未実施（dry-run）"
+    dry_run_skip "git fetch origin ${PR_BASE}:${PR_BASE}"
+  elif BASE_FF_OUT="$(git fetch origin "$PR_BASE:$PR_BASE" 2>&1)"; then
+    BASE_FF_NOTE="実施済み（git fetch origin ${PR_BASE}:${PR_BASE} で checkout せずに更新）"
+    echo "ℹ️ ${PR_BASE} は checkout せずに最新化しました（git fetch origin ${PR_BASE}:${PR_BASE}）。"
   else
-    git -C "$BASE_WORKTREE" switch --detach "$BASE_WORKTREE_OID" 2>&1 \
-      || die "$PR_BASE を保持する worktree の detached 退避に失敗しました: $BASE_WORKTREE"
-    BASE_WORKTREE_DETACHED=1
+    BASE_FF_NOTE="未実施（git fetch origin ${PR_BASE}:${PR_BASE} が拒否された。base を保持する worktree 側で pull すること）"
+    echo "ℹ️ ${PR_BASE} の checkout なし最新化はできませんでした（base を保持する worktree 側で pull してください）:"
+    printf '%s\n' "$BASE_FF_OUT" | sed 's/^/   /'
   fi
 fi
 

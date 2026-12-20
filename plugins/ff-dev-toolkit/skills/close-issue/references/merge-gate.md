@@ -194,33 +194,25 @@ Closes 対象の Issue 本文に未チェックの `- [ ]` が残る回は `PREC
 
 <a id="security-record-gate"></a>
 
-**専用セキュリティゲートの記録**: セキュリティに関わる変更の PR は、本文に専用セキュリティゲートの結果を 1 行残す（規定は [self-review.md](../../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続) の専用セキュリティゲート項）。散文の規定だけでは記録が落ちるので、precheck が全ホスト共通で確かめる。PR の変更ファイル（読み方は上のマージ後工程の判定と同じで、100 件に届いた回は git の差分で読み直す）を `review-route.sh --files-from -` で分類し、プロジェクト設定 `review.security_*` も同じ解決で効かせる。
+**専用セキュリティゲートの記録**（[レビュー手順](../../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続)）を全ホスト共通で確認する。作成前は `--base`（省略時は `WORKFLOW_TIER_BASE` → `origin/HEAD` → `origin/develop`）と HEAD、マージ前は PR の `baseRefOid` と `headRefOid` を固定する。両方のコミットと履歴を fetch しておく。両入口とも Git で共通祖先を一つに確定し、そこから先端までの変更を `git diff --name-only --no-renames` で列挙する。移動元も含めて `review-route.sh --files-from -` で分類し、根拠を `SECURITY_EVIDENCE=` に出す。GitHub の一覧が空でもそれだけでは免除しない。途中で base や HEAD、本文が変われば最初からやり直す。
 
-| `SECURITY_RECORD_GATE` | 条件 | 止めるか |
+| `SECURITY_REVIEW_GATE` | 判定 | マージ前の扱い |
 | --- | --- | --- |
-| `not-required` | 該当なし（`SECURITY_SENSITIVE=no`） | 止めない |
-| `off` | `security_review=off`（分類できない回も含む） | 止めない |
-| `recorded` | 該当（判定不能を含む）で、本文に記録行がある。一致した行を `SECURITY_RECORD=` に出す | 止めない |
-| `missing` | 該当（判定不能を含む）で、本文に記録行が無い | `PRECHECK=blocked`（rc 1） |
+| `dedicated` / `alternative` | 専用または代替の完了記録と対象が一致 | この検査を通過 |
+| `incomplete` | 未記入、理由だけ、重複、対象違いなど | `PRECHECK=blocked` |
+| `unknown` | 差分取得失敗、共通祖先が複数、分類失敗など | `SECURITY_UNKNOWN_REASON` を解消するまで停止 |
+| `not-required` | 対象外または Git で変更 0 件を確認（`SECURITY_DIFF=empty`） | 記録不要 |
+| `off` | 明示設定 `review.security_review: "off"` | 記録不要 |
 
-記録行として認めるのは、本文の可視行（フェンスと HTML コメントの外）のうち次をすべて満たす行。
+**移行時の注意**　従来の `SECURITY_RECORD_GATE=recorded|missing|not-required|off` は記録の有無を示す。実施・未確認・未対応の行があれば `recorded` と `SECURITY_RECORD=` が出ても、完了とは限らない。既存の呼び出し側は終了コードを必ず調べ、新しい判定を表示する。旧書式には最新の担当・件数・HEAD と比較元を実測して補う。未確認だけで成功とする処理は削除する。本文では対象行を一組だけ字下げしない箇条書きで書く。引用・フェンス・インラインコード・字下げコード・HTML コメント内の例は使えない。
 
-- `専用セキュリティゲート` が行頭（字下げ・リスト記号・番号・強調の後）にある。地の文の言及やインラインコードの記入例と、引用（`>`）の中の行は数えない
-- その後に `:` か `：` が続く（強調の `**` は挟んでよい）
-- 値の頭（最初の括弧 `（` / `(` の前）が「実施」「未確認」「未対応」で終わる。括弧の中（根拠の path・理由）の語は数えない
-- 値に `review-route.sh` の書式の置き場所（`<N>` と、`理由` を含む `<…>`）が残っていない。書式を埋めずに貼った行は結果が無いので数えない。置き場所でない `<…>`（指摘の中身として書いた `<script>` など）は数える
-
-「対象外」「未実施」「実施しない」「を実施する」「実施予定」と、`REVIEW_SECURITY_REPORT_LINE` を貼っただけの「… を実行する（…）」は結果の無い行なので数えない。変更ファイルを読めない・変更が 0 件・設定を読めない・ルータが判定行を返さない回は該当なしへ倒さず `SECURITY_SENSITIVE=unknown` と `SECURITY_UNKNOWN_REASON=` を出して記録を求める（`off` の回も理由は出す）。根拠の path は `SECURITY_EVIDENCE=` に出す。先に別の停止理由があれば、記録の欠落は「／さらに」で併記する。
-
-止まったら、主担当の専用セキュリティゲートを実行して結果の行を本文に書き、同じターンで precheck を再実行する。主担当が Claude Code（`REVIEW_SECURITY_GATE=security-review`）の回は `/security-review` を Skill で直接呼ばず、Agent ツールを使えるサブエージェントへ委譲し、worktree の絶対パスと差分を渡してレポートと件数を受け取る（直接呼ぶとスキルの「最終応答はレポートだけ」の指定でターンが閉じ、記録と再実行の手前で止まる。委譲の形は [self-review.md](../../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続) の専用セキュリティゲート項）。実行できない回と、glob の誤検知と判断した回は「専用セキュリティゲート: 未確認（`<理由>`）」の `<理由>` を埋めて書く（逃げ道の ack は持たない。理由が PR に残ることが記録の目的）。どちらの書式も、ゲートを実行する回の `review-route.sh` が `REVIEW_SECURITY_RECORD_DONE=` / `REVIEW_SECURITY_RECORD_SKIPPED=` として先に出しているので、PR 本文を書く時点でそれを埋めて使える（`<N>` や理由の置き場所を残したまま貼った行は、結果が無いので記録に数えない）。API の一覧が切れていて git の差分も読めなかった回は、案内の `git fetch origin <base> <head>` で取り込めば分類できる。導入先として専用ゲート自体を使わない場合は `review.security_review: "off"` を設定する。設定ファイルを読むには yq が要るので、yq の無い環境では環境変数 `MULTI_AGENT_SECURITY_REVIEW=off` を使う（yq が無いまま設定ファイルに書くと、読めない設定として全 PR が `unknown` で止まる）。
-
-**PR 作成前の事前確認（`finish.sh security-record`）**: PR 番号がまだ無い段階（本文チェックの CI や `pr:check-body` スクリプトなど）でも、同じ判定を呼べる。GitHub への問い合わせも `jq` も要らず、`--base`（省略時は `WORKFLOW_TIER_BASE` → `origin/HEAD` → `origin/develop`）からの git 差分（`<base>...HEAD`）と本文ファイルから precheck と同じ関数で `SECURITY_RECORD_GATE=` を出力する。分類できない回（差分を読めない・変更 0 件・設定を読めない）も precheck と同じく `SECURITY_SENSITIVE=unknown` として記録を求める。
+**PR 作成前の事前確認** は GitHub への問い合わせも `jq` も不要。
 
 ```bash
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/finish.sh" security-record --body-file <PR本文ファイル> [--base <比較元ref>]
 ```
 
-終了コードは `0`（`recorded` / `not-required` / `off`）、`1`（`missing`。理由と書き方の案内を stderr へ出力）、`2`（引数の誤り・本文ファイル不在・不正な `--base`・git リポジトリ外などの判定不能）。変更ファイルの取得には `precheck` の git 差分経路および `review-route.sh --git` と同じ `git diff --no-renames` を使う（移動元のセキュリティ対象パスを見逃さない安全側。同一の変更ファイル一覧と本文に対して `precheck` と同じ関数で判定するため必ず一致する。なお GitHub API の `files` は移動元パスを返さないため、100 件未満の API 経路とはリネーム元パスの扱いにのみ差がある）。
+終了コードは `0`（完了または不要）、`1`（未完了・判定不能）、`2`（引数や実行環境の不備）。停止時は案内に従い、履歴・設定・記録を直して同じコマンドを再実行する。マージ直前は `finish.sh precheck` で他の必須条件も確認する。
 
 <a id="cross-model-reprobe-gate"></a>
 
@@ -330,9 +322,9 @@ MCP merge には branch 削除引数が無い。merge 前に固定した canonic
 
 ### raw と writer の受け渡し
 
-PR は flat な gh JSON の `number,state,isDraft,headRefName,headRefOid,baseRefName,title,body,closingIssuesReferences,commits,statusCheckRollup,additions,deletions,files,isCrossRepository` が全必須。gh 経路の `gh pr view --json` はこれに加え `baseRefOid` を要求する。file 入力では任意で、40 桁の小文字 16 進のときだけ被覆の印と照合し、欠ける・形が違う回は被覆と扱わない。形は `commits:[{oid,messageHeadline,messageBody}]` / `files:[{path}]` / `closingIssuesReferences:[{url}]` である。normalized `get_pr_info` の counts や generic GraphQL envelope はこの形ではない。欠落を推測の空配列や本文から補わず、実取得でこの形を供給できなければ停止する。checks 非空時は実取得した `checks-retry` attempt、次に全 threads の cursor/page、最後に別取得の `after-threads` PR を同じ index に保存する。同じ raw の phase 改名は fresh 取得にならない。
+PR は flat な gh JSON の `number,state,isDraft,headRefName,headRefOid,baseRefName,title,body,closingIssuesReferences,commits,statusCheckRollup,additions,deletions,files,isCrossRepository` が全必須。gh 経路の `gh pr view --json` はこれに加え `baseRefOid` を要求する。file 入力でも専用レビューの要否を判定する前に `baseRefOid` を取得する。明示的に無効にした場合を除き、欠落時は対象外かどうかも確定できず停止する。ゲートの被覆は、40 桁の小文字 16 進のときだけ被覆の印と照合し、欠ける・形が違う回は被覆と扱わない。形は `commits:[{oid,messageHeadline,messageBody}]` / `files:[{path}]` / `closingIssuesReferences:[{url}]` である。normalized `get_pr_info` の counts や generic GraphQL envelope はこの形ではない。欠落を推測の空配列や本文から補わず、実取得でこの形を供給できなければ停止する。checks 非空時は実取得した `checks-retry` attempt、次に全 threads の cursor/page、最後に別取得の `after-threads` PR を同じ index に保存する。同じ raw の phase 改名は fresh 取得にならない。
 
-<!--9b4025bb960766dd-->
-MCP: 取得値: MCP のPR/repo/checks/threads の実フィールド。形式: flat PR / GraphQL thread raw と phase/attempt/cursor の index JSON。渡し先: finish.sh precheck --github-input /absolute/index.json。欠損は推測で補わない。不足時: MCP 必須不足は operation / field / page を示して停止。
+<!--ef201b57753c016d-->
+MCP: 取得値: MCP のPR（baseRefOid と headRefOid を含む）/repo/checks/threads の実フィールド。形式: flat PR / GraphQL thread raw と phase/attempt/cursor の index JSON。渡し先: finish.sh precheck --github-input /absolute/index.json。欠損は推測で補わない。不足時: MCP 必須不足は operation / field / page を示して停止。
 
 Issue は同じ repository / number の全文 `body` と `updatedAt`（REST の `updated_at` に対応）を取得して原本保存し、更新直前の fresh 値と照合する。normalized snapshot に時刻が無ければ raw GET 等で取得し、できなければ停止する。許可差分判定後の本文ファイル原文を MCP `update_issue` の body へ渡し、他フィールドは指定しない。全 page のコメントから `<!-- close-issue-report:PR-N -->` を同定し、既存 ID があれば update、無ければ create に報告ファイル原文を渡す。重複 / 不完全一覧は停止し、各 write 後の fresh GET で body 原文一致と対象を確認する。

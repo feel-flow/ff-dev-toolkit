@@ -82,6 +82,7 @@
 導入先のセッションで発火する入口です。削除・改名・**発火イベントの変更**は破壊的変更です。そのため一覧は `発火イベント :: matcher :: 実体` の三つ組で持ちます（matcher を持たないイベントは `-`）。実体のファイル名だけを並べると、同じ実体を別イベントへ付け替える変更が集合として不変になり、検査が素通りします。
 
 - `PermissionDenied :: - :: hooks/guard-review-in-flight.sh`
+- `PostToolUse :: Agent|Task :: hooks/guard-review-in-flight.sh`
 - `PostToolUse :: Bash :: hooks/guard-zsh-glob.sh`
 - `PostToolUse :: Bash :: hooks/warn-missing-ff-effort.sh`
 - `PreToolUse :: Bash :: hooks/guard-background-cwd.sh`
@@ -220,6 +221,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_ZSH_EXPANSION_ACK`
 - `FF_ZSH_GLOB_ACK`
 - `FF_REVIEW_LOCK_ACK`（`hooks/guard-review-in-flight.sh` で、レビュー走行中ロックの deny の 1 回だけを通す。Bash では区間の先頭の環境代入、Bash 以外のツールでは hook のプロセス環境で渡す）
+- `FF_REVIEW_RERUN_EXTERNAL`（`1` を指定すると、継続レビューで委譲応答を取り込む際に外部 CLI の完了済み観点も再実行する）
 - `FF_REVIEW_ROUND_ACK`（レビュー巡回の上限を超える 1 巡を、利用者が続行を選んだときに付ける。`hooks/guard-review-in-flight.sh` は自動で通さず利用者への確認に回し、`scripts/multi-agent.sh` はそのまま通して巡を記録する）
 
 #### hooks の閾値・対象

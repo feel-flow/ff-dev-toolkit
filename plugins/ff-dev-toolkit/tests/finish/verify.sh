@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: R6c は差分取得不能でも理由だけの行がある場合を blocked、R7 は API 0 件でも Git の対象パスを検出。R10 は比較元欠落・旧 HEAD・矛盾が両入口で rc 1、マージコマンドなしと実測。
 # 空振り検出: Refs だけの PR の既定の件名・本文の組み立て（Issue `#3225`、F1 / F1b / F3 / F6a〜F6g、T10 / RE6 は抵触の無いコミット件名で明示要求の先着停止を保つ、対照 685/0）。finish-precheck.sh の単独変異 8 種は、組み立て全体を if false に外す 680/5（F1 / F1b / F6b / F6e / F6f）、Closes 群が空の条件を外す 683/2（U1n / F6c）、conflict-commit の条件を外す 682/3（T10 / F6a / RE6）、Refs 行の絞り込みを外す 684/1（F6e）、squash の条件を外す 684/1（F6d）、散文の closing keyword の条件を外す 684/1（F6g）、PR タイトル空・Refs 行 0 件の除外を外す 684/1（F6f。空タイトルで既定値へ倒れ rc 0）、既定値の 2b 抵触の停止理由を明示時と同じ文へ戻す 684/1（F6b）で全件赤（SURVIVED 0、2026-12-14 Linux 実測、GNU bash 5.2.37 / gawk 5.2.1、全変異の bash 構文 rc 0）。針が当たらない入力（PR タイトルが空）は F6f で既定値を組み立てず MERGE_MESSAGE_GATE=required で止まることを実測した。
 # 空振り検出: 未追跡ファイルの除外の報告（Issue `#3211`、D1i / D1j / D1k、一覧の打ち切りの D1l / D1m は下の行、対照 676/0）。finish-precheck.sh の FRESH_REPORT への除外の追記を no-op にする単独変異で 674/2（D1i 一致・D1j 判定不能）が赤（2026-12-08 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。S6 の起動件数は記録を読み直す --print-record の 1 件を足して 16。
 # 空振り検出: 除外した一覧の打ち切りの報告（D1l / D1m、対照 678/0）。finish-precheck.sh の打ち切り判定を `-ge` から `-gt` へ変える単独変異で 677/1（D1m の「ほか 0 件」）が赤（2026-12-09 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。
@@ -85,8 +86,9 @@
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/finish.sh scripts/check-closing-keywords.sh scripts/check-merge-freshness.sh scripts/record-gate-head.sh scripts/effort-report.sh
 # run-all-depends: scripts/knowledge-commit.sh scripts/merge-cleanup.sh scripts/review-route.sh scripts/update-version-claim.sh scripts/check-version-claims.sh scripts/check-shebang-cr.sh
-# run-all-depends: scripts/lib/ scripts/decision-tree/route.sh scripts/decision-tree/tree.tsv .claude-plugin/plugin.json
-# run-all-depends: skills/**/SKILL.md skills/close-issue/references/merge-gate.md
+# run-all-indirect: scripts/lib/ skills/**/SKILL.md
+# run-all-depends: scripts/lib/finish-*.sh scripts/decision-tree/route.sh scripts/decision-tree/tree.tsv .claude-plugin/plugin.json
+# run-all-depends: skills/close-issue/SKILL.md skills/close-issue/references/merge-gate.md
 # run-all-depends: hooks/guard-exit-code.sh hooks/guard-effort-actual.sh hooks/asdd-hook-gate.sh tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh
 # run-all-not-depends: tests/run-all.sh record-gate-head.sh へ渡す gate 名（fixture の中の名前）
 # run-all-not-depends: hooks/hooks.json 変更分類へ渡すパスの文字列（読まない）
@@ -1730,10 +1732,11 @@ if [ "$HEAD_OID" != "$BASE_OID" ]; then
 else
   bad "D3c-fixture: head と base が同じでは印の不一致を測れていない"
 fi
+# D3d/g/h は鮮度だけを測る。base 不明を止める専用レビュー検査は R 系で独立に検証する。
 jq 'del(.baseRefOid)' "$TMP/pr.json" >"$TMP/pr-no-base.json"
 cp "$TMP/pr-no-base.json" "$TMP/pr.json"
 record partial --suites alpha --covers-diff "$BASE_OID"
-run_finish "$WORK" precheck 7
+MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
 if [ "$RC" -eq 2 ] && has_line "$OUT" "RERUN_FULL_GATE=yes" && ! has_text "$OUT" "導入先の判定で差分を覆っている"; then
   ok "D3d: baseRefOid が無い PR は印があっても被覆と扱わない"
 else
@@ -1748,7 +1751,7 @@ else
   jq --arg b "$_d3_upper" '.baseRefOid = $b' "$TMP/pr.json" >"$TMP/pr-upper.json"
   cp "$TMP/pr-upper.json" "$TMP/pr.json"
   record partial --suites alpha --covers-diff "$BASE_OID"
-  run_finish "$WORK" precheck 7
+  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
   if [ "$RC" -eq 2 ] && has_line "$OUT" "FRESH_STATUS=2" && has_line "$OUT" "RERUN_FULL_GATE=yes" \
     && ! has_text "$OUT" "導入先の判定で差分を覆っている" && ! has_text "$ERR" "使い方"; then
     ok "D3g: 大文字の baseRefOid は被覆と扱わず、検査不成立（exit 3）にもしない"
@@ -1760,7 +1763,7 @@ write_pr_json "Closes #${PRN}" '[]'
 jq --arg b "${BASE_OID%?}" '.baseRefOid = $b' "$TMP/pr.json" >"$TMP/pr-short.json"
 cp "$TMP/pr-short.json" "$TMP/pr.json"
 record partial --suites alpha --covers-diff "$BASE_OID"
-run_finish "$WORK" precheck 7
+MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
 if [ "$RC" -eq 2 ] && has_line "$OUT" "FRESH_STATUS=2" && has_line "$OUT" "RERUN_FULL_GATE=yes" \
   && ! has_text "$OUT" "導入先の判定で差分を覆っている"; then
   ok "D3h: 39 桁の baseRefOid は被覆と扱わない（FRESH_STATUS=2）"
@@ -2691,6 +2694,13 @@ if [ "$RC" -eq 2 ] && has_line "$OUT" "argv=--dry-run 7" && has_line "$OUT" "roo
   ok "G4: merge-cleanup.sh へ同一行 handoff で委譲し、--dry-run と PR 番号・FF_MERGE_CLEANUP_IGNORE_PATHS をそのまま渡し、終了コードを素通しする"
 else
   bad "G4: 委譲が違う（rc=${RC}）: ${OUT}"
+fi
+# 別の worktree を退避するオプトイン（Issue `#3244`）も、渡した回だけ委譲先へ届く
+run_finish "$WORK" cleanup --detach-base-worktree --dry-run 7
+if [ "$RC" -eq 2 ] && has_line "$OUT" "argv=--dry-run --detach-base-worktree 7"; then
+  ok "G4b: --detach-base-worktree を merge-cleanup.sh へ渡す"
+else
+  bad "G4b: --detach-base-worktree の受け渡しが違う（rc=${RC}）: ${OUT}"
 fi
 cat >"$ROOT/scripts/merge-cleanup.sh" <<'STUB'
 #!/usr/bin/env bash

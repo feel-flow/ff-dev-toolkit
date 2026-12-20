@@ -6,6 +6,8 @@
 
 PRレビュー結果に対する対応ルールを定義します。本ポリシーは全てのレビューソースに共通で適用されます。
 
+再レビューで直す指摘を限定する導入先では、`docs/05-operations/PR_REVIEW_WORKFLOW.md` または `docs/05-operations/deployment/review-response-policy.md` の正本に `<!-- ff-review-response: scoped-followup -->` を単独行で置く。`/workflow-doctor` は既存の見出し「2 巡目以降は直す指摘を絞る」も同じ宣言として読み、グローバル CLAUDE.md に巡を区別せず Warning の修正を求める行があれば場所を示す。宣言は診断用で、既定の対応ルールは変わらない。
+
 **適用対象**:
 
 - PR Review Toolkit（Claude Code サブエージェント）

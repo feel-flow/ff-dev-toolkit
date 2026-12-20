@@ -3,6 +3,7 @@
 #
 # merge-cleanup.sh の破壊的経路の回帰テスト。
 # 空振り検出: detached linked caller の判定を除いた mutant は独立 fixture の dry-run 検査で赤になる。
+# 空振り検出: --detach-base-worktree の判定を常に真にした mutant（オプトインなしで base 保持 worktree を退避する）は、独立 fixture main-caller.sh の dry-run 検査で赤になる（2026-12-16 Linux 実測、Issue `#3244`）。
 # 空振り検出: 対象ブランチでの絞り込みを外すと、独立 fixture の dry-run が別のマージ済み worktree を保全しないため赤になる。
 # 空振り検出: agent branch専用fixtureが削除処理の欠落・祖先判定欠落・worktree判定欠落・remote判定欠落を赤にする。
 # 空振り検出: gone ancestor専用fixture（gone-ancestor.sh）が、祖先削除の欠落（no-ancestor）・取得不能/3値判定の祖先誤認（fetch-fail-as-ancestor）・複数同名PR緩和（allow-multi-pr）・dry-run本体リポジトリ汚染（dry-pollutes-repo）の各変異を赤にする（2026-11-18 macOS / Bash 3.2 実測）。
@@ -31,8 +32,12 @@
 #   7. 未マージの固有コミットを持つ [gone] ブランチ（手動リモート削除由来）は -D されない
 #   8. 対象 PR が MERGED でない場合、破壊的処理の前に exit 1 で中断する
 #   9. base を保持する別 worktree が dirty なら変更せず exit 1 で中断する
-#  10. base を保持する別 worktree が clean なら、worktree と ignored file を残したまま
-#      detached へ退避し、呼び出し元が最新 base ブランチへ復帰する
+#  10. --detach-base-worktree を付けた回は、base を保持する別 worktree が clean なら
+#      worktree と ignored file を残したまま detached へ退避し、呼び出し元が最新 base
+#      ブランチへ復帰する
+#  10b. (main-caller.sh / Issue 3244) 付けない既定の回は、メインのチェックアウトから
+#      起動しても別 worktree の HEAD を動かさず、自分を origin/<base> へ detach して
+#      掃除を終え、base へ戻すコマンドを示す（dry-run の予定も同じ）
 #  11. 対象 PR のリモートブランチが既に無い場合は、lease 拒否と誤判定しない
 #  11b. (6.6b / 公開 ff-dev-toolkit#137) その場合、通常実行でも削除前の照合
 #       （ls-remote --exit-code）で止まり、削除 push 自体を実行しない（mock git の
@@ -106,7 +111,7 @@
 #      32.5b 報告用（肯定形 pathspec）の status だけが失敗する経路でも中断する
 #      32.5c 除外未設定の素の status が失敗する経路でも中断する（既定運用の経路）
 #      32.6  未設定なら現行どおり dirty で中断する
-#      32.7  base を保持する別 worktree の dirty が除外パスだけなら、退避して続行し、
+#      32.7  base を保持する別 worktree の dirty が除外パスだけなら、その worktree を動かさず続行し、
 #            無視した変更を報告する
 #      32.7b base 所有 worktree の除外外 dirty は、除外指定があっても中断する
 #      32.7c base 所有 worktree の status が exit 0 でも stderr に警告を出せば中断する
@@ -675,6 +680,29 @@ if bash "$SCRIPT_DIR/detached-caller.sh" "$TMP/detached-mutant/merge-cleanup.sh"
   exit 1
 else
   ok "detached caller の判定を除いた mutant を fixture が赤にする"
+fi
+
+# Issue `#3244`: メインのチェックアウトからの起動も、既定では base を保持する別の worktree を動かさない
+if bash "$SCRIPT_DIR/main-caller.sh" "$TARGET"; then
+  ok "メインのチェックアウトは自分を detach し、別の worktree の退避は --detach-base-worktree の回だけ"
+else
+  bad "メインのチェックアウトからの起動（base を別の worktree が保持）の回帰"
+  exit 1
+fi
+stage_cleanup_mutant "$TMP/main-caller-mutant"
+sed 's/^  if \[ "\$DETACH_BASE_WORKTREE" = "1" \]; then$/  if true; then/' \
+  "$TMP/main-caller-mutant/lib/merge-cleanup-remote.sh" > "$TMP/main-caller-mutant/changed.sh"
+mv "$TMP/main-caller-mutant/changed.sh" "$TMP/main-caller-mutant/lib/merge-cleanup-remote.sh"
+if cmp -s "$PLUGIN_ROOT/scripts/lib/merge-cleanup-remote.sh" "$TMP/main-caller-mutant/lib/merge-cleanup-remote.sh"; then
+  bad "常に退避する mutant が原本と同一（空振り）"
+  exit 1
+fi
+if bash "$SCRIPT_DIR/main-caller.sh" "$TMP/main-caller-mutant/merge-cleanup.sh" > "$TMP/main-caller-mutant.log" 2>&1; then
+  bad "オプトインなしで別の worktree を退避しても fixture が通った"
+elif ! grep -qF 'dry-run plan does not detach only the caller' "$TMP/main-caller-mutant.log"; then
+  bad "常に退避する mutant が別の理由で落ちた"
+else
+  ok "オプトインなしで別の worktree を退避する mutant を dry-run の検査が赤にする"
 fi
 
 stage_cleanup_mutant "$TMP/worktree-scope-mutant"

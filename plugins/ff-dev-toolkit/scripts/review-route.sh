@@ -50,19 +50,17 @@
 #                         セッション内レビューが無効で security-diff-scan も実行できない
 #                         （報告行は「実行できる CLI なし」。「指摘なし」にはしない）、
 #                         主担当 antigravity-cli だがセッション内レビューの基点を解決できない、または
-#                         決定木のルータが無く何も判定できない。走らせず未確認と記録する
-#       unsupported     … 主担当を判定できない（印が無い・2 つ以上）。専用ゲートは未対応として記録する（省略しない）
+#                         決定木のルータが無く何も判定できない。判定不能なら復旧して再判定する
+#       unsupported     … 主担当を判定できない（印が無い・2 つ以上）。
+#                         専用ゲートを開始できない場合は未確認の理由と同じ差分の代替レビュー結果を記録する
 #       off             … security_review=off（判定は出すが専用ゲートを起動しない）
-#       none            … 該当なし（unknown は no へ倒さず、yes と同じくゲートの対象にする）
-#   REVIEW_SECURITY_REPORT_LINE=専用セキュリティゲート: …   … PR の Self-Review 欄へ転記する判定の 1 行
-#   REVIEW_SECURITY_RECORD_DONE=専用セキュリティゲート: … 実施（指摘 <N> 件）
-#   REVIEW_SECURITY_RECORD_SKIPPED=専用セキュリティゲート: 未確認（<実行しなかった理由。誤検知と判断した回はその根拠>）
-#                       … ゲートを実行する回（security-review / grok-session / antigravity-session /
-#                         codex-security）だけ出す、PR 本文へ書く結果の行の書式。報告行の「… を実行する（…）」は
-#                         計画で記録に数えないので、実行した回は DONE の <N> を、実行しなかった回（誤検知と
-#                         判断した回を含む）は SKIPPED の <…> を埋めて書く。どちらも /close-issue の precheck が
-#                         記録として認める形（scripts/lib/finish-precheck-security-record.sh）。unverified /
-#                         unsupported の回は報告行そのものが結果の行なので出さない（none / off も出さない）
+#       none            … 該当なし（unknown は該当なしにせず、完了記録があっても判定が確定するまで止める）
+#   REVIEW_SECURITY_REPORT_LINE=専用セキュリティゲート: …   … 判定・計画。完了の証拠にはならない
+#   REVIEW_SECURITY_RECORD_DONE=専用セキュリティゲート: … 実施（指摘 <N> 件、HEAD <HEAD>）
+#   REVIEW_SECURITY_RECORD_SKIPPED=専用セキュリティゲート: 未確認（<理由>）
+#   REVIEW_SECURITY_RECORD_ALTERNATIVE=代替セキュリティレビュー: … 実施（指摘 <N> 件、HEAD <HEAD>）
+#   REVIEW_SECURITY_RECORD_BASE=セキュリティレビュー比較元: <merge-base>
+#   DONE または SKIPPED と ALTERNATIVE の組に BASE を添え、実測値に置き換える。
 #
 # 設定（フィールド単位に env > プロジェクト設定 > 既定。プロジェクト設定は MULTI_AGENT_CONFIG、
 # 無ければ <repo>/.claude/agent-config.yaml の review 配下。ユーザー設定の層は持たない — path の
@@ -628,22 +626,20 @@ echo "REVIEW_PRIMARY_HOST=${host}"
 echo "REVIEW_SECURITY_BASE_CHECK=${base_check}"
 echo "REVIEW_SECURITY_GATE=${gate}"
 echo "REVIEW_SECURITY_REPORT_LINE=専用セキュリティゲート: ${report}"
-# 実行する回だけ、PR 本文へ書く結果の行の書式を並べる（報告行は計画で、precheck は記録に数えない）。
-# 書式の名前は self-review.md の専用セキュリティゲート項の記録例と揃える
-record_done=""
+# 既存の導入先と共通の担当名を使う。実行 CLI の補足は報告行に残す。
+reviewer=""
 case "$gate" in
-  security-review) record_done="/security-review 実施（指摘 <N> 件）" ;;
-  grok-session) record_done="grok-cli セッション内レビュー実施（指摘 <N> 件）" ;;
-  antigravity-session) record_done="antigravity-cli セッション内レビュー実施（指摘 <N> 件）" ;;
-  codex-security)
-    if [ "$grok_fallback" -eq 1 ]; then
-      record_done="Codex Security security-diff-scan 実施（担当: codex-cli。指摘 <N> 件）"
-    else
-      record_done="Codex Security security-diff-scan 実施（指摘 <N> 件）"
-    fi ;;
+  security-review) reviewer="/security-review" ;;
+  grok-session) reviewer="grok-cli セッション内レビュー" ;;
+  antigravity-session) reviewer="antigravity-cli セッション内レビュー" ;;
+  codex-security) reviewer="Codex Security security-diff-scan" ;;
 esac
-if [ -n "$record_done" ]; then
-  echo "REVIEW_SECURITY_RECORD_DONE=専用セキュリティゲート: ${record_done}"
-  echo "REVIEW_SECURITY_RECORD_SKIPPED=専用セキュリティゲート: 未確認（<実行しなかった理由。誤検知と判断した回はその根拠>）"
+if [ -n "$reviewer" ]; then
+  echo "REVIEW_SECURITY_RECORD_DONE=専用セキュリティゲート: ${reviewer} 実施（指摘 <N> 件、HEAD <HEAD>）"
+fi
+if [ "$gate" != none ] && [ "$gate" != off ]; then
+  echo "REVIEW_SECURITY_RECORD_SKIPPED=専用セキュリティゲート: 未確認（<理由>）"
+  echo "REVIEW_SECURITY_RECORD_ALTERNATIVE=代替セキュリティレビュー: 読み取り専用サブエージェント 実施（指摘 <N> 件、HEAD <HEAD>）"
+  echo "REVIEW_SECURITY_RECORD_BASE=セキュリティレビュー比較元: <merge-base>"
 fi
 exit "$RC"

@@ -287,7 +287,7 @@ fi
 
 clear_ignorable_dirt "$CALLER"
 
-# 32.7 base を保持する別 worktree の dirty が除外パスだけなら、退避して続行する。
+# 32.7 base を保持する別 worktree の dirty が除外パスだけなら、その worktree を動かさず続行する。
 #      Step 1 だけを緩めて Step 3 を据え置くと、除外を設定したユーザーが別の
 #      dirty ガードで止まり「効いていない」と読める（緩和指定の一貫性。
 #      Step 5 だけは通すとファイルが実際に消えるため意図的に対象外のまま）
@@ -303,10 +303,10 @@ set -e
 if exit_is_complete "$EXIT_IGNORE_BASEOWNER" \
   && grep -q "マージ後 Cleanup 結果" "$TMP/run-ignore-baseowner.log" \
   && grep -q "ガード対象外として無視した未コミット変更: 3 件.*$BASE_OWNER" "$TMP/run-ignore-baseowner.log" \
-  && [ -z "$(git -C "$BASE_OWNER" branch --show-current)" ] \
+  && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ] \
   && [ -f "$BASE_OWNER/videos/slug-new/spec.md" ] \
-  && [ "$(git -C "$CALLER" branch --show-current)" = "develop" ]; then
-  ok "base 所有 worktree の dirty が除外パスだけなら退避して続行し、無視した変更を報告する"
+  && [ -z "$(git -C "$CALLER" branch --show-current)" ]; then
+  ok "base 所有 worktree の dirty が除外パスだけなら動かさず続行し、無視した変更を報告する"
 else
   bad "base 所有 worktree の除外が期待どおりでない (exit=$EXIT_IGNORE_BASEOWNER)"
 fi
@@ -324,7 +324,7 @@ FF_MERGE_CLEANUP_IGNORE_PATHS="$IGNORE_BOTH" \
 EXIT_IGNORE_BASEPARTIAL=$?
 set -e
 if [ "$EXIT_IGNORE_BASEPARTIAL" -eq 1 ] \
-  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-ignore-basepartial.log" \
+  && grep -q "develop の切り替えと cleanup を中断" "$TMP/run-ignore-basepartial.log" \
   && grep -q "pipeline.config.slideshow.json" "$TMP/run-ignore-basepartial.log" \
   && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ] \
   && [ -f "$BASE_OWNER/videos/slug-new/spec.md" ]; then
@@ -450,7 +450,7 @@ rm -rf "$BASE_OWNER/.claude"
 git -C "$BASE_OWNER" switch -q --detach
 git -C "$CALLER" switch -q develop
 if [ "$EXIT_PLANS_NARROW_STEP3" -eq 1 ] \
-  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-narrow-step3.log" \
+  && grep -q "develop の切り替えと cleanup を中断" "$TMP/run-plans-narrow-step3.log" \
   && grep -qF ".claude/plans/shared-other.md" "$TMP/run-plans-narrow-step3.log"; then
   ok "32.13b-1: Step 1 の検出パス限定除外で再実行しても、Step 3 別 worktree の別計画書は誤除外せず保護する"
 else
@@ -659,7 +659,7 @@ PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-basewt-only.log" 2>&1
 EXIT_PLANS_BASEWT_ONLY=$?
 set -e
 if [ "$EXIT_PLANS_BASEWT_ONLY" -eq 1 ] \
-  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-basewt-only.log" \
+  && grep -q "develop の切り替えと cleanup を中断" "$TMP/run-plans-basewt-only.log" \
   && grep -q "\.claude/plans/base-plan\.md" "$TMP/run-plans-basewt-only.log" \
   && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS=.claude/plans/base-plan.md" "$TMP/run-plans-basewt-only.log" \
   && grep -q "別の作業の計画書なら触れずに、環境変数 FF_MERGE_CLEANUP_IGNORE_PATHS で除外して再実行する" "$TMP/run-plans-basewt-only.log"; then
@@ -675,7 +675,7 @@ set -e
 rm -f "$BASE_OWNER/outside.txt"
 rm -rf "$BASE_OWNER/.claude"
 if [ "$EXIT_PLANS_BASEWT_MIXED" -eq 1 ] \
-  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-basewt-mixed.log" \
+  && grep -q "develop の切り替えと cleanup を中断" "$TMP/run-plans-basewt-mixed.log" \
   && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-basewt-mixed.log"; then
   ok "32.13f-2: Step 3（base 所有別 worktree）の混在時は計画書 2 択を出さない"
 else

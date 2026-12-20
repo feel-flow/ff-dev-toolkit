@@ -372,7 +372,7 @@ pending_stale_reason() {
 # default branch の鮮度（add の先頭）。knowledge コミットは default branch へ直 push する（保護されていれば
 # そこから PR ブランチを切る）ので、ローカルが origin/<default> より遅れたまま add すると、commit まで進んで
 # から push が non-fast-forward で拒否される（PR を続けて curate する回に毎回起きた）。default branch 上
-# （merge-cleanup が退避した detached HEAD を含む）の add だけを対象に、fetch と祖先確認を行う。origin
+# （merge-cleanup が detach した HEAD を含む）の add だけを対象に、fetch と祖先確認を行う。origin
 # remote の無いリポジトリ（ローカル専用・検査用の一時 repo）は直 push の経路が無いので確かめない。
 # fetch できない回は遅れを判定できないので、黙って進まず名指しで止める。
 # 反映のモード（ADR-083）が batch のときは、target の記録（detached の起点）がある回以外は、どの

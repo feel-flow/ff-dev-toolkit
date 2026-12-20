@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: ACE 再利用計測の 2 行を加えた実数は 146 行。旧下限では node 起動 7 行の欠落を見逃すことを実測した（2026-12-18 macOS）。
 #
 # 同梱resourceを使うskillのplugin root固定契約（Issue #838）。
 # 読み込み元のrootを実行中の正本にし、消失時に旧版へfallbackしないことを固定する。
@@ -1475,7 +1476,7 @@ fi
 # live 実数ぴったり（130 行。2026-10-19 実測）。gh-auth-doctor の起動行 2 行を足して 132 行（2026-10-22 実測）。
 # observation-refine の起動行 2 行（report / check）を足した時点の live 実数は 138 行（2026-11-13 実測。
 # 足す前は 136 行で、床に 4 行の余裕が出来ていた）。
-MIN_HANDOFF_LAUNCHES=138
+MIN_HANDOFF_LAUNCHES=146
 
 handoff_launch_files() { # <tree root> → 対象 .md を列挙
   find "$1/skills" -name SKILL.md -type f 2>/dev/null

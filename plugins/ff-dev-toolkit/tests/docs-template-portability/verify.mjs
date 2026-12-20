@@ -815,8 +815,7 @@ check(
 
 // /ace-setup が配置する 3 文書（ACE 配置セット）。初期セットとも「必要時にコピー」の単位とも
 // 別の配置集合で、/init-docs のステップ3-b と /ace-setup の Step 3 がこの 3 つだけを置く。
-// 配置直後の導入先で角括弧リンクが解決できるのは「初期セット + この 3 文書」の中だけなので、
-// それ以外への参照は案内テキストでなければならない。
+// /ace-setup 単独では初期セットも無い。配置後の本文どうしでリンクと見出しを解決する。
 console.log("== ACE 配置セット（/ace-setup が配置する文書のリンク解決） ==");
 const ACE_PLACEMENT_SET = [
   "docs/08-knowledge/PLAYBOOK.md",
@@ -837,7 +836,7 @@ function asPlacedByAceSetup(content) {
       lines.push("");
       continue;
     }
-    lines.push(fence !== null || /^\| ACE-000-/.test(line) ? "" : line);
+    lines.push(fence !== null || /^\| ACE-000-|^> \*\*`ACE-000-\*` は書き方の見本/.test(line) ? "" : line);
   }
   return lines.join("\n");
 }
@@ -845,15 +844,12 @@ const aceSetupSkill = readFileSync(join(pluginRoot, "skills/ace-setup/SKILL.md")
 const initDocsSkill = readFileSync(join(pluginRoot, "skills/init-docs/SKILL.md"), "utf8");
 check(
   ACE_PLACEMENT_SET.every((p) => aceSetupSkill.includes(p) && initDocsSkill.includes(p)) &&
-    aceSetupSkill.includes("サンプルエントリ（`ACE-000-*`）は索引テーブルごと削除") &&
+    aceSetupSkill.includes("見本の行だけを削除し、ヘッダ行と区切り行は残す") &&
     aceSetupSkill.includes("`ace-cycle.md` の Changelog セクションはテンプレート自身の改訂履歴なので削除") &&
     aceSetupSkill.includes("Changelog セクションは `[1.0.0]` の初版のみ残す"),
   "ACE 配置セットの 3 文書と配置時に落とす部分が /ace-setup・/init-docs の SKILL.md の記述と一致する",
 );
-const aceSameUnit = new Set(ACE_PLACEMENT_SET);
-const aceBroken = [];
-const aceOutside = [];
-let aceLinks = 0;
+const acePlaced = new Map();
 const aceMissing = [];
 for (const deployed of ACE_PLACEMENT_SET) {
   const templatePath = toTemplatePath(deployed);
@@ -861,26 +857,49 @@ for (const deployed of ACE_PLACEMENT_SET) {
     aceMissing.push(deployed);
     continue;
   }
-  const placed = asPlacedByAceSetup(readFileSync(templatePath, "utf8"));
-  aceLinks += [...placed.matchAll(relativeLink)].length;
-  const report = scanFile(deployed, placed, relative(pluginRoot, templatePath), aceSameUnit);
-  aceBroken.push(...report.brokenRelative);
-  aceOutside.push(...report.outsideInitialSet);
+  acePlaced.set(deployed, asPlacedByAceSetup(readFileSync(templatePath, "utf8")));
 }
+
+function scanAcePlacement(files) {
+  const headings = new Map();
+  for (const [path, body] of files) {
+    // この 3 文書が参照する ATX 見出し（例「4. コミット」→「4-コミット」）。
+    // 明示的な HTML アンカーや同名見出しの連番は扱わない。
+    const ids = [...body.matchAll(/^#{1,6}[ \t]+(.+)$/gm)].map(([, title]) =>
+      title.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}_ -]/gu, "").replaceAll(" ", "-"),
+    );
+    headings.set(path, new Set(ids));
+  }
+  const broken = [];
+  let links = 0;
+  for (const [path, body] of files) {
+    for (const [, href] of body.matchAll(/\]\((?![a-z][a-z0-9+.-]*:|\/\/)([^)\s<>\[\]]+)\)/gi)) {
+      if (!href.startsWith("#")) links++;
+      const [file, ...fragment] = href.split("#");
+      const anchor = fragment.join("#");
+      const target = file ? join(dirname(path), file).replaceAll("\\", "/") : path;
+      if (!headings.has(target) || (fragment.length > 0 && !headings.get(target).has(anchor))) {
+        broken.push(`${path} -> ${href}`);
+      }
+    }
+  }
+  return { broken, links };
+}
+const { broken: aceBroken, links: aceLinks } = scanAcePlacement(acePlaced);
 check(
   aceSetupSkill.includes("既存の PLAYBOOK.md を上書きせずに不足分だけを追加する") &&
     initDocsSkill.includes("`features.ace=false` のときは 3 文書とも作成しない"),
   "0 件の既存 Playbook を上書きしない分岐（/ace-setup）と、ACE 無効時に配置しない分岐（/init-docs）が SKILL.md に在る",
 );
 check(aceMissing.length === 0, "ACE 配置セットの 3 文書が配布物に実在する", aceMissing.join(", "));
-check(aceBroken.length === 0, "ACE 配置セットの相対リンクが配布物の実体へ解決できる", aceBroken.join(" / "));
+check(aceBroken.length === 0, "初期セットなしの ACE 3 文書だけで相対リンクとアンカーが解決する", aceBroken.join(" / "));
+const placedIndex = acePlaced.get("docs/08-knowledge/PLAYBOOK.md") ?? "";
 check(
-  aceOutside.length === 0,
-  "ACE 配置セットの角括弧リンクが「初期セット + ACE 配置セット」の中で閉じている（外は案内テキスト）",
-  aceOutside.join(" / "),
+  /^\| *エントリID *\| *タイトル *\| *Category *\| *参照先 *\|\r?\n\|(?: *-{3,} *\|){4}[ \t]*$/m.test(placedIndex),
+  "見本の行を除いた PLAYBOOK に初回の追記先となる索引ヘッダと区切り行が残る",
 );
-// リンクをまとめて消す退行・走査が空振りする退行を違反 0 件と区別する下限（現状 14 件）
-const EXPECTED_ACE_LINKS = 14;
+// 配置外の 3 リンクを案内文に置換した後の文書間リンク数。文書内リンクは数えない。
+const EXPECTED_ACE_LINKS = 11;
 check(
   aceLinks >= EXPECTED_ACE_LINKS && EXPECTED_ACE_LINKS > 0,
   `ACE 配置セットが展開先の文書へ ${EXPECTED_ACE_LINKS} 件以上リンクしている`,
@@ -889,7 +908,10 @@ check(
 {
   // 検出器の自己検証: 配置外へのリンクと実在しないリンクを報告し、落とす部分とフェンス内は読まない
   const synthetic = [
-    "[out](./git-workflow.md) [in](./ace-domain.md) [init](../DEPLOYMENT.md) [none](./nowhere-1959.md)",
+    "[out](./git-workflow.md) [in](./ace-domain.md) [init](../DEPLOYMENT.md) [none](./nowhere-1959.md) [noext](./missing#section)",
+    "[外部](https://example.org/path) [外部](//example.org/path) [メール](mailto:example@example.org)",
+    "## 4. コミット",
+    "[self](#4-コミット) [missing](#なし) [ok](./ace-domain.md#domain) [bad](./ace-domain.md#なし)",
     "| ACE-000-1 | 見本 | coding | [x](./git-workflow.md) |",
     "```markdown",
     "[fenced](./git-workflow.md)",
@@ -897,16 +919,14 @@ check(
     "## Changelog",
     "[history](./git-workflow.md)",
   ].join("\n");
-  const report = scanFile(
-    "docs/05-operations/deployment/ace-cycle.md",
-    asPlacedByAceSetup(synthetic),
-    "synthetic",
-    aceSameUnit,
-  );
+  const report = scanAcePlacement(new Map([
+    ["ace-cycle.md", asPlacedByAceSetup(synthetic)],
+    ["ace-domain.md", "# Domain"],
+  ]));
+  const expected = ["./git-workflow.md", "../DEPLOYMENT.md", "./nowhere-1959.md", "./missing#section", "#なし", "./ace-domain.md#なし"];
   check(
-    JSON.stringify(report.outsideInitialSet) === JSON.stringify(["synthetic -> docs/05-operations/deployment/git-workflow.md"]) &&
-      JSON.stringify(report.brokenRelative) === JSON.stringify(["synthetic -> ./nowhere-1959.md"]),
-    "ACE 配置セットの走査が配置外へのリンクと実在しないリンクを報告し、配置時に落とす部分とフェンス内を読まない",
+    report.links === 7 && JSON.stringify(report.broken) === JSON.stringify(expected.map((href) => `ace-cycle.md -> ${href}`)),
+    "ACE 単独の配置外リンクと文書内外の無効なアンカーを検出し、見本・履歴・フェンス内は読まない",
     JSON.stringify(report),
   );
 }

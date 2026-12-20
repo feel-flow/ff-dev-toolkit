@@ -112,8 +112,26 @@ emit_deny_reason() {
 
 emit_failure_fallback() {
   local reason_text="$1"
+  local ask_reason=""
   if [ "$event" = "PreToolUse" ] && [ "$on_failure" = "block" ]; then
     emit_deny_reason "$reason_text"
+  elif [ "$event" = "PreToolUse" ] && [ "${saw_ask:-0}" -eq 1 ] && [ -n "${ask_out_file:-}" ] && [ -s "${ask_out_file}" ] && command -v jq >/dev/null 2>&1; then
+    ask_reason="$(jq -r -s '
+      [ .[] | select(type == "object")
+        | (
+            (.hookSpecificOutput? // {} | .permissionDecisionReason),
+            .reason,
+            (.hookSpecificOutput? // {} | .additionalContext),
+            .systemMessage
+          )
+      ]
+      | map(select(type == "string" and length > 0))
+      | reduce .[] as $item ([]; if index($item) then . else . + [$item] end)
+      | join("\n")
+    ' "$ask_out_file" 2>/dev/null || true)"
+    ask_reason="${ask_reason//$'\r'/}"
+    [ -n "$ask_reason" ] || ask_reason="Hook requested confirmation"
+    jq -nc --arg reason "$ask_reason" '{ decision: "ask", reason: $reason }'
   else
     emit_default
   fi
@@ -155,8 +173,14 @@ payload_file="${work_dir}/payload.json"
 norm_file="${work_dir}/norm.jsonl"
 line_file="${work_dir}/norm-one.json"
 out_file="${work_dir}/down.out"
+iter_out_file="${work_dir}/down-iter.out"
+ask_out_file="${work_dir}/down-ask.out"
 err_file="${work_dir}/down.err"
+iter_err_file="${work_dir}/down-iter.err"
 reason_file="${work_dir}/reason.txt"
+saw_ask=0
+saw_invalid_json=0
+saw_iter_error=""
 
 shim_input=""
 IFS= read -r -t 2 -d '' shim_input || true
@@ -288,15 +312,38 @@ if ! jq -c --arg ev "$event" '
               }
             }
           elif $raw_name == "edit_file" then
-            {
-              name: "Edit",
-              input: {
-                file_path: ($raw_args.Path | as_str),
-                old_string: ($raw_args.Target | as_str),
-                new_string: ($raw_args.Replacement | as_str),
-                replace_all: (if ($raw_args.replace_all | type) == "boolean" then $raw_args.replace_all else true end)
+            if ($raw_args.Edits | type) == "array" and (($raw_args.Edits | length) > 0) then
+              # Antigravity 仕様では Edits の各 Target が変更前ファイルに独立一致するため、個別 Edit へ展開して検査する。
+              # 要素間相互作用（例: set -o pipefail の追加・削除と | grep -q 追加）は、見逃し側を /pre-commit-check と全件ゲートが補完し、
+              # 誤拒否側は分割編集または FF_SHELL_SAVE_ACK=1 で回避する。
+              # 非オブジェクト要素の {} 丸めは、jq 異常終了で後続要素が無検査になるのを防ぐための防御。
+              $raw_args.Edits[]
+              | (if type == "object" then . else {} end) as $ed
+              | {
+                  name: "Edit",
+                  input: {
+                    file_path: ($raw_args.Path | as_str),
+                    old_string: ($ed.Target | as_str),
+                    new_string: ($ed.Replacement | as_str),
+                    replace_all: (
+                      if ($ed.replace_all | type) == "boolean" then $ed.replace_all
+                      elif ($raw_args.replace_all | type) == "boolean" then $raw_args.replace_all
+                      else true
+                      end
+                    )
+                  }
+                }
+            else
+              {
+                name: "Edit",
+                input: {
+                  file_path: ($raw_args.Path | as_str),
+                  old_string: ($raw_args.Target | as_str),
+                  new_string: ($raw_args.Replacement | as_str),
+                  replace_all: (if ($raw_args.replace_all | type) == "boolean" then $raw_args.replace_all else true end)
+                }
               }
-            }
+            end
           elif $raw_name == "read_file" then
             {
               name: "Read",
@@ -391,26 +438,31 @@ fi
 
 run_one_downstream() {
   local in_file="$1"
-  shift
+  local target_out="$2"
+  local target_err="$3"
+  shift 3
   local rc=0
-  : >"$out_file"
+  : >"$target_out"
+  : >"$target_err"
   if [ -n "$shim_cwd" ] && [ -d "$shim_cwd" ]; then
     (
       { CDPATH='' cd -- "$shim_cwd" 2>/dev/null || true; }
-      "$@" <"$in_file" >"$out_file" 2>>"$err_file"
+      "$@" <"$in_file" >"$target_out" 2>"$target_err"
     ) || rc=$?
   else
-    "$@" <"$in_file" >"$out_file" 2>>"$err_file" || rc=$?
+    "$@" <"$in_file" >"$target_out" 2>"$target_err" || rc=$?
   fi
   return "$rc"
 }
 
 : >"$err_file"
+: >"$out_file"
+: >"$ask_out_file"
 down_rc=0
 norm_lines="$(wc -l <"$norm_file" 2>/dev/null || echo 1)"
 norm_lines="${norm_lines//[[:space:]]/}"
 if [ "${norm_lines:-1}" -le 1 ]; then
-  run_one_downstream "$norm_file" "$@" || down_rc=$?
+  run_one_downstream "$norm_file" "$out_file" "$err_file" "$@" || down_rc=$?
 else
   idx=0
   while [ "$idx" -lt "$norm_lines" ]; do
@@ -419,16 +471,58 @@ else
       break
     fi
     iter_rc=0
-    run_one_downstream "$line_file" "$@" || iter_rc=$?
+    run_one_downstream "$line_file" "$iter_out_file" "$iter_err_file" "$@" || iter_rc=$?
     if [ "$iter_rc" -ne 0 ]; then
+      if [ "$iter_rc" -eq 2 ]; then
+        : >"$err_file"
+        : >"$out_file"
+        if [ -s "$iter_err_file" ]; then
+          cp "$iter_err_file" "$err_file" || true
+        fi
+        if [ -s "$iter_out_file" ]; then
+          cp "$iter_out_file" "$out_file" || true
+        fi
+        down_rc="$iter_rc"
+        break
+      fi
+      if [ -s "$iter_err_file" ]; then
+        cat "$iter_err_file" >>"$err_file" || true
+      fi
+      if [ "$event" = "PreToolUse" ] && [ "$on_failure" != "block" ]; then
+        saw_iter_error="$iter_rc"
+        idx=$((idx + 1))
+        continue
+      fi
       down_rc="$iter_rc"
       break
     fi
-    if [ -s "$out_file" ] && jq -s -e '
-      [ .[] | select(type == "object") | (.hookSpecificOutput.permissionDecision? // .decision? // "") ]
-      | any(. == "deny" or . == "block")
-    ' "$out_file" >/dev/null 2>&1; then
-      break
+    if [ -s "$iter_err_file" ]; then
+      cat "$iter_err_file" >>"$err_file" || true
+    fi
+    if [ -s "$iter_out_file" ]; then
+      if [ "$event" = "PreToolUse" ] && ! jq -s -e '[ .[] | select(type == "object") ] | length > 0' "$iter_out_file" >/dev/null 2>&1; then
+        saw_invalid_json=1
+        if [ "$on_failure" = "block" ]; then
+          cp "$iter_out_file" "$out_file" || { down_rc=1; break; }
+          break
+        fi
+        idx=$((idx + 1))
+        continue
+      fi
+      if [ "$event" = "PreToolUse" ] && jq -s -e '
+        [ .[] | select(type == "object") | (.hookSpecificOutput.permissionDecision? // .decision? // "") ]
+        | any(. == "ask")
+      ' "$iter_out_file" >/dev/null 2>&1; then
+        saw_ask=1
+        { cat "$iter_out_file" >>"$ask_out_file" && printf '\n' >>"$ask_out_file"; } || { down_rc=1; break; }
+      fi
+      { cat "$iter_out_file" >>"$out_file" && printf '\n' >>"$out_file"; } || { down_rc=1; break; }
+      if [ "$event" = "PreToolUse" ] && jq -s -e '
+        [ .[] | select(type == "object") | (.hookSpecificOutput.permissionDecision? // .decision? // "") ]
+        | any(. == "deny" or . == "block")
+      ' "$iter_out_file" >/dev/null 2>&1; then
+        break
+      fi
     fi
     idx=$((idx + 1))
   done
@@ -469,7 +563,13 @@ case "$event" in
       exit 0
     fi
     if [ ! -s "$out_file" ]; then
-      printf '{"decision":"allow"}\n'
+      if [ -n "$saw_iter_error" ]; then
+        emit_failure_fallback "保護フックが異常終了したため実行を停止しました (rc=${saw_iter_error})"
+      elif [ "$saw_invalid_json" -eq 1 ]; then
+        emit_failure_fallback "保護フックの出力 JSON を解釈できないため実行を停止しました"
+      else
+        printf '{"decision":"allow"}\n'
+      fi
       exit 0
     fi
     if ! jq -s -e '[ .[] | select(type == "object") ] | length > 0' "$out_file" >/dev/null 2>&1; then
@@ -490,7 +590,12 @@ case "$event" in
         ) as $down
       | ($orig.toolCall // {}) as $tc
       | ($tc.name // $orig.tool_name // "") as $orig_name
-      | (if ($tc.args | type) == "object" then $tc.args else {} end) as $orig_args
+      | (
+          if ($tc.args | type) == "object" then $tc.args
+          elif ($orig.tool_input | type) == "object" then $orig.tool_input
+          else {}
+          end
+        ) as $orig_args
       | ($down.hookSpecificOutput // {}) as $hso
       | perm_of($down) as $perm
       | (
@@ -525,10 +630,14 @@ case "$event" in
                 + (if ($ui.file_path | type) == "string" then { Path: $ui.file_path } else {} end)
                 + (if ($ui.content | type) == "string" then { Content: $ui.content } else {} end)
               elif $orig_name == "edit_file" then
-                $orig_args
-                + (if ($ui.file_path | type) == "string" then { Path: $ui.file_path } else {} end)
-                + (if ($ui.old_string | type) == "string" then { Target: $ui.old_string } else {} end)
-                + (if ($ui.new_string | type) == "string" then { Replacement: $ui.new_string } else {} end)
+                if ($orig_args.Edits | type) == "array" and (($orig_args.Edits | length) > 0) then
+                  null
+                else
+                  $orig_args
+                  + (if ($ui.file_path | type) == "string" then { Path: $ui.file_path } else {} end)
+                  + (if ($ui.old_string | type) == "string" then { Target: $ui.old_string } else {} end)
+                  + (if ($ui.new_string | type) == "string" then { Replacement: $ui.new_string } else {} end)
+                end
               elif $orig_name == "read_file" then
                 $orig_args
                 + (if ($ui.file_path | type) == "string" then { Path: $ui.file_path } else {} end)

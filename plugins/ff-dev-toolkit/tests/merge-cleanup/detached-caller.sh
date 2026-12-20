@@ -128,6 +128,14 @@ for mode in dry real dirty; do
   fi
 done
 grep -qE '削除対象の worktree: .*/finished$' "$DETACHED_TMP/dry.log"
+# linked worktree からの起動では、オプトインを付けても base を保持する側を退避しない
+detached_run "$DETACHED_TMP/optin-dry.log" --dry-run --detach-base-worktree
+if ! detached_check "$DETACHED_TMP/optin-dry.log" \
+  || ! grep -qF -- '--detach-base-worktree は使いません' "$DETACHED_TMP/optin-dry.log"; then
+  echo '✗ detached caller: opt-in was not reported as unused' >&2
+  cat "$DETACHED_TMP/optin-dry.log" >&2
+  exit 1
+fi
 grep -qF '新たに [gone] になるブランチを予告へ含めます（削除可否は以下で判定します）' "$DETACHED_TMP/dry.log"
 test "$(git -C "$DETACHED_TMP/main" for-each-ref --format='%(upstream:track)' refs/heads/feature/other)" = '[gone]'
 grep -qE 'worktree removed: .*/finished$' "$DETACHED_TMP/real.log"

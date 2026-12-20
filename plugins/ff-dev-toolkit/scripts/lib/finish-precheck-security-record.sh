@@ -8,74 +8,93 @@ if [[ "${_finish_precheck_loading:-}" != "1" ]]; then
   exit 2
 fi
 
-# ── 専用セキュリティゲートの記録 ──
-# セキュリティに関わる変更の PR は、本文に専用セキュリティゲートの結果を 1 行残す（規定の正本は
-# docs-template の self-review.md「レビュー担当の選択と利用制限時の継続」の専用セキュリティゲート項）。
-# 散文の規定だけでは該当 14 件中 10 件で記録が落ちた（2026-11-07 実測）ので、全ホストが通るここで確かめる。
-# 分類は review-route.sh に任せる（プロジェクト設定 review.security_* の解決を再実装しない）。記録を求めるのは
-# REVIEW_SECURITY_GATE が none（該当なし）と off（security_review=off）以外の回。この 2 つは主担当ホストに
-# 依らず決まる。分類できない回（変更ファイルを読めない・ルータの失敗・出力に判定行が無い）は該当なしへ
-# 倒さず unknown として記録を求める。
-# 下の helper のうち ff_precheck_security_record_line は finish-precheck.sh の ff_precheck_scan_lines を使い、
-# ff_precheck_security_record のみが cmd_precheck の local（blocked_reason / blocked_next）と ff_precheck_pr_files を参照する。
+# 作成前とマージ直前で同じコミット対から変更を列挙する。GitHub の files は
+# リネーム元を含まないので、件数を問わず Git で両側を確認する。
+ff_security_diff() { # <base OID> <head OID> → 呼び出し元の merge_base / files
+  local oid path
+  for oid in "$1" "$2"; do
+    [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || return 1
+  done
+  merge_base="$(git -C "$repo_root" merge-base --all "$1" "$2" 2>/dev/null)" || return 1
+  [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # 行単位のルータへ渡せないパスは判定不能。diff 失敗と空の成功を区別する。
+  files="$(git -C "$repo_root" -c diff.relative=false diff -z --name-only --no-renames --ignore-submodules=none "$merge_base" "$2" -- 2>/dev/null |
+    while IFS= read -r -d '' path; do
+      [[ "$path" != *$'\n'* && "$path" != *$'\r'* ]] || exit 1
+      printf '%s\n' "$path"
+    done)" || return 1
+}
 
-# stdin: PR 本文 / stdout: 記録として認める最初の行。認める形:
-#   - キー `専用セキュリティゲート` が行頭（字下げ・リスト記号・番号・強調の後）にある。地の文の言及や
-#     インラインコードの記入例は数えない。引用（`>`）の中も数えない — ff_precheck_scan_lines は `> ` 付きの
-#     フェンスを認識しないので、引用の中のフェンスに置いた記入例が可視行として届く
-#   - キーの後に（強調の `*` と空白を挟んで）`:` か `：` が続く
-#   - 値の頭（最初の括弧 `（` / `(` の前）が「実施」「未確認」「未対応」で終わる。括弧の中（根拠の path・理由）の
-#     語は数えない。「未実施」「実施しない」「を実施する」「実施予定」「対象外（… 実施せず）」と、review-route.sh の
-#     報告行を貼っただけの「… を実行する（…）」（結果の無い計画行）は数えない
-#   - 値に review-route.sh の書式の置き場所（`<N>` と、`理由` を含む `<…>`）が残る行（REVIEW_SECURITY_RECORD_DONE /
-#     _SKIPPED の書式を埋めずに貼った行）は数えない。書式を貼るだけで記録が通ると、ゲートを実行しなくても通る。
-#     置き場所でない `<…>`（指摘の中身として書いた `<script>` など）は数える
-# フェンスと HTML コメントの中（PR テンプレートの記入例など）は数えない。バイトで比べる（LC_ALL=C）。
-# 最初の一致の後も入力を最後まで読む — 途中で終わると上流が SIGPIPE で落ち、pipefail で一致を失う。
-ff_precheck_security_record_line() {
-  ff_precheck_scan_lines visible | LC_ALL=C awk '
-    function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
-    BEGIN { key = "専用セキュリティゲート"; colon = "："; paren = "（"; found = "" }
-    found != "" { next }
-    {
-      i = index($0, key)
-      if (!i) next
-      if (substr($0, 1, i - 1) !~ /^[[:space:]*_+0-9.)-]*$/) next
-      rest = substr($0, i + length(key))
-      sub(/^[*_ ]*/, "", rest)
-      if (substr(rest, 1, 1) == ":") rest = substr(rest, 2)
-      else if (substr(rest, 1, length(colon)) == colon) rest = substr(rest, length(colon) + 1)
-      else next
-      # review-route.sh の書式（REVIEW_SECURITY_RECORD_DONE / _SKIPPED）を埋めずに貼った行は結果が無いので数えない。
-      # 置き場所は <N> と「理由」を含む <…> に限る（指摘の中身の <script> などは数える）
-      if (rest ~ /<N>/ || rest ~ /<[^>]*理由[^>]*>/) next
-      head = rest
-      j = index(head, paren); if (j) head = substr(head, 1, j - 1)
-      j = index(head, "("); if (j) head = substr(head, 1, j - 1)
-      sub(/[[:space:]*_]+$/, "", head)
-      if (ends(head, "未実施")) next
-      if (ends(head, "実施") || ends(head, "未確認") || ends(head, "未対応")) found = $0
+# 既存の導入先でも読める結果行と、差分の起点を示す独立した行を照合する。
+# 全行を読み終えてから判定する。旧形式の記録有無は完了と分けて返す。
+ff_security_records() { # <body> <merge-base> <head>
+  # リストの冒頭にあるフェンスも共通の Markdown 処理に渡す。
+  local normalized
+  normalized="$(LC_ALL=C awk '
+    /^[ ]*([-*+]|[0-9]+[.)])[ \t]+(```|~~~)/ { sub(/^[ ]*([-*+]|[0-9]+[.)])[ \t]+/, "") }
+    { print }
+  ' <<<"$1")" || return 1
+  ff_merge_strip_quoted "$normalized" | LC_ALL=C awk -v base="$2" -v head="$3" '
+    function completed(s, alt,   name, result) {
+      name = s
+      if (!sub(/ *実施（指摘 (0|[1-9][0-9]*) 件、HEAD [0-9a-f]+）$/, "", name)) return 0
+      result = substr(s, length(name) + 1)
+      sub(/^.*、HEAD /, "", result)
+      if (result != head "）") return 0
+      if (name == "/security-review") return 1
+      if (alt) return name == "読み取り専用サブエージェント"
+      return name == "Codex Security security-diff-scan" || name == "security-diff-scan" ||
+        name == "grok-cli セッション内レビュー" || name == "antigravity-cli セッション内レビュー"
     }
-    END { if (found != "") print found }'
+    { html = tolower($0) }
+    html ~ /<(pre|code)([[:space:]]|>)/ { in_code = 1 }
+    in_code { if (html ~ /<\/(pre|code)>/) in_code = 0; next }
+    /^    |^ *\t/ { next }
+    {
+      s = $0
+      sub(/^ *(([-*+]|[0-9]+[.)])[ \t]+)?(✅[ \t]+)?[*_]*/, "", s)
+      if (!match(s, /^(専用セキュリティゲート|代替セキュリティレビュー|セキュリティレビュー比較元)[*_ \t]*(:|：)[*_ \t]*/)) next
+      value = substr(s, RLENGTH + 1)
+      sub(/[[:space:]]+$/, "", value)
+      if (s ~ /^セキュリティレビュー比較元/) { bases++; origin = value; next }
+      if (s ~ /^代替セキュリティレビュー/) { alternatives++; alternative = value; next }
+      primary++; main = value
+      label = value
+      sub(/(（|\().*$/, "", label)
+      sub(/[[:space:]*_]+$/, "", label)
+      if (label ~ /(実施|未確認|未対応)$/ && label !~ /未実施$/ && value !~ /<N>|<HEAD>|<[^>]*理由[^>]*>/) record = $0
+    }
+    END {
+      status = "incomplete"
+      if (primary == 1 && bases == 1 && ("oid:" origin) == ("oid:" base) && base != "" && head != "") {
+        if (!alternatives && completed(main, 0)) status = "dedicated"
+        if (alternatives == 1 && main ~ /^未確認（.+）$/ && main !~ /[<>]/ && completed(alternative, 1)) {
+          sub(/^未確認（/, "", main); sub(/）$/, "", main)
+          # ff_merge_strip_quoted がインラインコードを置き換えた印は理由にならない。
+          gsub(/\[code\]/, "", main)
+          gsub(/(　|[[:space:]*_])/, "", main)
+          if (main != "" && main != "理由") status = "alternative"
+        }
+      }
+      print status
+      if (record != "") print record
+    }'
 }
 
 # 変更ファイル一覧と本文から SECURITY_RECORD_GATE を判定し、stdout へ出力する共通コア。
 # finish.sh precheck と finish.sh security-record の両方がこの関数を呼ぶ（判定を二重に持たない）。
-# 結果は呼び出し元の _ff_sr_gate / _ff_sr_reason / _ff_sr_next へ返す。
-ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty_why> <PR本文> <recheck_cmd> [fetch_base] [fetch_head]
-  local files="$1" files_rc="$2" files_err_why="$3" empty_why="$4" body_text="$5" recheck_cmd="$6"
-  local fetch_base="${7:-}" fetch_head="${8:-}"
+# 停止時は呼び出し元の _ff_sr_reason / _ff_sr_next へ返す。
+ff_precheck_security_record_eval() { # <base OID> <head OID> <body> <recheck_cmd> <diff error> [fetch_base]
+  local base="$1" head="$2" body_text="$3" recheck_cmd="$4" fetch_base="${6:-}"
   local out="" route_rc=0 route_err="" errf sensitive="unknown" gate="" why="" line record=""
-  local evidence="" first="" reason="" next=""
-  _ff_sr_gate=""
+  local evidence="" first="" reason="" next="" files="" merge_base="" parsed="" status=""
   _ff_sr_reason=""
   _ff_sr_next=""
-  files="${files//$'\r'/}"
-  if [[ "$files_rc" -ne 0 ]]; then
-    why="$files_err_why"
+  if ! ff_security_diff "$base" "$head"; then
+    why="$5"
     files=""
-  elif [[ -z "$files" ]]; then
-    why="$empty_why"
+    merge_base=""
+    head=""
   fi
   # 変更ファイルを読めない回も呼ぶ — security_review=off は分類に依らず効く（空の一覧は根が unknown に
   # するので、off でなければ none にはならない）。設定はリポジトリルートの .claude/agent-config.yaml を
@@ -87,8 +106,8 @@ ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty
     bash "$plugin_root/scripts/review-route.sh" --files-from - 2>"$errf")" || route_rc=$?
   route_err="$(tail -n 1 "$errf" 2>/dev/null | tr -d '\r')" || route_err=""
   rm -f "$errf"
-  sensitive="$(printf '%s\n' "$out" | sed -n 's/^REVIEW_SECURITY_SENSITIVE=//p' | head -n 1)"
-  gate="$(printf '%s\n' "$out" | sed -n 's/^REVIEW_SECURITY_GATE=//p' | head -n 1)"
+  sensitive="$(printf '%s\n' "$out" | sed -n 's/^REVIEW_SECURITY_SENSITIVE=//p')"
+  gate="$(printf '%s\n' "$out" | sed -n 's/^REVIEW_SECURITY_GATE=//p')"
   evidence="$(printf '%s\n' "$out" | sed -n 's/^REVIEW_SECURITY_EVIDENCE=//p')"
   case "$sensitive" in
     yes|no|unknown) ;;
@@ -98,11 +117,21 @@ ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty
       ;;
   esac
   [[ -n "$gate" || -n "$why" ]] || why="review-route.sh の判定行（REVIEW_SECURITY_GATE）がありません（rc=${route_rc}${route_err:+: ${route_err}}）"
+  if [[ -z "$why" && -z "$files" && "$gate" != "off" ]]; then
+    gate="none"; sensitive="no"
+    echo "SECURITY_DIFF=empty"
+  elif [[ -z "$why" && "$gate" != "off" ]]; then
+    case "$sensitive:$gate" in
+      no:none|yes:security-review|yes:codex-security|yes:grok-session|yes:antigravity-session|yes:unverified|yes:unsupported|unknown:*) ;;
+      *) why="review-route.sh の判定行が不整合です" ;;
+    esac
+    if [[ "$route_rc" -ne 0 && "$sensitive" != "unknown" ]]; then why="review-route.sh の判定に失敗しました（rc=${route_rc}）"; fi
+  fi
   [[ -z "$why" ]] || sensitive="unknown"
   # 根が unknown にした理由（設定を読めない等）は報告行の末尾の「判定不能: …）」にある。前半（「… を実行する（」
   # 「未対応（主担当 unknown。」など）は主担当ホストで変わるので取らない
   if [[ "$sensitive" == "unknown" && -z "$why" ]]; then
-    why="$(printf '%s\n' "$out" | LC_ALL=C sed -n 's/^REVIEW_SECURITY_REPORT_LINE=.*\(判定不能: .*\)）$/\1/p' | head -n 1)"
+    why="$(printf '%s\n' "$out" | LC_ALL=C sed -n 's/^REVIEW_SECURITY_REPORT_LINE=.*\(判定不能: .*\)）$/\1/p')"
     [[ -n "$why" ]] || why="review-route.sh が unknown を返しました"
   fi
   echo "SECURITY_SENSITIVE=${sensitive}"
@@ -116,38 +145,43 @@ ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty
   [[ -z "$why" ]] || echo "SECURITY_UNKNOWN_REASON=${why}"
   if [[ "$gate" == "off" ]]; then
     echo "SECURITY_RECORD_GATE=off"
-    _ff_sr_gate="off"
+    echo "SECURITY_REVIEW_GATE=off"
     return 0
   fi
   if [[ -z "$why" && "$sensitive" == "no" && "$gate" == "none" ]]; then
     echo "SECURITY_RECORD_GATE=not-required"
-    _ff_sr_gate="not-required"
+    echo "SECURITY_REVIEW_GATE=not-required"
     return 0
   fi
-  record="$(printf '%s\n' "$body_text" | ff_precheck_security_record_line)" || record=""
-  if [[ -n "$record" ]]; then
+  parsed="$(ff_security_records "$body_text" "$merge_base" "$head")" || parsed="incomplete"
+  status="${parsed%%$'\n'*}"
+  if [[ "$parsed" == *$'\n'* ]]; then
+    record="${parsed#*$'\n'}"
     echo "SECURITY_RECORD_GATE=recorded"
     echo "SECURITY_RECORD=${record}"
-    _ff_sr_gate="recorded"
-    return 0
-  fi
-  echo "SECURITY_RECORD_GATE=missing"
-  _ff_sr_gate="missing"
-  first="${evidence%%$'\n'*}"
-  if [[ "$sensitive" == "yes" ]]; then
-    reason="セキュリティに関わる変更（根拠: ${first:-根拠不明}。全件は SECURITY_EVIDENCE=）ですが、PR 本文に専用セキュリティゲートの記録行がありません"
   else
-    reason="セキュリティに関わる変更かを判定できません（${why}）。該当なしとは読まず、PR 本文に専用セキュリティゲートの記録行を求めます"
+    echo "SECURITY_RECORD_GATE=missing"
   fi
-  next="主担当の専用セキュリティゲート（review-route.sh の REVIEW_SECURITY_GATE）を実行し、PR 本文にreview-route.sh の REVIEW_SECURITY_RECORD_DONE の書式（例「専用セキュリティゲート: /security-review 実施（指摘 <N> 件）」。ゲート名は主担当の出力に従う）の <N> を件数で埋めた結果の行、実行できなかった回は「専用セキュリティゲート: 未確認（<理由>）」の <理由> を埋めた行を書いてから ${recheck_cmd} を再実行する。「対象外」「未実施」と「… を実行する（…）」の計画行、<N> や <理由> の置き場所を残したまま貼った行は記録に数えない。glob の誤検知と判断した回も理由を書いた「未確認」で残す。専用ゲートを使わない導入先は review.security_review: \"off\" を設定する（設定ファイルを読むには yq が要る。無い環境では環境変数 MULTI_AGENT_SECURITY_REVIEW=off）"
+  first="${evidence%%$'\n'*}"
+  if [[ "$sensitive" == "yes" && -z "$why" ]]; then
+    echo "SECURITY_REVIEW_GATE=${status}"
+    [[ "$status" == "dedicated" || "$status" == "alternative" ]] && return 0
+    reason="セキュリティに関わる変更（根拠: ${first:-根拠不明}）です。専用セキュリティゲートの記録行・担当・指摘件数・最新 HEAD・比較元を確認してください"
+  else
+    echo "SECURITY_REVIEW_GATE=unknown"
+    reason="セキュリティに関わる変更かを判定できません（${why}）。設定と Git の履歴を確認してください"
+  fi
+  next="review-route.sh --git --base <base> で再判定する。該当時は同じ差分で専用ゲートを完走し REVIEW_SECURITY_RECORD_DONE を埋める。開始不能・中断時は「専用セキュリティゲート: 未確認（<理由>）」と「代替セキュリティレビュー: 読み取り専用サブエージェント 実施（指摘 <N> 件、HEAD ${head:-<最新HEAD>}）」を記録する。記録は字下げしない箇条書きで書く。どちらも「セキュリティレビュー比較元: ${merge_base:-<merge-base>}」を添え、古い行・重複を消して ${recheck_cmd} を再実行する"
   # Claude Code の /security-review は最終応答をレポートだけにする指定を持ち、主担当が Skill で直接呼ぶと
   # レポートの時点でターンが閉じて記録と再実行の手前で止まる。委譲の形を出すのはこのゲートの回だけ
   # （他ホストに Claude のサブエージェントを案内しない）
   if [[ "$gate" == "security-review" ]]; then
-    next="${next}。/security-review は Skill で直接呼ばず、Agent ツールを使えるサブエージェント（general-purpose など）へ read-only で委譲する（直接呼ぶと、スキルの「最終応答はレポートだけ」の指定でターンが閉じる）。委譲先には worktree の絶対パスと差分（git -C <worktree の絶対パス> diff origin/HEAD...HEAD）を渡し、候補ごとのサブタスクにもファイルをその絶対パスで読ませ、レポートと指摘件数を受け取ったら同じターンで結果の行を本文へ書いて再実行へ進む。/security-review の基点は origin/HEAD に固定なので、base が origin/HEAD と違う PR は review-route.sh --git --base <base> の結果（unverified なら「未確認（<理由>）」）に従う"
+    next="${next}。/security-review は Skill で直接呼ばず、Agent ツールを使えるサブエージェント（general-purpose など）へ read-only で委譲する（直接呼ぶと、スキルの「最終応答はレポートだけ」の指定でターンが閉じる）。委譲先には worktree の絶対パスと差分（git -C <worktree の絶対パス> diff origin/HEAD...HEAD）を渡し、候補ごとのサブタスクにもファイルをその絶対パスで読ませ、レポートと指摘件数を受け取ったら同じターンで結果の行を本文へ書いて再実行へ進む。/security-review の基点は origin/HEAD に固定なので、base が origin/HEAD と違う PR は review-route.sh --git --base <base> の結果（unverified なら同じ差分の独立した代替レビューが必要）に従う"
   fi
-  if [[ "$files_rc" -eq 2 && -n "$fetch_base" ]]; then
-    next="先に $(ff_shell_argv git fetch origin "$fetch_base" "$fetch_head") で PR の差分を取り込み、${recheck_cmd} を再実行する（取り込めれば分類できる）。取り込めない回は、${next}"
+  if [[ -n "$fetch_base" && ( ! "$1" =~ ^[0-9a-f]{40}$ || ! "$2" =~ ^[0-9a-f]{40}$ ) ]]; then
+    next="先に baseRefOid と headRefOid を含む最新の PR 情報を取得し、${recheck_cmd} を再実行する。${next}"
+  elif [[ -z "$merge_base" && -n "$fetch_base" ]]; then
+    next="先に $(ff_shell_argv git fetch origin "$fetch_base" "$2") で PR の差分を取り込み、${recheck_cmd} を再実行する。${next}"
   fi
   _ff_sr_reason="$reason"
   _ff_sr_next="$next"
@@ -155,18 +189,11 @@ ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty
 }
 
 ff_precheck_security_record() { # <PR JSON> <base> <head OID> <PR 本文>
-  local files="" files_rc=0 _ff_sr_gate="" _ff_sr_reason="" _ff_sr_next=""
-  files="$(ff_precheck_pr_files "$1" "$2" "$3")" || files_rc=$?
-  ff_precheck_security_record_eval \
-    "$files" \
-    "$files_rc" \
-    "PR の変更ファイルを読めません（origin/${2}...${3:-（先端不明）}）" \
-    "PR の変更ファイルが 0 件です" \
-    "$4" \
-    "finish.sh precheck" \
-    "$2" \
-    "$3"
-  if [[ "$_ff_sr_gate" == "missing" ]]; then
+  local base="" _ff_sr_reason="" _ff_sr_next=""
+  base="$(jq -j '.baseRefOid // ""' <<<"$1")" || base=""
+  ff_precheck_security_record_eval "$base" "$3" "$4" "finish.sh precheck" \
+    "PR の変更ファイルを読めません（origin/${2}...${3:-（先端不明）}）。baseRefOid と headRefOid と共通祖先が必要です" "$2"
+  if [[ -n "$_ff_sr_reason" ]]; then
     if [[ -z "$blocked_reason" ]]; then
       blocked_reason="$_ff_sr_reason"
       blocked_next="$_ff_sr_next"
@@ -180,10 +207,10 @@ ff_precheck_security_record() { # <PR JSON> <base> <head OID> <PR 本文>
 
 # PR 作成前の単体入口: finish.sh security-record --body-file <path> [--base <ref>]
 # PR 番号も GitHub（gh）も要らない。--base からの git 差分と本文ファイルを共通関数へ渡す。
-# 終了コード: 0 = recorded / not-required / off、1 = missing、2 = 判定不能・引数の誤り。
+# 終了コード: 0 = dedicated / alternative / not-required / off、1 = 未完了・差分判定不能、2 = 判定不能・引数の誤り。
 cmd_security_record() {
   local body_file="" have_body_file=0 base_ref="" have_base=0
-  local body_text="" files="" files_rc=0 _ff_sr_gate="" _ff_sr_reason="" _ff_sr_next=""
+  local body_text="" base="" head="" _ff_sr_reason="" _ff_sr_next=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --body-file)
@@ -220,23 +247,11 @@ cmd_security_record() {
       die_env "--base の値が不正です（先頭 '-'・空白・制御文字は指定できません）" "比較元の git ref（例: origin/develop）を渡して再実行する"
       ;;
   esac
-  if git -C "$repo_root" rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null 2>&1; then
-    files="$(git -C "$repo_root" -c diff.relative=false diff -z --name-only --no-renames "${base_ref}...HEAD" -- 2>/dev/null | LC_ALL=C tr '\0' '\n')" || files_rc=1
-  else
-    files_rc=1
-  fi
-  ff_precheck_security_record_eval \
-    "$files" \
-    "$files_rc" \
-    "変更ファイルを読めません（${base_ref}...HEAD）" \
-    "変更ファイルが 0 件です（${base_ref}...HEAD）" \
-    "$body_text" \
-    "finish.sh security-record"
-  case "$_ff_sr_gate" in
-    off|not-required|recorded) return 0 ;;
-    missing) die_stop "$_ff_sr_reason" "$_ff_sr_next" ;;
-    *) die_env "専用セキュリティゲートの記録判定が成立しません（gate=${_ff_sr_gate:-（空）}）" "finish.sh security-record の実行環境を確かめて再実行する" ;;
-  esac
+  base="$(git -C "$repo_root" rev-parse --verify --quiet "${base_ref}^{commit}")" || base=""
+  head="$(git -C "$repo_root" rev-parse --verify --quiet HEAD)" || head=""
+  ff_precheck_security_record_eval "$base" "$head" "$body_text" "finish.sh security-record" \
+    "変更ファイルを読めません（${base_ref}...HEAD）。比較元と HEAD を fetch し、共通祖先を確認してください"
+  [[ -z "$_ff_sr_reason" ]] || die_stop "$_ff_sr_reason" "$_ff_sr_next"
 }
 
 _finish_precheck_security_record_loaded=1

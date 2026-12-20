@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# 空振り検出: 見出し「初回」と「初回セットアップ」の対照で旧判定は前者を誤検知し 1 件失敗（2026-12-18 macOS）。
+# 空振り検出: 長いフェンス・コメント・巡の表記違い・表と併記・重複日付・時刻 0・認証期限切れの対照追加で修正前は 9 件失敗（2026-12-18 macOS）。
 # workflow-doctor（導入先の入口規範とスキルの判定順の矛盾検査）の回帰テスト。
 #
 # 2 層で固定する（assess-impact の形に倣う）:
-#   (A) 生成器規則のドリフト — SKILL.md の検査表に 13 項目が在り、--fix を持たない契約が書かれていること
+#   (A) 生成器規則のドリフト — SKILL.md の検査表に 16 項目が在り、--fix を持たない契約が書かれていること
+# 空振り検出: 検査 14〜16 の追加前は 19 件が赤。宣言が見本だけの回、巡回記録の不在・破損、正常終了で固定応答の無い回も個別に検査（2026-12-18 macOS）。
 #   (B) fixture — 「issue化必須」を含む CLAUDE.md で FAIL 1 が該当行を名指しし rc=1、直した fixture で rc=0。
 #       節の欠落は WARN、必須語の欠落は FAIL、Stop hook の旧 reminder は FAIL、grep 失敗は FAIL。
 #       --offline で gh を使わない（ネットワークに出ない）。
@@ -59,7 +62,7 @@ cleanup() {
 trap cleanup EXIT
 
 # ---- (A) SKILL.md の生成器規則 ---------------------------------------------------
-for needle in "| 1 | 判定順の矛盾" "| 2 | 節の必須語" "| 3 | hook の文言" "| 4 | 起票の受け皿" "| 5 | ラベルの実在" "| 6 | 親無し Issue" "| 7 | 環境変数" "| 8 | Draft PR" "| 9 | レビュー担当" "| 10 | 入口の一本化・隠蔽" "| 11 | Draft の実態" "| 12 | 長時間ゲートの表示" "| 13 | 作業ツリーの行末"; do
+for needle in "| 1 | 判定順の矛盾" "| 2 | 節の必須語" "| 3 | hook の文言" "| 4 | 起票の受け皿" "| 5 | ラベルの実在" "| 6 | 親無し Issue" "| 7 | 環境変数" "| 8 | Draft PR" "| 9 | レビュー担当" "| 10 | 入口の一本化・隠蔽" "| 11 | Draft の実態" "| 12 | 長時間ゲートの表示" "| 13 | 作業ツリーの行末" "| 14 | レビューの決まり" "| 15 | 巡回の実績" "| 16 | 担当の応答"; do
   if grep -qF "$needle" "$SKILL"; then ok "SKILL.md の検査表に「${needle#| }」がある"; else bad "SKILL.md の検査表に「${needle#| }」が無い"; fi
 done
 # shellcheck disable=SC2016  # バッククォートを含む固定文字列（展開しないのが正）
@@ -776,6 +779,80 @@ fi
 
 # 13f. doctor が指す見出しが手順の正本に実在する（見出しが改名されても参照だけが残る形を赤にする）
 if grep -qxF '### まず作業ツリーを LF に固定する' "$EOL_DOC_FILE" && grep -qF "$EOL_REF" "$TARGET"; then ok "検査 13 が指す見出しが手順の正本に実在する"; else bad "検査 13 が指す見出し「まず作業ツリーを LF に固定する」が正本に無い / スクリプトが指していない"; fi
+
+# 14〜16. 宣言のある導入先だけを診断。応答確認は実 CLI と外部通信を使わない。
+review_root="$(eol_root review-policy)" || exit 1
+policy="$review_root/docs/05-operations/PR_REVIEW_WORKFLOW.md"
+global_doc="$TEST_TMP/review-global.md"
+rounds="$review_root/.git/ff-review-rounds"
+mkdir -p "$(dirname "$policy")" "$rounds" "$TEST_TMP/reviewbin"
+for cli in claude codex grok agy; do
+  cat > "$TEST_TMP/reviewbin/$cli" <<'EOF'
+#!/usr/bin/env bash
+echo "${0##*/}" >> "$PROBE_LOG"
+case "${STUB_REPLY:-}" in
+  ok) echo REVIEWER_OK ;;
+  unexpected) echo "unverified" ;;
+  *) echo "Failed to authenticate: OAuth session expired and could not be refreshed (private-detail)" >&2; exit 1 ;;
+esac
+EOF
+  chmod +x "$TEST_TMP/reviewbin/$cli"
+done
+export PROBE_LOG="$TEST_TMP/review-invocations"
+doctor_review() {
+  PATH="$TEST_TMP/reviewbin:$TEST_TMP/ghbin:$PATH" "${DOCTOR[@]}" --root "$review_root" --global-claude "$global_doc" \
+    --settings "$review_root/.claude/settings.json" --repo o/r "$@" 2>&1
+}
+printf '# Review\n- **Warnings**: 必ず修正\n' > "$global_doc"
+printf '%s\n' '````' '```' '### 2 巡目以降は直す指摘を絞る' '````' \
+  '<!--' '### 2 巡目以降は直す指摘を絞る' '-->' > "$policy"
+out="$(doctor_review --offline)"
+if grep -q $'^OK\t14\t' <<<"$out" && ! grep -q $'^WARN\t14\t' <<<"$out"; then ok "14 宣言なし・フェンス内の見本は対象外"; else bad "14 未宣言の誤検知"; fi
+printf '%s\n' '<!-- ff-review-response: scoped-followup -->' > "$policy"
+out="$(doctor_review --offline --review-rounds)"; rc=$?
+if [ "$rc" -eq 0 ] && grep -F $'WARN\t14\t' <<<"$out" | grep -F "$global_doc:2" | grep -Fq "$policy"; then ok "14 WARN は行番号・導入先の正本つき"; else bad "14 旧文言を診断できない"; fi
+if grep -q $'^INFO\t15\t記録なし$' <<<"$out"; then ok "15 記録なしをゼロ扱いしない"; else bad "15 空の実績"; fi
+printf '%s\n' '### 2 巡目以降は直す指摘を絞る' > "$policy"
+out="$(doctor_review --offline)"
+if grep -q $'^WARN\t14\t' <<<"$out"; then ok "14 既存の宣言見出し"; else bad "14 既存の見出しで未検出"; fi
+printf '%s\n' '## 初回セットアップ' '| Warnings | 必ず修正 |' 'Critical / Warnings: 必ず修正' > "$global_doc"
+out="$(doctor_review --offline)"
+if [ "$(grep -c $'^WARN\t14\t' <<<"$out")" = 2 ]; then ok "14 無関係な見出し直下の表と併記"; else bad "14 表と併記の見逃し"; fi
+for example in 'Warnings: 必ず修正しない' '> Warnings: 必ず修正' '「Warnings: 必ず修正」' \
+  $'<!--\nWarnings: 必ず修正\n-->' $'## 第1回レビュー\nWarnings: 必ず修正' $'## 1回目\nWarnings: 必ず修正' \
+  $'## 初回\nWarnings: 必ず修正\n## fix commit の後\n新しい指摘のみ' \
+  $'- 1 巡目:\n  - **Warnings**: 必ず修正\n- fix commit の後: 4 種類だけ' \
+  '`Warnings: 必ず修正`' '1 巡目の Warnings: 必ず修正。2 巡目以降は限定' \
+  $'## 1 巡目\nWarnings: 必ず修正\n## fix commit の後\n4 種類に限定' '指摘は記録する'; do
+  printf '%s\n' "$example" > "$global_doc"
+  out="$(doctor_review --offline)"
+  if grep -q $'^OK\t14\t' <<<"$out" && ! grep -q $'^WARN\t14\t' <<<"$out"; then ok "14 否定・引用・巡の区別・記載なし"; else bad "14 誤検知: $example"; fi
+done
+printf '# ff-review-rounds v1\n1\t1111111\t1704067200\n2\t2222222\t1704067260\n3\t3333333\t1704067380\n' > "$rounds/a.tsv"
+printf '# ff-review-rounds v1\n1\t4444444\t1704153600\n1\t4444444\t1704240000\n' > "$rounds/b.tsv"
+before_rounds="$(eol_sum "$rounds")"
+out="$(doctor_review --offline --review-rounds)"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q $'^INFO\t15\t.*2024-01-01.*2024-01-03.*ブランチ=2 合計=4 平均=2.00 2巡以上=50.0% 3巡以上=50.0% 間隔の中央値=90秒' <<<"$out" &&
+   [ -n "$before_rounds" ] && [ "$before_rounds" = "$(eol_sum "$rounds")" ]; then ok "15 同一 HEAD をまとめブランチ内だけの間隔を集計・記録不変"; else bad "15 集計値かバイト列: $(grep $'\t15\t' <<<"$out")"; fi
+printf '# ff-review-rounds v1\n1\t5555555\t0\n' > "$rounds/c.tsv"
+out="$(doctor_review --offline --review-rounds)"
+if grep -q $'^INFO\t15\t期間不明.*ブランチ=3 合計=5 .*間隔の中央値=不明' <<<"$out"; then ok "15 時刻の欠落で巡数を捨てない"; else bad "15 時刻 0 を誤集計"; fi
+printf 'broken\n' > "$rounds/c.tsv"
+out="$(doctor_review --offline --review-rounds)"
+if grep -q $'^WARN\t15\t' <<<"$out" && ! grep -q $'^INFO\t15\t' <<<"$out"; then ok "15 破損時に実績を捏造しない"; else bad "15 破損の扱い"; fi
+out="$(doctor_review)"
+if [ ! -e "$PROBE_LOG" ] && ! grep -qE $'^[A-Z]+\t(15|16)\t' <<<"$out"; then ok "16 通常診断はレビュー CLI も任意集計も起動しない"; else bad "16 既定で起動"; fi
+out="$(doctor_review --offline --probe-reviewer claude-code)"
+if [ ! -e "$PROBE_LOG" ] && grep -q $'^SKIP\t16\t' <<<"$out"; then ok "16 offline なら明示指定でも送信しない"; else bad "16 offline で起動"; fi
+out="$(doctor_review --probe-reviewer claude-code)"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q $'^WARN\t16\tclaude-code.*応答しない.*認証' <<<"$out" && ! grep -q private-detail <<<"$out" &&
+   [ "$(cat "$PROBE_LOG")" = claude ]; then ok "16 認証切れは理由つき WARN で rc=0、出力を転記しない"; else bad "16 認証切れの扱い rc=$rc"; fi
+out="$(STUB_REPLY=ok doctor_review --probe-reviewer codex-cli)"
+if grep -q $'^OK\t16\tcodex-cli' <<<"$out"; then ok "16 固定応答を確認"; else bad "16 正常な応答を認識できない"; fi
+out="$(STUB_REPLY=unexpected doctor_review --probe-reviewer grok-cli)"
+if grep -q $'^WARN\t16\tgrok-cli' <<<"$out"; then ok "16 終了コードだけで応答とみなさない"; else bad "16 空振りを成功扱い"; fi
+out="$(STUB_REPLY=ok doctor_review --probe-reviewer antigravity-cli)"
+if grep -q $'^OK\t16\tantigravity-cli' <<<"$out" && [ "$(cat "$PROBE_LOG")" = $'claude\ncodex\ngrok\nagy' ]; then ok "16 指定ごとにその担当だけを 1 回起動"; else bad "16 担当が違うか起動回数が違う"; fi
 
 echo ""
 echo "workflow-doctor: ${PASS} 件成功 / ${FAIL} 件失敗"

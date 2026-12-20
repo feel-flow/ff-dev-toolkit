@@ -151,7 +151,11 @@
 # 使い方: bash plugins/ff-dev-toolkit/tests/run-all/verify.sh
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: tests/ hooks/asdd-hook-gate.sh scripts/lib/ scripts/record-gate-head.sh scripts/check-merge-freshness.sh
+# run-all-not-depends: hooks/guard-credential-output.sh 全件へ切り替えるパスの名簿だけを照合
+# run-all-not-depends: hooks/guard-checkout-restore.sh 全件へ切り替えるパスの名簿だけを照合
+# run-all-not-depends: /scripts/sync-dev-toolkit-to-public.sh 全件へ切り替えるパスの名簿だけを照合
+# run-all-indirect: tests/ scripts/lib/
+# run-all-depends: tests/run-all.sh tests/lib/ tests/merge-cleanup/verify.sh hooks/asdd-hook-gate.sh scripts/record-gate-head.sh scripts/check-merge-freshness.sh
 # run-all-not-depends: scripts/effort-report.sh 自己検証の記録を分離する理由を説明するコメント
 # run-all-not-depends: /scripts/release-dev-toolkit.sh 公開同期が渡す環境変数の背景を説明するコメント
 # run-all-not-depends: scripts/finish.sh worktree 起動・復旧案内の出力に現れるだけ

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# run-all-depends: scripts/ hooks/ docs-template/ tests/lib/adapter-common-sources.sh
+# run-all-not-depends: tests/skill-bash-blocks/verify.sh コメントの扱いを説明する例
 #
 # ラッパースクリプトが「具体的なモデル slug」を持ち込んでいないことの横断検査（Issue #239）。
 #

@@ -58,7 +58,7 @@ else
 fi
 # 取り残し照合の mock に載せないので Step 6 は触らない。リモートに残してよい。
 
-# main worktree を detached にし、linked worktree が develop を保持する通常モードを再現する。
+# main worktree を detached にし、linked worktree が develop を保持する状態を作る。
 # ignored file は clean 判定に出ないが、退避のために worktree ごと消してはならない。
 CALLER="$(git rev-parse --show-toplevel)"
 BASE_OWNER="$TMP/wt-base-owner"
@@ -101,7 +101,7 @@ if [ "$EXIT_11" -eq 1 ] \
   && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ] \
   && [ -z "$(git branch --show-current)" ] \
   && remote_has 'feature/#10-target' \
-  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-11.log"; then
+  && grep -q "develop の切り替えと cleanup を中断" "$TMP/run-11.log"; then
   ok "dirty な base 所有 worktree を変更せず、破壊的処理前に exit 1 で中断"
 else
   bad "dirty な base 所有 worktree の保護が期待どおりでない (exit=$EXIT_11)"
@@ -111,7 +111,7 @@ rm -f "$BASE_OWNER/base-owner-dirty.txt"
 set +e
 # 呼び出し元の hook 抑止 env を持ち込まない（CI や開発シェルで HUSKY=0 が export されて
 # いると、削除 push 側から HUSKY=0 を外しても 31b が緑のまま空振りする）
-PATH="$MOCK:$PATH" env -u SKIP_SIMPLE_GIT_HOOKS -u HUSKY bash "$TARGET" \
+PATH="$MOCK:$PATH" env -u SKIP_SIMPLE_GIT_HOOKS -u HUSKY bash "$TARGET" --detach-base-worktree \
   --worktree-branch 'feature/#20-wt-match' --worktree-branch 'feature/#21-wt-mismatch' \
   --worktree-branch 'feature/#22-wt-nojsonl' --worktree-branch 'feature/#39-wt-nocwd' \
   --worktree-branch 'feature/#23-wt-opaque' --worktree-branch 'feature/#24-wt-symlink' \
@@ -281,13 +281,14 @@ else
   bad "終了コードが 2 ではない: $EXIT_CODE"
 fi
 
-# 6.5 clean な base 所有 worktree は detached へ退避し、呼び出し元が base へ復帰する。
+# 6.5 --detach-base-worktree を付けた回は、clean な base 所有 worktree を detached へ退避し、
+# 呼び出し元が base へ復帰する（付けない既定の回は main-caller.sh で見る。Issue `#3244`）。
 # ignored file と worktree 自体は残す。
 if [ "$(git branch --show-current)" = "develop" ] \
   && [ -z "$(git -C "$BASE_OWNER" branch --show-current)" ] \
   && [ -f "$BASE_OWNER/.cleanup-owner-preserved" ] \
   && git worktree list --porcelain | grep -F "worktree $BASE_OWNER" >/dev/null; then
-  ok "clean な base 所有 worktree と ignored file を保ち、呼び出し元を develop へ復帰"
+  ok "--detach-base-worktree は clean な base 所有 worktree と ignored file を保ち、呼び出し元を develop へ復帰"
 else
   bad "clean な base 所有 worktree の退避または呼び出し元の develop 復帰に失敗"
 fi

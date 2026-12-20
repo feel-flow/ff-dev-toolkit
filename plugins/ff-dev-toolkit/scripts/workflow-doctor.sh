@@ -13,7 +13,7 @@
 # 「Codex レビューを常に必須」と書き、そのリポジトリに無い `npm run code-review:codex` を指示していた（Issue `#2089`）。
 # 入口文書の旧文言は「契約表」（scan_contract の 1 行 = 1 契約）で検査し、契約を足すときは行を足す。
 #
-# 検査（13 項目。7 は INFO のみ。番号は SKILL.md の表と同じ）:
+# 検査（16 項目。7 は INFO のみ。番号は SKILL.md の表と同じ）:
 #   1. 判定順の矛盾   — 入口文書（CLAUDE.md / AGENTS.md / .cursor/ / copilot-instructions / グローバル CLAUDE.md）
 #                       に「発見 = 起票」の旧文言が無いこと（契約表の 1 行目）
 #   2. 節の必須語     — AGENTS.md（未移行で不在のときのみ CLAUDE.md）の「## スコープ外」で始まる節に
@@ -35,6 +35,9 @@
 #  13. 作業ツリーの行末 — 直下の .gitattributes に LF 固定の規則（eol=lf）が在るかと、`git ls-files --eol` で
 #                       作業ツリーが w/crlf の追跡ファイルの件数（eol=crlf / -text を指定したものは数えない）。
 #                       CRLF を意図した導入先を FAIL にしない（WARN / INFO）。git を読めない回は SKIP
+#  14. レビューの決まり — 再レビューで直す範囲を限定した導入先でグローバルの一律修正指示を WARN
+#  15. 巡回の実績 — --review-rounds を指定したときだけ v1 記録を読み取り集計する（Python 3.7 以上）
+#  16. 担当の応答 — --probe-reviewer で指定した CLI にだけ問い合わせる（Python 3.7 以上）
 #
 # 4〜6 と 11 は gh を使う。`--offline` で飛ばす（結果は SKIP として数え、緑にはしない）。
 # 13 は git の index と属性を読むだけで gh を使わないので、`--offline` でも回す。
@@ -52,6 +55,8 @@
 #     --global-claude  グローバル CLAUDE.md のパス（既定: $CLAUDE_CONFIG_DIR/CLAUDE.md、無ければ ~/.claude/CLAUDE.md）
 #     --settings       Stop hook を読む settings.json（繰り返し可。既定: <root>/.claude/settings.json、<root>/.claude/settings.local.json、$CLAUDE_CONFIG_DIR/settings.json）
 #     --offline        gh を使う検査（4〜6・11）を SKIP にする
+#     --review-rounds  巡回の実績を表示（UTC、同一ブランチ内の同一 HEAD は 1 巡）
+#     --probe-reviewer claude-code|codex-cli|grok-cli|antigravity-cli の 1 つ。課金の可能性あり。--offline なら SKIP
 #     --repo           gh の対象（既定: origin から解決）
 #     --terminal-capability available|unavailable|unknown（既定 unknown。呼出側が起動・再観測・対象 rc 取得を確認して渡す）
 #
@@ -228,6 +233,8 @@ export LC_ALL=C
 
 ROOT=""; GLOBAL_CLAUDE=""; OFFLINE=0; REPO=""; SETTINGS=(); GITHUB_INPUT=""; GITHUB_TMP=""; GITHUB_REPOSITORY=""
 TERMINAL_CAPABILITY=unknown
+REVIEW_ROUNDS=0
+PROBE_REVIEWER=""
 # 絶対パスの判定は共有の 1 関数（Windows の Git Bash ではドライブ文字の形も絶対。Issue `#2367`）。
 # lib が無い回は関数が無いまま進み、`/` 始まりも含めて全パスを --root へ連結する。連結先は通常存在しないので、
 # その hook は未検査の SKIP に倒れる（判定を誤って OK にはしない）。
@@ -242,6 +249,14 @@ while [ $# -gt 0 ]; do
     --global-claude) need_value "$1" $#; GLOBAL_CLAUDE="$2"; shift 2 ;;
     --settings) need_value "$1" $#; SETTINGS+=("$2"); shift 2 ;;
     --offline) OFFLINE=1; shift ;;
+    --review-rounds) REVIEW_ROUNDS=1; shift ;;
+    --probe-reviewer)
+      need_value "$1" $#
+      case "$2" in
+        claude-code|codex-cli|grok-cli|antigravity-cli) PROBE_REVIEWER="$2" ;;
+        *) echo "workflow-doctor: --probe-reviewer の対象外です" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
     --github-input) need_value "$1" $#; [ -n "$2" ] || { echo "--github-input requires a non-empty index path" >&2; exit 2; }; GITHUB_INPUT="$2"; shift 2 ;;
     --repo) need_value "$1" $#; REPO="$2"; shift 2 ;;
     --terminal-capability)
@@ -967,6 +982,188 @@ EOF
     [ "$eol_intended" -gt 0 ] && emit INFO 13 "eol=crlf / -text を指定した w/crlf ${eol_intended} 件は意図した指定として数えない"
   fi
 fi
+
+# 14. 導入先だけの合意なので、入口文書に一律適用する scan_contract とは分ける。
+review_policy_lines() { # policy | global, path
+  awk -v kind="$1" '
+    function round_label(s) {
+      return s ~ /(1[ \t]*(巡目|回目)|第[ \t]*1[ \t]*回|初回(レビュー|のみ)|2[ \t]*(巡目|回目)以降|fix commit の後)/
+    }
+    { sub(/\r$/, "") }
+    comment { if (/-->/) comment = 0; next }
+    {
+      text = $0
+      sub(/^[ \t]*/, "", text)
+      indent = length($0) - length(text)
+      if (match(text, /^(```+|~~~+)/)) {
+        if (!fence) fence = substr(text, 1, RLENGTH)
+        else if (index(text, fence) == 1 && substr(text, RLENGTH + 1) ~ /^[ \t]*$/) fence = ""
+        next
+      }
+    }
+    fence || /^[ \t]*>/ || /^    / || /^\t/ { next }
+    kind == "policy" && /^[ ]*<!-- ff-review-response: scoped-followup -->[ \t]*$/ { print NR; next }
+    /<!--/ { if (!/-->/) comment = 1; next }
+    kind == "policy" {
+      if (/^#+[ \t]+2[ \t]*巡目以降は直す指摘を絞る[ \t]*$/) print NR
+      next
+    }
+    /^#+[ \t]/ {
+      match($0, /^#+/)
+      level = RLENGTH
+      if (level <= scope) scope = 0
+      if (!scope && (round_label($0) || /[ \t]初回[ \t]*$/)) scope = level
+      item = 0
+      next
+    }
+    NF && indent < item { item = 0 }
+    /^[ \t]*[-+*][ \t]+/ && round_label($0) { item = indent + 1; next }
+    item && indent >= item { next }
+    scope || /`|「|」/ { next }
+    {
+      gsub(/[*]/, "")
+      sub(/^[ \t]*\|[ \t]*[Ww]arnings?[ \t]*\|/, "Warnings:")
+      sub(/[ \t]*\|[ \t]*$/, "")
+      sub(/^[ \t]*([-+][ \t]+)?[Cc]ritical[ \t]*\/[ \t]*/, "")
+      if (/^[ \t]*([-+][ \t]+)?[Ww]arnings?[ \t]*(:|：)[ \t]*必ず修正(する)?(。|[.!]|！)?[ \t]*$/) print NR
+    }
+  ' "$2"
+}
+doctor_review_policy() {
+  local file decl hits line
+  for file in "$ROOT/docs/05-operations/PR_REVIEW_WORKFLOW.md" "$ROOT/docs/05-operations/deployment/review-response-policy.md"; do
+    [ -e "$file" ] || continue
+    if [ ! -f "$file" ] || ! decl="$(review_policy_lines policy "$file")"; then
+      emit SKIP 14 "正本を読めない（${file}）"; return
+    fi
+    [ -n "$decl" ] || continue
+    if [ ! -e "$GLOBAL_CLAUDE" ]; then
+      emit OK 14 "グローバル CLAUDE.md なし（正本 ${file}）"
+    elif [ ! -f "$GLOBAL_CLAUDE" ] || ! hits="$(review_policy_lines global "$GLOBAL_CLAUDE")"; then
+      emit SKIP 14 "グローバル CLAUDE.md を読めない（${GLOBAL_CLAUDE}）"
+    elif [ -z "$hits" ]; then
+      emit OK 14 "巡を区別しない Warning の修正指示なし（正本 ${file}）"
+    else
+      for line in $hits; do
+        emit WARN 14 "$GLOBAL_CLAUDE:$line 巡の区別がない Warning の修正指示。正本 $file と照合する"
+      done
+    fi
+    return
+  done
+  emit OK 14 "導入先に再レビューの対象を絞る宣言なし"
+}
+doctor_review_policy
+
+# 15. v1 の同一 HEAD を 1 巡と数える。親リポジトリの記録を混ぜない。
+doctor_rounds() {
+  local common result cdup
+  if ! cdup="$(git -C "$ROOT" rev-parse --show-cdup 2>/dev/null)" || [ -n "$cdup" ] ||
+     ! common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || [ -z "$common" ]; then
+    emit SKIP 15 "git common dir を取得できない"; return
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then emit SKIP 15 "python3 が必要"; return; fi
+  if result="$(python3 -I -X utf8 - "$common/ff-review-rounds" <<'PY'
+import datetime, pathlib, re, statistics, sys
+directory = pathlib.Path(sys.argv[1])
+counts, times, gaps = [], [], []
+def day(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).date()
+try:
+    if directory.is_symlink():
+        raise ValueError
+    for path in directory.iterdir() if directory.exists() else ():
+        if path.suffix != ".tsv":
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise ValueError
+        with path.open(encoding="utf-8") as stream:
+            if stream.readline().rstrip("\n") != "# ff-review-rounds v1":
+                raise ValueError
+            heads = {}
+            for row in stream:
+                if not row.strip():
+                    continue
+                if not re.fullmatch(r"[0-9]+\t[0-9a-f]{7,}\t[0-9]+\n?", row):
+                    raise ValueError
+                _, head, stamp = row.split("\t")
+                # 期間は重複を含む全記録。巡の開始だけ初回の時刻を使う。
+                times.append(int(stamp))
+                heads.setdefault(head, int(stamp))
+        if heads:
+            starts = list(heads.values())
+            counts.append(len(starts))
+            for left, right in zip(starts, starts[1:]):
+                if right and right < left:
+                    raise ValueError
+                gaps.append(right - left)
+    if not counts:
+        print("記録なし")
+    else:
+        n, total = len(counts), sum(counts)
+        def rate(k):
+            return sum(c >= k for c in counts) / n
+        gap = f"{statistics.median(gaps):g}秒" if gaps else "対象なし"
+        if 0 in times:  # rr_append は時刻を取得できなかった場合に 0 を記録する
+            period, gap = "期間不明", "不明"
+        else:
+            period = f"{day(min(times))}〜{day(max(times))} UTC"
+        print(f"{period} ブランチ={n} 合計={total} 平均={total/n:.2f} "
+              f"2巡以上={rate(2):.1%} 3巡以上={rate(3):.1%} 間隔の中央値={gap}")
+except (OSError, ValueError, OverflowError):
+    sys.exit(1)
+PY
+  )" && [ -n "$result" ]; then emit INFO 15 "$result"
+  else emit WARN 15 "巡回記録を集計できない（読み取り・形式・時刻を確認）"; fi
+}
+[ "$REVIEW_ROUNDS" -eq 0 ] || doctor_rounds
+
+# 16. 固定の一問だけを空の作業場所から送る。認証情報を含み得る生の出力は表示しない。
+doctor_probe_reviewer() {
+  local result
+  if [ "$OFFLINE" -eq 1 ]; then emit SKIP 16 "--offline のため応答確認なし"; return; fi
+  if ! command -v python3 >/dev/null 2>&1; then emit SKIP 16 "python3 が必要"; return; fi
+  result="$(python3 -I -X utf8 - "$1" <<'PY'
+import os, shutil, subprocess, sys, tempfile
+commands = {
+    "claude-code": ["claude", "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "text"],
+    "codex-cli": ["codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
+    "grok-cli": ["grok", "--sandbox", "read-only", "--output-format", "plain", "--prompt-file", "probe.txt"],
+    "antigravity-cli": ["agy", "-p", "", "--input-format", "text", "--output-format", "text", "--sandbox", "--disable-slash-commands"],
+}
+args = commands[sys.argv[1]]
+exe = shutil.which(args[0])
+if not exe:
+    print("コマンドなし")
+    sys.exit()
+args[0] = os.path.abspath(exe)
+prompt = b"Reply only with REVIEWER_OK. Do not use tools.\n"
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        if sys.argv[1] == "grok-cli":
+            with open(os.path.join(tmp, "probe.txt"), "wb") as f:
+                f.write(prompt)
+        proc = subprocess.run(args, cwd=tmp, input=prompt, capture_output=True, timeout=30,
+                              env=dict(os.environ, RETROSPECTIVE_MODE="off"))
+        text = (proc.stdout + proc.stderr).lower()
+        if proc.returncode == 0 and proc.stdout.strip() == b"REVIEWER_OK":
+            print("ok")
+        elif any(k in text for k in (b"unauthorized", b"login", b"not logged in", b"authentication", b"401",
+                                     b"failed to authenticate", b"oauth session expired", b"could not be refreshed")):
+            print("認証を確認")
+        elif any(k in text for k in (b"rate limit", b"quota", b"429")):
+            print("利用枠を確認")
+        else:
+            print(f"終了コード {proc.returncode}" if proc.returncode else "期待した返答なし")
+except subprocess.TimeoutExpired:
+    print("30 秒でタイムアウト")
+except OSError:
+    print("起動環境を確認")
+PY
+  )" || result="確認処理が失敗"
+  if [ "$result" = ok ]; then emit OK 16 "$1 応答あり"
+  else emit WARN 16 "$1 応答しない（${result}）"; fi
+}
+[ -z "$PROBE_REVIEWER" ] || doctor_probe_reviewer "$PROBE_REVIEWER"
 
 # 受け皿が無いのに親無し Issue が溜まっている（検査 4・6 の組み合わせ）
 if [ "${BUNDLE_OPEN:-}" = 0 ] && [ "${ORPHAN_COUNT:-0}" -gt 0 ]; then

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 末尾 LF を保持する前は 32 KiB の説明に LF を加えた 32,769 バイトの入力でも出力 0 バイト。保持後は上限超過を通知する。
+# 空振り検出: 長文ケース追加時、8 KiB で打ち切る旧 hook では引用・コメント・heredoc、後続マージの判定と照会、本文末尾の抵触、件名と本文の合計とコマンドの境界で 9 件失敗（502 件成功、rc=1）。
 # 空振り検出: MSYS/Cygwin 遅延照会ケース（Issue `#3196`、delay_win=1.1s / delay_linux=1.5s、対照 500/0）。hook 本体の msys/cygwin MC_GH_ALARM を 1 秒へ戻す変異は 497/3（MSYS・Cygwin 1.1 秒ケースと時間枠通知が赤、rc=1）、他 OS の MC_GH_ALARM を 3 秒へ緩める変異は 499/1（linux-gnu 1.5 秒打ち切りのみ赤、rc=1）、delay_win へ +1.5 秒の負荷遅延を足した 2.6 秒入力は 500/0（rc=0）で通過（2026-12-07 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: R2 wrapper subsetは79/0、修正前hookは37/42。cwdの外部実行条件を単独反転すると47/32、lookup非実行判定を除くと69/10、option引数を消費しないと76/3、実行位置indexを失うと75/4で赤。wrapper対象集合空は46/1、hook同名空は1/1（2026-10-22 macOS実測、全変異構文rc0。2repo極性・非実行/外部wrapperの後続を明示repoで救済しない陰性を含む）。
 # 空振り検出: prefix保全追加後のcontext/供給源subsetは78/0。先頭prefixの未確定保全条件を単独反転すると66/12、実行語未確定の保全だけを除くと75/3、追加前hookは66/12で赤。遷移集合空は29/1、同名case関数空は0/1（2026-10-22 macOS実測、全変異構文rc0。確定prefix・無関係export・echoと明示repoの隣接陰性も含む）。

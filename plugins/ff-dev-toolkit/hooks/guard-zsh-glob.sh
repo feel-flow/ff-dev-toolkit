@@ -37,10 +37,12 @@
 # 0 件の回を想定している。一致するかどうかは呼び出し文字列から分からなくても、0 件の回には書いた意図と zsh の挙動
 # （NOMATCH で rm を実行せず非 0）が必ず食い違う。`=` を含まない形なので glob の前置フィルタとは別の候補（rm_candidate）で入れ、書き換え案は語の
 # 引用ではなく zsh の glob 修飾子 `(N)`・`(setopt null_glob; …)`・`find … -delete` にする（引用した glob は rm の
-# 対象を名前どおりのファイルへ変え、何も消さずに成功する）。この検出がある呼び出しは入力の書き換え（try_rewrite）
+# 対象を名前どおりのファイルへ変え、何も消さずに成功する）。ただし Claude Code の Bash は `nobareglobqual` 設定の zsh で動くため
+# （2026-12-19 実測。Issue `#3292`）、Claude Code では案内から `(N)` を外し、`(setopt null_glob; …)` と `find … -delete` のみを案内する
+# （素の zsh ホストは従来どおり `(N)` を含む）。この検出がある呼び出しは入力の書き換え（try_rewrite）
 # へ進めずに deny する。判定は tests/lib/zsh-glob-nomatch.sh の ff_zsh_rm_force_scan。実測（2026-11-25 zsh 5.9）:
 # `rm -f dir/x-*.json && echo ok` は 0 件のとき `no matches found` の rc=1 で `&&` の後段が走らない
-# （rm は外部コマンドなので `;` で続く文は走る）。`(N)`・サブシェルの `setopt null_glob` は 0 件でも成功し、`find -delete` は
+# （rm は外部コマンドなので `;` で続く文は走る）。`(N)`（nobareglobqual 無効時）・サブシェルの `setopt null_glob` は 0 件でも成功し、`find -delete` は
 # 探すディレクトリが既にあるときだけ 0 件でも成功する（無いと find が非 0。中身のあるディレクトリに一致しても非 0）。
 #
 # ## 発火条件（zsh ホストだけ）
@@ -88,9 +90,11 @@
 # 実行後に返す（止めない）。
 # 追加検出の契約は tests/lib/zsh-expansion-guard.sh。deny の JSON を組み立てる jq が失敗したら黙って許可に
 # 落とさず、exit 2 + stderr のブロック経路へ落とす。
-# 入力書き換えに対応した Claude hook 環境では、nomatch と equals（`=` だけの語）の書き換え案が
+# 入力書き換えに対応した Claude hook 環境では、nomatch の書き換え案が
 # 一意に決まる呼び出しに限り、deny の代わりに updatedInput（引用した語）と additionalContext を
 # 1 つの JSON で返す（Issue `#2255`。条件は try_rewrite の注記、契約は guard-exit-code.sh の Issue `#2182` と同じ。公開 https://github.com/feel-flow/ff-dev-toolkit/issues/142）。
+# Claude Code の Bash は `noequals` 設定の zsh で動くため（2026-12-19 実測。Issue `#3292`）、Claude Code では `=` 始まりの語（equals）を
+# 拒否も書き換えもせず素通しする（素の zsh ホストでは従来どおり拒否する）。
 # 同じ環境で、hook 入力の permission_mode が bypassPermissions のときだけ、未引用の名前付き変数（scalar。一覧値の
 # scalar-list を含む）を含む呼び出しの先頭へ `setopt SH_WORD_SPLIT; ` を付けて bash と同じ単語分割規則にそろえる
 # （Issue `#2491`。他の権限モードでは、書き換え後の入力の各文に権限ルールが当たり、read-only の一覧に無い setopt が
@@ -104,9 +108,9 @@
 # `${name}:X` へ書き換える（Issue `#2756`。文を足さず語の綴りだけを変え、bash では同じ値になるので、権限判定の
 # 対象になる文が増える単語分割の前置と違い権限モードを問わない）。判定は
 # tests/lib/zsh-glob-nomatch.sh の ff_zsh_modifier_fix_scan。glob と修飾子の置換は出現数の照合を通す。
-# = だけの語は綴りの出現回数では一意にならない（長い並びを引用したあとも短い方がその中の綴りに残る。
-# Issue `#2817`）。ff_zsh_equals_apply がパーサの切った位置だけを引用する。引用の中の同じ綴りは触らない。
-# 書き換え案が一意に決まらない呼び出し（glob で同じ綴りが引用の中にもある・`=cmd`・heredoc）は従来どおり
+# = だけの語は素の zsh ホスト向けの検出（tests/lib/zsh-expansion-guard.sh が呼ぶ ff_zsh_expansion_scan）で扱う。
+# ff_zsh_equals_apply は素の zsh 向け位置引用の共有ヘルパで、Claude Code は `noequals` のため書き換え経路では `=` 始まりの語を扱わない（Issue `#3292`）。
+# 書き換え案が一意に決まらない呼び出し（glob で同じ綴りが引用の中にもある・heredoc）は従来どおり
 # deny し、どの語がどの条件で一意でないかを理由に出す。修飾子だけで一意に決まらない呼び出しと未対応の環境は、
 # 従来どおり無出力で通す（修飾子だけでは deny しない）。zsh-expansion の ACK・無効化で止まる。
 # `bash <<'EOF'` へ包み直す案（Issue `#2491` の案 B）は採らない — 包んだ本文はホストの権限判定・安全確認が中身を
@@ -186,6 +190,23 @@ case "${host_shell##*/}" in
   zsh | zsh-*) : ;;
   *) exit 0 ;;
 esac
+
+# Claude Code の Bash は noequals / nobareglobqual 設定の zsh で動く（2026-12-19 実測。Issue `#3292`）。
+# CLAUDECODE=1 だけでは決めない（Claude Code から起動した codex / grok / Antigravity を除外）。
+claude_code_checked=0
+is_claude_code=0
+is_claude_code_host() {
+  if [ "$claude_code_checked" -eq 0 ]; then
+    claude_code_checked=1
+    if [ "${CLAUDECODE:-}" = 1 ] && [ -z "${GROK_PLUGIN_ROOT:-}" ] && [ -z "${FF_DEV_TOOLKIT_AGY_HOOK_EVENT:-}" ]; then
+      if command -v jq >/dev/null 2>&1 \
+        && printf '%s' "$input" | jq -e 'type == "object" and (has("model") | not)' >/dev/null 2>&1; then
+        is_claude_code=1
+      fi
+    fi
+  fi
+  [ "$is_claude_code" -eq 1 ]
+}
 
 # ---- 止めない通知の頻度（Issue `#2616`） --------------------------------------------
 # 止めない通知（PostToolUse の未引用 scalar の文脈・書き換えの通知）は、通知の種類ごとに同じセッション（hook 入力の
@@ -298,15 +319,17 @@ elif [ -r "$expansion_helper" ]; then
     fi
   fi
 else
-  # helper 不在を検出0と混同しない。scalar-only は停止しない。
+  # helper 不在を検出0と混同しない。scalar-only と noequals の Claude Code は停止しない。
   missing_cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)"
   missing_cmd="${missing_cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
-  case "$missing_cmd" in
-    =?* | *' ='?* | *$'\t='?* | *$'\n='?*)
-      missing_reason='zsh 展開ガード: 判定不能（helper 不在）。ff-dev-toolkit を更新・復旧するか FF_DEV_TOOLKIT_SKIP=zsh-expansion で無効化してください。'
-      jq -n --arg m "$missing_reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $m}}' || { printf '%s\n' "$missing_reason" >&2; exit 2; }
-      exit 0 ;;
-  esac
+  if ! is_claude_code_host; then
+    case "$missing_cmd" in
+      =?* | *' ='?* | *$'\t='?* | *$'\n='?*)
+        missing_reason='zsh 展開ガード: 判定不能（helper 不在）。ff-dev-toolkit を更新・復旧するか FF_DEV_TOOLKIT_SKIP=zsh-expansion で無効化してください。'
+        jq -n --arg m "$missing_reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $m}}' || { printf '%s\n' "$missing_reason" >&2; exit 2; }
+        exit 0 ;;
+    esac
+  fi
   case "$missing_cmd" in *'$'*) expansion_warning='zsh 展開ガード: helper が不在で未検査です。ff-dev-toolkit を更新・復旧してください。' ;; esac
 fi
 # 未引用 scalar の検出（判定不能の通知ではない systemMessage）は利用者の画面へ出さない（Issue `#3279`）。
@@ -396,11 +419,17 @@ deny() { # <reason>
 }
 
 deny_unavailable() { # <理由>
+  local rm_unavail_hint
+  if is_claude_code_host; then
+    rm_unavail_hint='サブシェルで null_glob を立てた形（例: (setopt null_glob; rm -f dir/x-*.json)）'
+  else
+    rm_unavail_hint='zsh の修飾子 (N) を付けた形（例: rm -f dir/x-*.json(N)）'
+  fi
   deny "⚠️ ff-dev-toolkit guard（zsh-nomatch-glob: 未引用 glob の NOMATCH）: **判定不能**のため停止しました（${1}）。
 このコマンドは \`-…=\` の右側に glob 文字を含む、URL のクエリ文字列の形（\`…?key=value\`）を含む、または \`rm -f\` のオペランドに未引用の glob を含む可能性がある候補ですが、判定ヘルパ（${HELPER_DIR_SHOWN}/zsh-glob-nomatch.sh / heredoc-strip.sh）で走査を完了できませんでした。判定できないまま通すと、zsh の NOMATCH でコマンドが走らない形を素通しします。
 対処:
   1) ff-dev-toolkit を更新・再インストールしてヘルパを復旧する
-  2) = の右側を引用した形（例: --include=\"*.md\"）、クエリ文字列の形は語全体を引用した形（例: \"repos/o/r/contents/a.md?ref=main\"）、\`rm -f\` の glob は zsh の修飾子 (N) を付けた形（例: rm -f dir/x-*.json(N)）で書き直して再実行する
+  2) = の右側を引用した形（例: --include=\"*.md\"）、クエリ文字列の形は語全体を引用した形（例: \"repos/o/r/contents/a.md?ref=main\"）、\`rm -f\` の glob は${rm_unavail_hint}で書き直して再実行する
   3) このコマンドに限って通す: コマンドの**先頭**へ環境代入 FF_ZSH_GLOB_ACK=1 を付けて再実行する
   4) ガードごと止める: 環境変数 FF_DEV_TOOLKIT_SKIP=zsh-glob を設定する"
 }
@@ -414,28 +443,28 @@ tab='	'
 #   - ASDD 設定を検証できている / heredoc が無い（本文を落とした文字列と元が一致する）
 #   - 元のコマンドに CR が無い（判定用に CR を落とした文字列を実行入力へ戻さない）
 #   - 一覧値の未引用 scalar（scalar-list の deny）が無い
-#   - 検出した語すべてに書き換え案がある（引用・展開を含む語や `=cmd` は案 `-`。
+#   - 検出した語すべてに書き換え案がある（引用・展開を含む語は案 `-`。
 #     このとき rewrite_block_reason に、どの語がどの条件で一意でないかを入れる）
 #   - glob と修飾子は、語ごとに出現回数が検出回数と一致する（引用の中・別の語の一部に同じ綴りがあると
 #     置換が判定対象外まで書き換えるので、その回は書き換えない）。長い語から置換し、回数は
 #     置換途中の文字列で数える（`--include=*.js` は `--include=*.json` の一部だが、長い方を
 #     先に引用すると `=` の直後に `"` が入り、短い方の綴りは残らない）
-#   - = だけの語は出現回数では照合しない。長い `======` を `"======"` にしても短い `=====` が
-#     その中の綴りに残るため、長さが違う区切り（`echo ======; echo =====`）を一意でないと誤る
-#     （Issue `#2817`。同じ呼び出しの二重引用符内の `|` は原因ではなかった）。パーサが切った
-#     未引用の位置だけを引用する
+#   - Claude Code の Bash は `noequals` の zsh で動くため（Issue `#3292`）、`=` 始まりの語は書き換えない
 #   - 書き換え後を同じ判定で再走査して 0 件になる
 # 位置（オフセット）での差し替えはしない。awk と bash で文字数の数え方が揃わない環境が
 # あるため（bash 3.2 の MBCS）、語の綴りそのものの置換と出現回数の照合で一意性を担保する。
 # allow は返さず、採用・実行は集約入口の全ガード再検査と通常の権限判定に従う。
 try_rewrite() {
-  [ "${CLAUDECODE:-}" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -z "${GROK_PLUGIN_ROOT:-}" ] || return 1
-  printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse" and (has("model") | not)' >/dev/null 2>&1 || return 1
+  # FF_DEV_TOOLKIT_AGY_HOOK_EVENT が立つ Antigravity シム環境も除外する:
+  # Antigravity の overwrite は実セッション未実測で、equals 書き換えを外した try_rewrite へ入ると
+  # 素の zsh の Antigravity が親環境から CLAUDECODE=1 / CLAUDE_PROJECT_DIR を継承した際に equals 拒否が落ちるため。
+  is_claude_code_host && [ -n "${CLAUDE_PROJECT_DIR:-}" ] || return 1
+  printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse"' >/dev/null 2>&1 || return 1
   # cmd は判定用に CR を除去してある。元のコマンドに CR があると、その値を実行入力へ戻すと
   # 引用の中の CR まで消えてデータが変わるので書き換えない。
   printf '%s' "$input" | jq -e '.tool_input.command | contains("\r") | not' >/dev/null 2>&1 || return 1
   [ "$asdd_unverifiable" -eq 0 ] || return 1
-  local helper fn stripped eq_on exp_hits fixes glob_fix eq_fix mod_fix mod_listed mod_rest line word fix total n rest rewritten listed ordered out split_on has_heredoc context permission_mode warning_out eq_deferred eq_rc eq_rest found
+  local helper fn stripped eq_on exp_hits fixes glob_fix mod_fix mod_listed mod_rest line word fix total n rest rewritten listed ordered out split_on has_heredoc context permission_mode warning_out found
   # 公式の hook 入力の共通フィールド（default / plan / acceptEdits / auto / dontAsk / bypassPermissions）。
   # 集約入口の再投入は tool_input だけを差し替えるので、再検査の入力にもそのまま残る。
   permission_mode="$(printf '%s' "$input" | jq -r '.permission_mode // empty | select(type == "string")' 2>/dev/null)" || permission_mode=""
@@ -444,7 +473,7 @@ try_rewrite() {
     [ -r "$HELPER_DIR/$helper" ] || return 1
     . "$HELPER_DIR/$helper" 2>/dev/null || return 1
   done
-  for fn in ff_heredoc_strip ff_zsh_glob_scan ff_zsh_expansion_scan ff_zsh_equals_fix_scan ff_zsh_equals_apply ff_zsh_word_split_prefixed; do
+  for fn in ff_heredoc_strip ff_zsh_glob_scan ff_zsh_expansion_scan ff_zsh_word_split_prefixed; do
     [ "$(type -t "$fn" 2>/dev/null)" = function ] || return 1
   done
   # heredoc の本文はデータとして落としてから走査する（未終端の rc 3 は書き換えない）。語の置換は本文の
@@ -454,12 +483,11 @@ try_rewrite() {
   has_heredoc=0
   [ "$stripped" = "$cmd" ] || has_heredoc=1
   glob_fix="$(ff_zsh_glob_scan "$stripped")" || return 1
-  eq_fix=""
   mod_fix=""
   mod_listed=""
   eq_on=0
   split_on=0
-  # equals / scalar の検出を止めている回（無効化・ACK）は、equals の語にも単語分割にも触れない。
+  # scalar / 修飾子の検出を止めている回（無効化・ACK）は、単語分割にも修飾子にも触れない。
   if [ "$ff_zsh_exp_skipped" != 1 ] && [ "$ack_probe" = "${ack_probe#FF_ZSH_EXPANSION_ACK=1}" ]; then
     eq_on=1
     exp_hits="$(ff_zsh_expansion_scan "$stripped")" || return 1
@@ -470,7 +498,7 @@ try_rewrite() {
     # （`ls -la $TMPDIR` など）が毎回の承認待ち（dontAsk / claude -p では拒否）に変わる。欠落・他の値は付けない
     # （値不明 scalar はそのまま通して PostToolUse の文脈だけで知らせ、一覧 scalar は deny。fail-safe）。既に付いている呼び出しと、別のガードの ACK（先頭の語であることが
     # 条件）を持つ呼び出しにも付けない — 前置すると ACK が先頭の語でなくなり、再検査でそのガードが止める。
-    # 付けない回も glob / equals の引用の書き換えは続ける。
+    # 付けない回も glob の引用の書き換えは続ける。
     case "$exp_hits" in *scalar*) split_on=1 ;; esac
     # 定義が読めない・空のときは前置しない。空文字を前置すると、引用の書き換えと同居した回に
     # 付けていない文を「先頭に付けた」と事実と違う通知が出る。引用の書き換えは続ける（上の「付けない回」）。
@@ -490,31 +518,19 @@ try_rewrite() {
         case "$cmd" in *FF_*_ACK=*) split_on=0 ;; esac
       fi
     fi
-    eq_fix="$(ff_zsh_equals_fix_scan "$stripped")" || return 1
     # 履歴修飾子（`$name:r` → `${name}:r`。Issue `#2756`）。走査関数が無い（古いヘルパ）回は修飾子だけを扱わず、
-    # glob / equals / 単語分割の書き換えは続ける。
+    # glob / 単語分割の書き換えは続ける。
     if [ "$(type -t ff_zsh_modifier_fix_scan 2>/dev/null)" = function ]; then
       mod_fix="$(ff_zsh_modifier_fix_scan "$stripped")" || return 1
     fi
   fi
   fixes="$glob_fix"
-  [ -z "$eq_fix" ] || fixes="${fixes:+$fixes
-}$eq_fix"
   [ -z "$mod_fix" ] || fixes="${fixes:+$fixes
 }$mod_fix"
   [ -n "$fixes" ] || [ "$split_on" -eq 1 ] || return 1
   # heredoc-strip は行継続（行末の \ と改行）も畳む。差があるだけでは heredoc と行継続を分けない。
-  # 本文の置換はしない。= だけの語は元のコマンドで位置を試し、切れない理由を deny に残す（Issue `#2817`）。
+  # 本文の置換はしない。
   if [ -n "$fixes" ] && [ "$has_heredoc" -ne 0 ]; then
-    if [ -n "$eq_fix" ]; then
-      eq_rc=0
-      ff_zsh_equals_apply "$cmd" || eq_rc=$?
-      if [ "$eq_rc" -eq 5 ]; then
-        rewrite_block_reason="$FF_ZSH_EQUALS_APPLY_OUT"
-      elif [ "$eq_rc" -eq 0 ]; then
-        rewrite_block_reason="書き換えは一意に決まりません: heredoc または行継続を含むため、= だけの語を本文の置換で引用しません。"
-      fi
-    fi
     return 1
   fi
   rewritten="$cmd"
@@ -526,10 +542,7 @@ try_rewrite() {
     fix="${line#*"${tab}"}"
     if [ -z "$word" ] || [ "$fix" = "-" ] || [ "$fix" = "$line" ]; then
       if [ -n "$word" ]; then
-        case "$word" in
-          =*) rewrite_block_reason="書き換えは一意に決まりません: 語「${word}」は = だけの語ではないため引用案を出せません（意図的なコマンドパス展開の可能性があります）。" ;;
-          *) rewrite_block_reason="書き換えは一意に決まりません: 語「${word}」は引用・展開を含むか、安全な引用形を組み立てられないため案を出せません。" ;;
-        esac
+        rewrite_block_reason="書き換えは一意に決まりません: 語「${word}」は引用・展開を含むか、安全な引用形を組み立てられないため案を出せません。"
       fi
       return 1
     fi
@@ -539,7 +552,6 @@ try_rewrite() {
 $fixes
 EOF
   ordered="$(printf '%s' "$ordered" | sort -t "$tab" -k1,1nr)" || return 1
-  eq_deferred=0
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     line="${line#*"${tab}"}"
@@ -548,14 +560,6 @@ EOF
     case "$listed" in *"
 ${word} → "*) continue ;; esac
     case "$mod_listed" in *"、${word} → "*) continue ;; esac
-    # = だけの語は綴り置換しない（Issue `#2817`）。後ろで位置引用へ回す。
-    eq_rest="${word//=/}"
-    if [ -z "$eq_rest" ]; then
-      eq_deferred=1
-      listed="${listed}
-${word} → ${fix}"
-      continue
-    fi
     total=0
     while IFS= read -r n; do
       [ "${n%%"${tab}"*}" != "$word" ] || total=$((total + 1))
@@ -580,32 +584,16 @@ ${word} → ${fix}"
   done <<EOF
 $ordered
 EOF
-  if [ "$eq_deferred" -eq 1 ]; then
-    eq_rc=0
-    ff_zsh_equals_apply "$rewritten" || eq_rc=$?
-    if [ "$eq_rc" -eq 5 ]; then
-      rewrite_block_reason="$FF_ZSH_EQUALS_APPLY_OUT"
-      return 1
-    fi
-    [ "$eq_rc" -eq 0 ] || return 1
-    rewritten="$FF_ZSH_EQUALS_APPLY_OUT"
-  fi
   [ "$split_on" -eq 0 ] || rewritten="${FF_ZSH_WORD_SPLIT_PREFIX}${rewritten}"
   [ "$rewritten" != "$cmd" ] || return 1
   stripped="$(ff_heredoc_strip "$rewritten")" || return 1
   [ -z "$(ff_zsh_glob_scan "$stripped")" ] || return 1
   if [ "$eq_on" -eq 1 ]; then
-    eq_rest="$(ff_zsh_equals_fix_scan "$stripped")" || return 1
-    if [ -n "$eq_rest" ]; then
-      rewrite_block_reason="書き換えは一意に決まりません: 引用したあとも = だけの未引用の語が残っています。"
-      return 1
-    fi
     if [ -n "$mod_fix" ]; then
       # 走査の失敗（rc≠0 で stdout が空）を「残り 0 件」と読まない
       mod_rest="$(ff_zsh_modifier_fix_scan "$stripped")" || return 1
       [ -z "$mod_rest" ] || return 1
     fi
-    case "$(ff_zsh_expansion_scan "$stripped")" in *equals*) return 1 ;; esac
     # 単語分割を前置した回は scalar が解消済み（setopt で分割される）。前置していない回に一覧 scalar が残るなら書き換えない
     if ! ff_zsh_word_split_prefixed "$rewritten"; then
       case "$(ff_zsh_expansion_scan "$stripped")" in *scalar-list*) return 1 ;; esac
@@ -617,7 +605,7 @@ EOF
     listed="${listed#?}"
     listed="${listed//
 /、}"
-    context="zsh ガード（zsh-nomatch-glob / equals 展開）: zsh で実行されない未引用の語を引用して書き換える候補を作成しました（${listed}）。次の呼び出しからは最初から引用して書いてください。"
+    context="zsh ガード（zsh-nomatch-glob）: zsh で実行されない未引用の語を引用して書き換える候補を作成しました（${listed}）。次の呼び出しからは最初から引用して書いてください。"
   fi
   if [ -n "$mod_listed" ] && notice_first zsh-rewrite-modifier; then
     context="${context}zsh 修飾子ガード: zsh は \`\$name:r\` などの \`:\` + 1 文字を履歴修飾子として値へ当てる（\`\"\$db:refs\"\` は \`:r\` で拡張子を落とす）ため、bash と同じ値になる波括弧の形へ書き換える候補を作成しました（${mod_listed#、}）。次の呼び出しからは \`\${name}:\` の形で書いてください。"
@@ -759,8 +747,11 @@ fi
 # ---- rm -f の未引用 glob（公開 https://github.com/feel-flow/ff-dev-toolkit/issues/165） ------------------------
 # 入力の書き換え（try_rewrite）へは進めない。try_rewrite と下の deny 文の書き換え案は語を引用する形で、
 # 引用した glob は rm -f の対象を「その名前どおりのファイル」へ変え、何も消さずに成功する（Issue が報告した
-# 無音の失敗と同じ形になる）。書き換え案は zsh の glob 修飾子 (N) か、0 件の glob を許すサブシェル・find。
+# 無音の失敗と同じ形になる）。書き換え案は、素の zsh ホストでは zsh の glob 修飾子 (N) か 0 件の glob を許す
+# サブシェル・find、Claude Code（nobareglobqual）では (N) を出さずサブシェル・find のみ案内する（Issue `#3292`）。
 if [ -n "$rm_hits" ]; then
+  rm_is_claude=0
+  if is_claude_code_host; then rm_is_claude=1; fi
   rm_listed=""
   rm_n=0
   while IFS= read -r hit_line; do
@@ -769,7 +760,10 @@ if [ -n "$rm_hits" ]; then
     [ "$rm_n" -le 5 ] || continue
     hit_word="${hit_line%%"${tab}"*}"
     hit_fix="${hit_line#*"${tab}"}"
-    if [ "$hit_fix" = "-" ] || [ "$hit_fix" = "$hit_line" ]; then
+    if [ "$rm_is_claude" -eq 1 ]; then
+      rm_listed="${rm_listed}
+  ${hit_word}"
+    elif [ "$hit_fix" = "-" ] || [ "$hit_fix" = "$hit_line" ]; then
       rm_listed="${rm_listed}
   ${hit_word}  →  （引用・展開・brace・括弧を含む語、語に続けて ( を書いた語（glob 修飾子・交替・グループ）、末尾が / の語、語頭が = の語のいずれかなので、修飾子を付けた案は出していません。glob 修飾子を書いた語は、その修飾子へ N を足してください（例: x*(.) → x*(.N)）。それ以外は下の 2) か 3) で書き直してください）"
     else
@@ -793,19 +787,27 @@ EOF
     rm_also="
 同じ呼び出しには、zsh では必ず 0 件になる未引用 glob（\`-\` で始まる語の \`=\` の右側、または URL のクエリ文字列の形）もあります:${rm_also_words}  →  = の右側を引用してください（例: --include=\"*.md\"。クエリ文字列の形は語全体を引用する: \"repos/o/r/contents/a.md?ref=main\"）。"
   fi
-  deny "⚠️ ff-dev-toolkit guard（zsh-nomatch-glob: rm -f の未引用 glob）: このホストの Bash ツールは zsh で動きます（${host_shell}）。\`rm -f\` は「消す対象が無くても成功する」ための指定ですが、zsh は既定（NOMATCH）で 0 件の未引用 glob を \`no matches found\` のエラーにし、\`rm\` を実行しないまま非 0 で終わらせます。初回などで対象がまだ無いと、\`&&\` で続く処理が走りません（\`;\` や改行で続く処理は走るので、結果が一部だけ欠けた形になります）。bash では同じ文字列が通るので、bash 前提で書いたコマンドがここでだけ落ちます。
-検出した語（実値 → 書き換え案）:${rm_listed}${rm_also}
-次のいずれかで書き直してください:
-  1) glob に zsh の修飾子 (N) を付ける（上の書き換え案。0 件なら語ごと消え、rm -f はオペランドが無くても成功します）
+  if [ "$rm_is_claude" -eq 1 ]; then
+    rm_detected_label="検出した語"
+    rm_choices="  1) サブシェルで 0 件の glob を許してから消す: (setopt null_glob; rm -f <glob>)
+  2) 探すディレクトリが既にあるなら find で消す: find <ディレクトリ> -mindepth 1 -maxdepth 1 -name '<glob>' -delete（ディレクトリが無いと find は非 0 で終わるので、初回に無いことがある置き場や zsh 固有の交替パターンには 1) を使います。中身のあるディレクトリに一致すると消せずに非 0 で終わるので、-r 付きの rm の代わりにはなりません）"
+  else
+    rm_detected_label="検出した語（実値 → 書き換え案）"
+    rm_choices="  1) glob に zsh の修飾子 (N) を付ける（上の書き換え案。0 件なら語ごと消え、rm -f はオペランドが無くても成功します）
   2) サブシェルで 0 件の glob を許してから消す: (setopt null_glob; rm -f <glob>)
-  3) 探すディレクトリが既にあるなら find で消す: find <ディレクトリ> -maxdepth 1 -name '<glob>' -delete（ディレクトリが無いと find は非 0 で終わるので、初回に無いことがある置き場には 1) か 2) を使います。中身のあるディレクトリに一致すると消せずに非 0 で終わるので、-r 付きの rm の代わりにはなりません）
+  3) 探すディレクトリが既にあるなら find で消す: find <ディレクトリ> -maxdepth 1 -name '<glob>' -delete（ディレクトリが無いと find は非 0 で終わるので、初回に無いことがある置き場には 1) か 2) を使います。中身のあるディレクトリに一致すると消せずに非 0 で終わるので、-r 付きの rm の代わりにはなりません）"
+  fi
+  deny "⚠️ ff-dev-toolkit guard（zsh-nomatch-glob: rm -f の未引用 glob）: このホストの Bash ツールは zsh で動きます（${host_shell}）。\`rm -f\` は「消す対象が無くても成功する」ための指定ですが、zsh は既定（NOMATCH）で 0 件の未引用 glob を \`no matches found\` のエラーにし、\`rm\` を実行しないまま非 0 で終わらせます。初回などで対象がまだ無いと、\`&&\` で続く処理が走りません（\`;\` や改行で続く処理は走るので、結果が一部だけ欠けた形になります）。bash では同じ文字列が通るので、bash 前提で書いたコマンドがここでだけ落ちます。
+${rm_detected_label}:${rm_listed}${rm_also}
+次のいずれかで書き直してください:
+${rm_choices}
 glob を引用すると（zsh で noglob を前置しても同じ）glob が展開されず、その名前どおりのファイルだけが対象になります（消したいファイルは消えません）。
 誤検知の場合（nonomatch を設定済みのシェル等）は、コマンドの**先頭**へ環境代入を付けて再実行します: FF_ZSH_GLOB_ACK=1 <コマンド>
 このガードを止める場合は環境変数 FF_DEV_TOOLKIT_SKIP=zsh-glob を設定します。判定の正本は ${HELPER_DIR_SHOWN}/zsh-glob-nomatch.sh です。"
 fi
 
 try_rewrite || true
-# 書き換えられなかった equals は、保留していた従来の deny をそのまま返す。
+# 書き換えられなかった保留 expansion_deny（素の zsh の equals、または非 bypassPermissions の scalar-list）はそのまま返す。
 # 一意でないと判定した回は、どの語がどの条件かを理由へ足す（Issue `#2817`）。
 if [ -n "$expansion_deny" ]; then
   if [ -n "$rewrite_block_reason" ]; then

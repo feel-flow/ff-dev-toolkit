@@ -154,8 +154,8 @@ RECEIVE
   [ -x "$e_receive_pack" ] || { bad 'E4 fixture: git-receive-pack を実行できません'; return 0; }
   e_receive_command="$(jq -nr --arg path "$e_dir/bin/receive-pack" '$path | @sh')"
   e_json="$e_dir/pr.json"
-  jq --arg ref "$e_branch" --arg head "$e_head" \
-    '.headRefName=$ref | .headRefOid=$head | .commits=[{oid:$head,messageHeadline:"feat: fixture head",messageBody:"body"}]' \
+  jq --arg ref "$e_branch" --arg head "$e_head" --arg base "$(g -C "$e_work" rev-parse origin/develop)" \
+    '.headRefName=$ref | .headRefOid=$head | .baseRefOid=$base | .commits=[{oid:$head,messageHeadline:"feat: fixture head",messageBody:"body"}]' \
     "$TMP/pr.json" >"$e_json"
   (cd "$e_work" && env -u FF_DEV_TOOLKIT_ROOT -u CLAUDE_PLUGIN_ROOT -u GROK_PLUGIN_ROOT \
     bash "$PLUGIN_ROOT/scripts/record-gate-head.sh" --gate tests/run-all.sh --status pass --mode fast >/dev/null)

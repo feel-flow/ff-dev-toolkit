@@ -92,7 +92,8 @@
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: tests/docs-fact-drift/verify.sh tests/lib/docs-scan.sh
-# run-all-depends: /docs/ /.claude-plugin/marketplace.json /plugins/*/skills/*/SKILL.md
+# run-all-depends: /docs/ /.claude-plugin/marketplace.json
+# run-all-indirect: /plugins/*/skills/*/SKILL.md
 # run-all-depends: mcp/src/index.ts docs-template/scripts/ace/check-category-size.ts docs-template/scripts/ace/ace-refine-report.ts
 # run-all-depends: tests/*/verify.sh
 set -euo pipefail

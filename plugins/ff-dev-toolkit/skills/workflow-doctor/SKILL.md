@@ -64,7 +64,13 @@ Terminal 能力は [長時間ゲートの進捗表示](../../docs-template/05-op
 
 能力3条件を確認済みの当該セッションでは、上の実行行の末尾に `--terminal-capability available` を追加して起動する。能力を確認できない自動呼び出しでは既定の `unknown` を保ち、その診断を実施済みとはしない。
 
-## 検査項目（13）
+巡回の実績を頼まれたら `--review-rounds` を付ける。`*.tsv` の全履歴を読み、ブランチごとに同じ HEAD の最初の記録を 1 巡とする。リベース前の記録を含み、`.cont` と `.converged` は含めない。ブランチ内で隣り合う巡の開始間隔を全ブランチ分まとめて中央値を出す。期間は重複を含む全記録の最初と最後の日付（UTC）。記録時刻が 0 なら期間と間隔を不明とする。集計と応答確認には Python 3.7 以上が必要。
+
+応答確認で分かるのは、その CLI が短い問いに答えられるかどうか。レビュー本番のモデル設定やツール権限までは検証しない。
+
+担当の応答確認を明示されたときだけ `--probe-reviewer claude-code` のように担当を 1 つ指定する（`codex-cli`、`grok-cli`、`antigravity-cli` も指定可能）。空の一時ディレクトリで固定の問いを 1 回送り、30 秒まで待つ。利用枠を消費する可能性がある。`--offline` なら送信しない。応答失敗は WARN で、診断の失敗には数えない。
+
+## 検査項目（16）
 
 | 番号 | 検査 | 見る場所 | ずれの例（導入先で実測） | 重大度 |
 | --- | --- | --- | --- | --- |
@@ -81,8 +87,11 @@ Terminal 能力は [長時間ゲートの進捗表示](../../docs-template/05-op
 | 11 | Draft の実態 | `gh pr list --draft --author @me` | 自分が author の open な Draft PR が残っている（`knowledge:` の ACE PR は自律フローの人の確認待ちなので除外し INFO） | WARN |
 | 12 | 長時間ゲートの表示 | 検査 1 と同じ入口文書（available 時だけ） | 長時間・ゲート・suite・push と background の固定規定が同じ行にある。条件付き fallback と background 禁止は除外。行位置と FIXTEXT を示す。文書の欠落・空・読取不能・検索失敗は FAIL | WARN / FAIL |
 | 13 | 作業ツリーの行末 | `<root>/.gitattributes` と `git ls-files --eol` | LF 固定の規則（`eol=lf`）が当たっていない `w/crlf` の追跡ファイル、規則は当たっているのに `w/crlf` のまま残った追跡ファイル（取り出し直しが要る。index も CRLF のものは、先に renormalize が要る件数を添える）を件数つきで示す（導入先の実測: `core.autocrlf=true`・`.gitattributes` なしの作業ツリーで script の置換が空振りした）。`eol=crlf` / `-text` を指定したファイルは意図した指定として数えない。規則が無く `w/crlf` も 0 件なら INFO。`git` を読めない・作業ツリーのルートでない・追跡ファイル 0 件は SKIP | WARN / INFO |
+| 14 | レビューの決まり | 導入先の正本とグローバル CLAUDE.md | `review-response-policy.md` の宣言があるとき、巡の区別がない「Warnings: 必ず修正」を行番号と正本の場所つきで示す | WARN |
+| 15 | 巡回の実績 | `--review-rounds` 指定時の `<git common dir>/ff-review-rounds/*.tsv` | 期間、ブランチ数、巡の合計・平均、2 巡以上と 3 巡以上の割合、開始間隔の中央値。空なら記録なし | INFO / WARN |
+| 16 | 担当の応答 | `--probe-reviewer` で指定した CLI | 固定の返答を確認し、応答しなければ理由を示す | OK / WARN / SKIP |
 
-<!--1510ce38ec6c732b-->
+<!--48ea2327dca031b6-->
 MCP: 取得値: MCP で同じ repo の labels / bundle / open Issues と parent、自分の Draft PR を取得。形式: doctor fixture の operation / scope / raw と全 page を index に保存。渡し先: workflow-doctor.sh --github-input /absolute/index.json へ渡す（repo 省略は origin）。表の旧文言は実行しない。不足時: 任意取得の不足は SKIP で継続。@me の実主体を照合し、403 を parent=null にしない。--offline は file も読まない。
 
 - 出力は 1 行 1 所見（`<LEVEL>\t<番号>\t<所見>`）。`FIXTEXT` 行は置換案。`SUGGEST` 行は提案（下の「提案」節）で、SUMMARY の直前にまとめて出る。末尾に `SUMMARY fail=<n> warn=<n> skip=<n>`

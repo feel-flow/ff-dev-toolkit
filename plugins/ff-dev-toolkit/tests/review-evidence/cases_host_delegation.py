@@ -51,6 +51,8 @@ class HostDelegationCases:
             shutil.copyfile(self.receipt, prior)
         root = self.plugin_copy("installed root's")
         stub_bin, calls, _ = self.stub('continuation')
+        cli = stub_bin / 'codex'
+        cli.write_text(cli.read_text() + 'echo EXTERNAL-FIRST\n')
         host_calls = stub_bin.parent / 'host-review-calls'
         host = stub_bin / 'claude'
         host.write_text('#!/bin/sh\nfor arg do\nif [ "$arg" = -p ]; then\n'
@@ -119,7 +121,9 @@ class HostDelegationCases:
             self.assertEqual(Path(task['prompt-file']).parent, Path(task['output-file']).parent)
         self.assertIn('Wait until ALL pending delegated responses have been written', result.stderr)
         self.assertIn('WITHOUT --resume', result.stderr)
-        self.assertIn('Every non-delegated task runs again', result.stderr)
+        advice = ('Every non-delegated task runs again' if '--require-prior-review' in context['cmd']
+                  else 'FF_REVIEW_RERUN_EXTERNAL=1')
+        self.assertIn(advice, result.stderr)
         self.assertNotIn('WITH --resume to adopt', result.stderr)
         command_lines = result.stderr.split('   Re-run command:\n')
         self.assertEqual(len(command_lines), 2, 'no unique executable rerun command')
@@ -131,7 +135,7 @@ class HostDelegationCases:
         self.assertEqual(report.count('Wait until ALL pending delegated responses have been written'), 2)
         self.assertEqual(report.count('original command below **WITHOUT `--resume`**'), 2)
         self.assertNotIn('**with `--resume`**', report)
-        self.assertEqual(report.count('Every non-delegated task runs again'), 2)
+        self.assertEqual(report.count(advice), 2)
         self.assertEqual(report.count('Keep the original model/config-selection environment; '
                                       'this command does not restore it.'), 2)
         report_commands = report.split('\nRe-run command:\n\n')[1:]
@@ -169,7 +173,7 @@ class HostDelegationCases:
                                 env=context['env'], timeout=600)
         self.assertFalse(context['sentinel'].exists(), 'quoted description executed shell syntax')
         self.assertFalse(context['host_calls'].exists(), 'delegated host CLI was launched')
-        self.assertEqual(context['calls'].read_text(), expected_calls, 'nondelegated task reused a cache')
+        self.assertEqual(context['calls'].read_text(), expected_calls, 'unexpected external invocation count')
         self.assertEqual(context['rounds'].read_bytes(), context['rounds_after_first'],
                          'advertised rerun changed the round-2 counter without a new HEAD')
         return result
@@ -177,8 +181,11 @@ class HostDelegationCases:
     def test_continued_host_delegation_adopts_all_from_the_advertised_command(self):
         context = self.delegated_continuation()
         tasks, command = self.continuation_handoff(context)
-        result = self.finish_continuation_handoff(context, tasks, command)
+        self.check_external_dispatch(context, tasks)
+        result = self.finish_continuation_handoff(context, tasks, command, expected_calls='x')
         self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+        self.assertIn('EXTERNAL-FIRST', (self.output / 'integrated-report.md').read_text())
+        self.assertIn('Reused: codex-cli/comprehensive-review', result.stderr)
         self.assertNotIn('<<<FF-DELEGATED-TASKS>>>', result.stdout)
         receipt = json.loads(self.receipt.read_text())
         self.assertEqual(len(receipt['plan']), 3)
@@ -195,6 +202,85 @@ class HostDelegationCases:
         coverage = self.call('verify', '--required', 'code-review,test-analysis,comment-analysis,comprehensive-review')
         self.assertEqual(set(coverage.stdout.strip().split(',')),
                          {'code-review', 'test-analysis', 'comment-analysis', 'comprehensive-review'})
+
+    def check_external_dispatch(self, context, tasks):
+        # Exercise the real dispatch planner on copies of the pending run. Avoid
+        # launching the full orchestrator twice for every single damaged input.
+        script = r'''
+            set -euo pipefail
+            for part in boundary lanes delegation-state outputs; do
+                source "$1/multi-agent-$part.sh"
+            done
+            OUTPUT_DIR="$2"
+            REPO_ROOT="$PWD"
+            IN_GIT_REPO=true STAGED_DIFF=false BASE_BRANCH=develop FIXED_DIFF_FILE=''
+            RESUME=false RESUME_BASE_OID="$(git rev-parse develop)"
+            DELEGATE_TO_HOST=true DELEGATION_LANE=claude-code DELEGATION_STATE_NEW=false
+            REVIEW_EVIDENCE_PARENT="$3" REVIEW_EVIDENCE_PRIOR=''
+            REVIEW_CARRYOVER_FILE="$OUTPUT_DIR/.review-carryover"
+            DELEGATION_STATE_DIR="$OUTPUT_DIR/.delegation-state"
+            DELEGATION_GENERATION="$(sed -n 's/^generation=//p' "$DELEGATION_STATE_DIR/metadata")"
+            RESUME_IDENTITY="$(sed -n 's/^identity=//p' "$DELEGATION_STATE_DIR/metadata")"
+            DELEGATION_PREVIOUS_MANIFEST="$(cat "$DELEGATION_STATE_DIR/manifest")"
+            EXECUTION_PLAN="$(sed -n 's/^plan=//p' "$DELEGATION_STATE_DIR/manifest")"
+            RESUME_INPUT_MANIFEST="$DELEGATION_PREVIOUS_MANIFEST"
+            if [[ -n "$4" ]]; then
+                RESUME_INPUT_MANIFEST="$(sed "s/^$4=.*/$4=changed/" "$DELEGATION_STATE_DIR/manifest")"
+                [[ "$RESUME_INPUT_MANIFEST" != "$DELEGATION_PREVIOUS_MANIFEST" ]] || exit 2
+            fi
+            compute_resume_input_manifest() { printf '%s\n' "$RESUME_INPUT_MANIFEST"; }
+            prepare_resume_execution_plan
+            printf '%s\n' "$EXECUTION_PLAN"
+        '''
+        fields = ('head', 'base-oid', 'plan', 'fixed-diff', 'continue-review')
+        for change in (*fields, 'unchanged', 'missing', 'incomplete', 'modified', 'cache', 'force', 'marker', 'dismissal'):
+            with self.subTest(change=change):
+                work = self.external / change
+                shutil.copytree(self.output, work)
+                for task in tasks:
+                    (work / Path(task['output-file']).resolve().relative_to(self.output.resolve())).write_text(
+                        '## Findings\n- verdict: none\n')
+                external = work / 'codex-cli/comprehensive-review.md'
+                env = context['env'].copy()
+                if change == 'missing':
+                    external.unlink()
+                elif change == 'incomplete':
+                    external.write_text('<!-- Status: incomplete -->\n\nINCOMPLETE\n')
+                elif change == 'modified':
+                    external.write_text(external.read_text() + 'MODIFIED\n')
+                elif change == 'cache':
+                    cache, = (work / '.resume-cache').glob('*/codex-cli/comprehensive-review.md')
+                    cache.unlink()
+                elif change == 'marker':
+                    (work / '.delegation-state/external-results').unlink()
+                elif change == 'force':
+                    env['FF_REVIEW_RERUN_EXTERNAL'] = '1'
+                elif change == 'dismissal':
+                    with (work / '.review-carryover').open('a') as carryover:
+                        carryover.write('- [critical, dismissed with approval] code-review\n')
+                result = subprocess.run(['bash', '-c', script, 'dispatch', str(SCRIPT.parent / 'lib'),
+                                         str(work), context['cmd'][context['cmd'].index('--continue-review') + 1],
+                                         change if change in fields else ''],
+                                        capture_output=True, text=True, env=env, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                expected = {'claude-code:code-review', 'claude-code:test-analysis'}
+                if change != 'unchanged':
+                    expected.add('codex-cli:comprehensive-review')
+                self.assertEqual(set(result.stdout.splitlines()), expected, result.stderr)
+                self.assertFalse((work / '.delegation-state/external-results').exists())
+
+    def test_continued_host_delegation_reruns_after_head_change(self):
+        context = self.delegated_continuation()
+        tasks, command = self.continuation_handoff(context)
+        for task in tasks:
+            Path(task['output-file']).write_text('## Findings\n- verdict: none\nOLD-HEAD\n')
+        self.git('commit', '-qm', 'next fix', '--allow-empty')
+        context['env']['FF_REVIEW_ROUND_LIMIT'] = '3'
+        result = subprocess.run(shlex.split(command), capture_output=True, text=True,
+                                env=context['env'], timeout=600)
+        self.assertEqual(result.returncode, 3, result.stderr[-4000:])
+        self.assertEqual(context['calls'].read_text(), 'xx')
+        self.assertNotIn('OLD-HEAD', (self.output / 'integrated-report.md').read_text())
 
     def test_continued_host_delegation_preserves_fresh_boundary_prior(self):
         context = self.delegated_continuation(boundary=True)
@@ -227,7 +313,7 @@ class HostDelegationCases:
     def test_continued_host_delegation_does_not_waive_missing_boundary_prior(self):
         context = self.delegated_continuation(boundary=True, fresh_prior=False)
         tasks, command = self.continuation_handoff(context)
-        result = self.finish_continuation_handoff(context, tasks, command)
+        result = self.finish_continuation_handoff(context, tasks, command, expected_calls='x')
         self.assertEqual(result.returncode, 0, result.stderr[-4000:])
         rejected = self.call('verify', success=False)
         self.assertIn('partial review lost required prior review', rejected.stderr)

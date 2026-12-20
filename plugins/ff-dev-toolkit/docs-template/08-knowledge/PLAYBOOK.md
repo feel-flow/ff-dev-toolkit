@@ -1,9 +1,9 @@
 ---
 title: "PLAYBOOK"
-version: "1.83.0"
+version: "1.83.1"
 status: "approved"
 created: "2026-03-10"
-updated: "2026-11-18"
+updated: "2026-12-18"
 changeImpact: medium
 owner: "@fffokazaki"
 ace_entry_count: 3
@@ -197,7 +197,7 @@ ACE エントリ ID は **PRスコープ式** を採用する（このセクシ�
 
 | カウンター状態                           | 解釈                                       |
 | ---------------------------------------- | ------------------------------------------ |
-| `Helpful >= 5`                           | 高品質エントリ。[PATTERNS.md](../03-implementation/PATTERNS.md) の「実証済みパターン（ACE 昇格）」節への蒸留昇格を検討（`/ace-refine` が実施。元エントリは active のまま残す） |
+| `Helpful >= 5`                           | 高品質エントリ。`docs/03-implementation/PATTERNS.md` の「実証済みパターン（ACE 昇格）」節への蒸留昇格を検討（`/ace-refine` が実施。元エントリは active のまま残す）。未配置なら `${FF_DEV_TOOLKIT_ROOT}/docs-template/03-implementation/PATTERNS.md` からコピーする |
 | `Helpful >= 3, Harmful == 0`             | 良質なエントリ                             |
 | `Harmful >= 3, Helpful < Harmful`        | deprecated 候補                            |
 | `Helpful == 0, Harmful == 0`（閾値日数以上・参照が無いか最終参照が閾値以上前） | `/ace-refine` の stale archive 候補（ff-dev-toolkit ADR-033）。archive は削除ではなく `playbook/archive/` への verbatim 保全。dry-run 審査で A〜D 卒業基準も併せて確認し、ユーザー承認を経て適用する |
@@ -282,6 +282,12 @@ ACE エントリ ID は **PRスコープ式** を採用する（このセクシ�
 索引を運用しないプロジェクトでは、このファイルのトップレベル frontmatter に `ace_index_mode: omit` を 1 行で宣言します。宣言が無い場合は本体索引を使います。`omit` では `/knowledge-lookup` でカテゴリの live 本文を検索し、知見追加時の索引行を省きます。既存の索引を整理する場合は対象を別途確定してください。空の Playbook では `ace_entry_count: 0` を記録します。
 
 ## Changelog
+
+### [1.83.1] - 2026-12-18
+
+#### 修正
+
+- `/ace-setup` 単独で導入した場合も昇格先を用意できるように、PATTERNS.md のコピー元を示した
 
 ### [1.83.0] - 2026-11-18
 

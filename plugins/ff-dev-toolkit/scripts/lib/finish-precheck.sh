@@ -228,8 +228,7 @@ ff_precheck_change_class() {
 # 無い）は git の差分で読み直す。base が古くても差分は増える側にしか振れない。git の出力が導入先の設定で
 # 変わらないよう固定する: -z はパスの引用を避ける（core.quotePath=false でも `"` や `\` を含むパスは
 # 引用され、glob に一致しない）。ルートで diff.relative=false にして読む（true だと cwd の外の変更が
-# 一覧から消える）。停止にするかどうかは呼び出し側が決める（マージ後工程は停止、専用セキュリティゲートの
-# 記録は判定不能 = 記録を要求する側）。呼び出し元の github_input / repo_root を読む。
+# 一覧から消える）。マージ後工程の検査で使用。専用レビューの判定は両入口で Git から列挙する。
 ff_precheck_pr_files() { # <PR JSON> <base> <head OID>
   # gh pr view --json files が返す上限。これ未満なら一覧は全件（changedFiles=659 の PR で 100 件。2026-11-05 実測）
   local count api_limit=100
@@ -934,7 +933,7 @@ cmd_precheck() {
     fresh_record_args=(--record "${GATE_RECORD}" --record-from-other-checkout)
     print_record_args=(--record "${GATE_RECORD}")
   fi
-  # gh pr view --json は baseRefOid を要求する。file 入力では任意（finish_file_pr の必須にしない）。
+  # gh pr view --json は baseRefOid を要求する。file 入力でも専用レビューの判定には必要。
   # 40 桁の小文字 16 進のときだけ --base を渡す。欠ける・形が違う回は印を被覆と扱わない（fail-closed）。
   local base_oid=""
   base_oid="$(printf '%s' "$PR_JSON_AGAIN" | jq -r '.baseRefOid // ""')"

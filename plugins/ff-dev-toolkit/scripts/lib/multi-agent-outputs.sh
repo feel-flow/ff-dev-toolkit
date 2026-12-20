@@ -867,7 +867,7 @@ cache_task_result() { # <cli> <perspective>
   printf '%s\n' "$digest" | output_artifact write "${cache_file#"$OUTPUT_DIR"/}.hash" || return 1
 }
 
-restore_cached_result() { # <cli> <perspective>
+restore_cached_result() { # <cli> <perspective> [continuation records]
   local cli="$1" persp="$2" cache_file expected actual target
   CACHE_MISS_REASON=pending
   [[ ! -e "${RESUME_CACHE_DIR}/.pending" ]] || return 1
@@ -884,6 +884,14 @@ restore_cached_result() { # <cli> <perspective>
   actual="$(git hash-object --no-filters "$cache_file" 2>/dev/null)" || return 1
   CACHE_MISS_REASON=hash-mismatch
   [[ "$actual" == "$expected" ]] || return 1
+  if [[ "$RESUME" != true ]]; then
+    # exit 3 時の記録・手元に残る出力・検証済みキャッシュの三者を照合する。
+    [[ -n "${3:-}" ]] || return 1
+    task_is_delegated "$cli" && return 1
+    [[ "$3" == *$'\n'"$DELEGATION_GENERATION:$RESUME_IDENTITY:$CONTINUATION_CARRYOVER_HASH:$cli:$persp:$actual"$'\n'* ]] || return 1
+    [[ -s "$OUTPUT_DIR/$cli/$persp.md" ]] || return 1
+    [[ "$(git hash-object --no-filters "$OUTPUT_DIR/$cli/$persp.md")" == "$actual" ]] || return 1
+  fi
   CACHE_MISS_REASON=restore-write-failed
   target="${OUTPUT_DIR}/${cli}/${persp}.md"
   output_artifact copy "${target#"$OUTPUT_DIR"/}" "${cache_file#"$OUTPUT_DIR"/}" || return 1
@@ -933,6 +941,22 @@ prepare_resume_execution_plan() {
     fi
   fi
   save_delegation_state || return 1
+  # 親の receipt の外にある棄却情報も、生成済みの継続プロンプトを通して照合する。
+  CONTINUATION_CARRYOVER_HASH=''
+  if [[ "$DELEGATE_TO_HOST" == true && -n "$REVIEW_EVIDENCE_PARENT" && -z "$REVIEW_EVIDENCE_PRIOR" ]]; then
+    ff_review_output_regular "$REVIEW_CARRYOVER_FILE" || return 1
+    CONTINUATION_CARRYOVER_HASH="$(git hash-object --no-filters "$REVIEW_CARRYOVER_FILE")" || return 1
+  fi
+  # 出力ロックの下で一度だけ消費。委譲応答を受理できる base 前進でも外部結果は引き直す。
+  local records='' marker="$DELEGATION_STATE_DIR/external-results"
+  if [[ -f "$marker" ]]; then
+    ff_review_output_regular "$marker" || return 1
+    if [[ "${live_base:-}" == "$RESUME_BASE_OID" ]] && continuation_responses_ready; then
+      records="$(cat "$marker")" || return 1
+      records=$'\n'"$records"$'\n'
+    fi
+    rm -f "$marker" || return 1
+  fi
   RESUME_CACHE_DIR="${OUTPUT_DIR}/.resume-cache/${RESUME_IDENTITY}"
   local cache_path
   for cache_path in "${OUTPUT_DIR}/.resume-cache" "$RESUME_CACHE_DIR"; do
@@ -972,8 +996,8 @@ prepare_resume_execution_plan() {
       ff_review_output_regular "$guarded_leaf" true || return 1
     done
     CACHE_MISS_REASON=response-waiting
-    if [[ "$RESUME" == "true" ]] && ! delegated_response_waiting "$cli" "$persp" \
-       && restore_cached_result "$cli" "$persp"; then
+    if [[ "$RESUME" == "true" || -n "$records" ]] && ! delegated_response_waiting "$cli" "$persp" \
+       && restore_cached_result "$cli" "$persp" "$records"; then
       REUSED_TASKS="${REUSED_TASKS:+$REUSED_TASKS }${cli}/${persp}"
       echo "  ♻️  Reused: ${cli}/${persp}" >&2
     else

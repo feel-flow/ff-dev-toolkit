@@ -31,13 +31,10 @@
 #          拾う — `"$PLUGIN_ROOT/skills/$name/SKILL.md"` は `skills/*/SKILL.md` として残る。先頭の `./` `../`
 #          `/` と変数由来の `*/` は根の接頭辞なので剥がし、字面（英数字）を持たない token とシステムの絶対パス
 #          （`/usr/bin/env`・`/dev/null`・`/tmp/…`）は捨てる。ルートの祖先ディレクトリそのもの
-#          （`plugins/ff-dev-toolkit` など）は**捨てない** — ツリー全体を走査する suite はその token しか持た
-#          ないことがあり、捨てると配下の変更で選ばれなくなる（祖先 token は配下の全変更と交差する）
-#   交差: `/変更パス/` が `/token/` をパス成分の境界で含むこと（`*` は成分内の任意文字列）。完全一致・末尾
-#         一致・先頭一致（ディレクトリの token）・途中一致を 1 つの規則で扱う。ただしファイル名だけの token
-#         （`verify.sh`）は、ほかの suite のディレクトリ（`tests/<名前>/` 配下。`tests/lib/` は除く）の変更とは
-#         交差させない — suite のディレクトリはその suite の私有物で、同名のファイルが全 suite にある。
-#         ランナー（`tests/run-all.sh`）や共有 lib（`tests/lib/`）の変更とは交差させる
+#          だけを参照する場合は配下の変更を拾う。
+#   交差: パス成分の境界で、具体的なファイル・パッケージ・対象を絞った glob を照合する。
+#         共通名や拡張子だけの推測は除き、広域走査の入力は run-all-depends で宣言する。
+#         ほかの suite の私有ファイルはファイル名だけでは選ばない。
 #   suite 自身のディレクトリ配下の変更はその suite を選ぶ。token を 1 つも導出できない suite は常に選ぶ
 #   （導出の空振りを「関係なし」へ倒さない）。
 #
@@ -46,11 +43,13 @@
 # 宣言したパターンに一致する変更（と suite 自身のディレクトリ配下の変更）でだけ選ばれる:
 #
 #   # run-all-depends: <パターン> [<パターン>...]
+#   # run-all-indirect: <パターン> [<パターン>...]
 #   # run-all-not-depends: <パス> <理由>
 #
 #   パターンはプラグインルート相対。`/` で始めるとリポジトリルート相対。`*` は 1 成分の中の任意の文字列、
 #   `**` は成分をまたぐ任意の文字列、末尾 `/` はディレクトリの配下すべて。行は何行に分けてもよい。
-#   宣言の無い suite は従来どおり字面の照合で選ぶ（少なく回す側へ倒さない）。
+#   run-all-indirect は全体走査などの間接入力。check で同じく照合し、PR の選択には使わない。
+#   run-all-depends と併記する。直接入力が空なら常時選択し、check で拒否する。
 #   run-all-not-depends は、字面には出るが依存ではないファイル（説明のための言及・別 suite の名前を
 #   出すだけの行など）を 1 つずつ理由つきで外す。run-all-depends のある suite でだけ意味を持つ（check の
 #   「宣言に無い参照」の免除）。run-all-depends の無い suite に書いても選択は変わらないので、check が赤にする。
@@ -100,12 +99,6 @@ usage() { sed -n '/^# --- usage:start ---$/,/^# --- usage:end ---$/p' "$0" | sed
 
 # ── 字面の語の切り出し（derive と check で共有する awk 関数） ──────────────────────
 COMMON_AWK='
-  function longest_literal(t,   parts, n, i, best) {
-    n = split(t, parts, "*")
-    best = ""
-    for (i = 1; i <= n; i++) if (length(parts[i]) > length(best)) best = parts[i]
-    return best
-  }
   # 語を正規化して返す。捨てる語は空文字。
   function normalize(tok,   t) {
     if (tok ~ /^\/(usr|bin|sbin|dev|tmp|etc|proc|opt|var|private|System|Library|Users|home)(\/|$)/) return ""
@@ -123,7 +116,7 @@ COMMON_AWK='
   }
   # 宣言の行（走査から外す）
   function is_decl_line(line) {
-    return (line ~ /^[[:space:]]*#[[:space:]]*run-all-(not-)?depends:/)
+    return (line ~ /^[[:space:]]*#[[:space:]]*run-all-((not-)?depends|indirect):/)
   }
   # 1 行から語を切り出して TOKS[1..n] に入れ、件数を返す。生の行を渡す — 変数（`$X` / `${X}` / `$1` 等）は
   # ここで `*` へ置き換えてから拾う
@@ -162,7 +155,7 @@ COMMON_AWK='
   # 宣言の行からパターンを DP[s, 1..DN[s]] へ足す（空白区切り。行頭の "# run-all-depends:" を剥がす）
   function add_decl(s, line,   rest, n, i, parts) {
     rest = line
-    sub(/^[[:space:]]*#[[:space:]]*run-all-depends:[[:space:]]*/, "", rest)
+    sub(/^[[:space:]]*#[[:space:]]*run-all-(depends|indirect):[[:space:]]*/, "", rest)
     n = split(rest, parts, /[[:space:]]+/)
     for (i = 1; i <= n; i++) if (parts[i] != "") { DN[s]++; DP[s, DN[s]] = parts[i] }
     DECLARED[s] = 1
@@ -196,28 +189,31 @@ cmd_derive() {
       j = index(rest, "/")
       return (j > 1 && substr(rest, 1, j - 1) != "lib")
     }
-    function consider(s, tok,   t, key, lit, re, i, bare) {
+    function consider(s, tok,   t, key, i, bare, re, dir_only) {
       t = normalize(tok)
-      if (t == "") return
+      if (t == "" || s in EV) return
       key = s SUBSEP t
       if (key in SEEN) return
       SEEN[key] = 1
-      NTOK[s]++
-      if (s in EV) return
-      lit = longest_literal(t)
+      # ルートしか手掛かりがない走査は残す。ほかに具体的な参照があればそちらを使う。
+      if (t "/" == prefix) {
+        ROOT_ONLY[s] = 1
+        for (i = 1; i <= NC; i++) if (index(C[i], prefix) == 1) ROOT_EV[s] = C[i] " ← " tok
+        return
+      }
+      # 共通名だけで兄弟の変更を拾わない。対象を特定できるパス・glob とパッケージは残す。
+      if (t ~ /^(plugins|skills|scripts|references|tests|lib|docs|hooks|docs-template|SKILL[.]md|verify[.]sh)$/ ||
+          t == "scripts/lib" || t ~ /^[*]+(SKILL|verify)?[.][a-zA-Z0-9]+$/) return
       bare = (index(t, "/") == 0 && index(t, "*") == 0)
-      re = ""
+      dir_only = (t !~ /[.][A-Za-z0-9]+$/)
+      if (dir_only && t != "mcp" && index(t, "/") == 0) return
+      if (dir_only && index(t, "*")) return
+      NTOK[s]++
+      re = "/" substr(decl_regex(t, ""), 2)
+      if (dir_only) re = substr(re, 1, length(re) - 1) "(/|$)"
       for (i = 1; i <= NC; i++) {
-        if (C[i] == "" || index(C[i], lit) == 0) continue
         if (bare && in_suite_dir(C[i])) continue
-        if (re == "") {
-          re = t
-          gsub(/\./, "\\.", re)
-          gsub(/\+/, "\\+", re)
-          gsub(/\*/, "[^/]*", re)
-          re = "/" re "/"
-        }
-        if (("/" C[i] "/") ~ re) { EV[s] = C[i] " ← " tok; return }
+        if (("/" C[i]) ~ re) { EV[s] = C[i] " ← " tok; return }
       }
     }
     BEGIN {
@@ -239,6 +235,7 @@ cmd_derive() {
     s == "" { next }
     is_decl_line($0) {
       if ($0 ~ /run-all-depends:/) add_decl(s, $0)
+      else if ($0 ~ /run-all-indirect:/) DECLARED[s] = 1
       next
     }
     {
@@ -259,8 +256,9 @@ cmd_derive() {
           else print "R\t" s
           continue
         }
+        if (s in ROOT_EV && !(s in NTOK)) EV[s] = ROOT_EV[s]
         if (s in EV) print "S\t" s "\t" EV[s]
-        else if (!(s in NTOK)) print "S\t" s "\t参照パスを 1 つも導出できない（fail-safe で常に選ぶ）"
+        else if (!(s in NTOK) && !(s in ROOT_ONLY)) print "S\t" s "\t参照パスを 1 つも導出できない（fail-safe で常に選ぶ）"
         else print "R\t" s
       }
     }
@@ -462,7 +460,11 @@ cmd_check() {
     }
     s == "" { next }
     is_decl_line($0) {
-      if ($0 ~ /run-all-depends:/) { add_decl(s, $0); DLOC[s] = rel ":" FNR }
+      if ($0 ~ /run-all-(depends|indirect):/) {
+        add_decl(s, $0)
+        DLOC[s] = rel ":" FNR
+        if ($0 ~ /run-all-depends:[[:space:]]+[^[:space:]]/) DIRECT[s] = 1
+      }
       else {
         line = $0
         sub(/^[[:space:]]*#[[:space:]]*run-all-not-depends:[[:space:]]*/, "", line)
@@ -496,6 +498,7 @@ cmd_check() {
       if (NTRACKED == 0) { print "select.sh check: 追跡下のファイルを読めない（判定不能）" > "/dev/stderr"; exit 2 }
       declared = 0
       for (s in SUITES) {
+        if (s in DECLARED && !(s in DIRECT) && DN[s]) bad(s, "run-all-indirect には直接入力の宣言が必要")
         if (!(s in DECLARED)) {
           if (NN[s] > 0) bad(s, "run-all-depends が無いのに run-all-not-depends がある（単独では選択も照合も変わらない。" NLOC[s, 1] "）")
           continue

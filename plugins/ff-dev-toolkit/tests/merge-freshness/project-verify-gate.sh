@@ -55,6 +55,28 @@ grep -Fx "GATE_RECORD_PATH=$physical_project/relative record" "$fixture/status"
 OSTYPE=msys FF_GATE_RECORD_FILE='C:/repo/gate-record' bash "$skill/scripts/run.sh" > "$fixture/output" 2> "$fixture/status"
 grep -Fx 'GATE_RECORD_PATH=C:/repo/gate-record' "$fixture/status"
 
+# 通常 PR だけ導入先の専用コマンドを選び、明示引数・通常の入口を維持する。
+echo '{"scripts":{"verify:gate":"existing"}}' > package.json
+test "$(bash "$skill/scripts/run.sh" --toolkit-pr 2>"$fixture/status")" = "$expected"
+echo '{"scripts":{"verify:gate":"existing","verify:gate:pr":"focused"}}' > package.json
+pr_expected="$(printf '%s\n' "$physical_project" "$physical_plugin" "$skill/SKILL.md" run verify:gate:pr)"
+status=0
+actual="$(FIXTURE_STATUS=37 bash "$skill/scripts/run.sh" --toolkit-pr 2>"$fixture/status")" || status=$?
+test "$status" -eq 37
+test "$actual" = "$pr_expected"
+test "$(bash "$skill/scripts/run.sh" 2>"$fixture/status")" = "$expected"
+rm -f "$PNPM_CALLED"
+status=0
+bash "$skill/scripts/run.sh" --suite diff --toolkit-pr 2>"$fixture/status" || status=$?
+test "$status" -eq 2
+test ! -e "$PNPM_CALLED"
+echo '{"scripts":{"verify:gate:pr":""}}' > package.json
+rm -f "$PNPM_CALLED"
+status=0
+bash "$skill/scripts/run.sh" --toolkit-pr 2>"$fixture/status" || status=$?
+test "$status" -eq 2
+test ! -e "$PNPM_CALLED"
+
 expected="$(printf '%s\n' "$expected" --suite diff --suite format)"
 printf '%s\n' 'STATUS=pass' > "$FF_GATE_RECORD_FILE"
 record_stat() {

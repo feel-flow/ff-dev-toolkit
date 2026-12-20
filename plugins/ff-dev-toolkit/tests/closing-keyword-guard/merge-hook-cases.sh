@@ -287,14 +287,42 @@ STUB
   if [ -n "$recovery" ]; then mc_test_run "$recovery"; mc_test_assert silent '全抵触行をsanitizeした復旧command'; else bad 'merge hook: 複数行の復旧command欠落'; fi
   cp "$tmp/base.json" "$response"
   mc_test_run "$(printf "gh pr merge 7 --squash --subject safe --body 'prefix\tfix: %s 本文'" "$ref")"; mc_test_assert deny '本文内TABを供給源区切りに誤読しない'
-  local large_value
-  large_value="$(printf '%8500s' x)"
-  mc_test_run "gh pr merge 7 --squash --body '$large_value'"; mc_test_assert note '大きなcommandを処理枠前に通知'
+  local explanation prefix long_body
+  explanation="$(jq -nr '"説明文" * 1000')"
+  prefix="echo 'gh pr merge 7 --squash $explanation'"
+  mc_test_run "$prefix"; mc_test_assert silent '日本語の長い引用はマージしない'
+  mc_test_run "# gh pr merge 7 --squash $explanation"; mc_test_assert silent '長いコメントはマージしない'
+  mc_test_run "cat <<'DOC'
+gh pr merge 7 --squash $explanation
+DOC"
+  mc_test_assert silent '長いheredoc本文はマージしない'
+  mc_test_run "$prefix; gh pr merge 7 --squash"
+  mc_test_assert deny '長い説明に続く実際のマージは既定本文の抵触を検査'
+  mc_test_run "$prefix; gh pr merge 7 --squash --body safe"
+  mc_test_assert silent '長い説明に続く安全なマージを許可'
+  if [ -s "$tmp/gh-calls" ]; then ok 'merge hook: 長い説明の後も照会した'; else bad 'merge hook: 安全なマージの照会が抜けた'; fi
+  mc_test_run "gh pr merge 7 --squash --body '$explanation
+fix: $ref'"
+  mc_test_assert deny '8 KiB より後の本文末尾の抵触も拒否'
+  # LC_ALL=C in the hook counts bytes. 9000 bytes of Japanese plus ASCII padding.
+  long_body="$explanation$(printf '%*s' $((16384 - 9000 - 4)) x)"
+  mc_test_run "gh pr merge 7 --squash --subject safe --body '$long_body'"
+  mc_test_assert silent '実効件名と本文が合計16 KiBなら検査'
+  mc_test_run "gh pr merge 7 --squash --subject safe --body '${long_body}x'"
+  mc_test_assert note '実効messageが16 KiBを1バイト超えたら通知'
+  case "$out" in *'16 KiB'*'finish.sh precheck'*) ok 'merge hook: 実効message上限で手動検査を案内' ;; *) bad 'merge hook: 実効messageの案内欠落' ;; esac
+  prefix="gh pr merge 7 --squash #$explanation"
+  prefix="$prefix$(printf '%*s' $((32768 - 9000 - 24)) x)"
+  mc_test_run "$prefix"; mc_test_assert deny '32 KiBちょうどのcommandは検査'
+  mc_test_run "${prefix}x"; mc_test_assert note 'commandが32 KiBを1バイト超えたら通知'
+  case "$out" in *'32 KiB'*'finish.sh precheck'*) ok 'merge hook: 上限超過は手動検査を案内' ;; *) bad 'merge hook: 上限超過の案内欠落' ;; esac
   if [ ! -s "$tmp/gh-calls" ]; then ok 'merge hook: 大きなcommandは照会前に戻る'; else bad 'merge hook: command上限が照会に先行しない'; fi
-  jq --arg big "$large_value" '.data.node.viewerMergeBodyText=$big' "$tmp/base.json" >"$response"
+  mc_test_run "$prefix"$'\n'; mc_test_assert note '末尾の改行1バイトもcommand上限に含める'
+  if [ ! -s "$tmp/gh-calls" ]; then ok 'merge hook: 末尾改行で上限を超えたら照会しない'; else bad 'merge hook: 末尾改行で上限を超えても照会した'; fi
+  jq --arg big "$long_body" '.data.node.viewerMergeBodyText=$big' "$tmp/base.json" >"$response"
   mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note '大きなserver messageを通知'
   cp "$tmp/base.json" "$response"
-  printf '%s' "$large_value" >"$tmp/work/large-body.txt"
+  printf '%s' "$explanation" >"$tmp/work/large-body.txt"
   mc_test_run 'gh pr merge 7 --squash --body-file large-body.txt'; mc_test_assert note '大きなbody-fileを読込前に通知'
   if [ ! -s "$tmp/gh-calls" ]; then ok 'merge hook: 大きなbody-fileは照会前に戻る'; else bad 'merge hook: body-file上限が照会に先行しない'; fi
   jq '.data.node.body=([range(1;35)|"Refs #"+tostring]|join("\n"))' "$tmp/base.json" >"$response"

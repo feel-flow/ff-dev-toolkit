@@ -200,15 +200,23 @@ run_scan() {
   ERR="$(cat "$TMP/err")"
 }
 
-# new_repo <name> → 初期 commit 済みの fixture を作ってパスを返す
-new_repo() {
+# 同じ初期状態は suite の私有 TMP に 1 回だけ作る。ケースごとに .git も含めて
+# 独立に複製し、index・refs・作業ツリーを共有しない。失敗した複製は使わない。
+copy_fixture() {
+  local src="$TMP/$1" dst="$TMP/$2"
+  [ ! -e "$dst" ] && [ ! -L "$dst" ] && cp -R "$src" "$dst" && [ -d "$dst/.git" ] || return 1
+  printf '%s' "$dst"
+}
+
+init_repo_seed() {
   local dir="$TMP/$1"
   ff_git_fixture_init "$dir" >/dev/null || { echo "✗ fixture を初期化できません: $dir" >&2; exit 1; }
   : > "$dir/README.md"
   git -C "$dir" add README.md
   git -C "$dir" commit -q -m init
-  printf '%s' "$dir"
 }
+init_repo_seed seed-init
+new_repo() { copy_fixture seed-init "$1"; }
 
 SUITE_PATH='plugins/ff-dev-toolkit/tests/newsuite/verify.sh'
 HOOK_PATH='plugins/ff-dev-toolkit/hooks/new-hook.sh'
@@ -490,12 +498,12 @@ run_frag() {
   ERR="$(cat "$TMP/err")"
 }
 
-# new_pub_repo <name> [targets-mode: ok|fail|empty|absent]
+# build_pub_repo <name> [targets-mode: ok|fail|empty|absent]
 # 公開対象一覧の真実源（scripts/sync-dev-toolkit-to-public.sh --list-targets）を stub で置き、
 # origin/HEAD → origin/develop を init commit に向けた fixture を作る（ネットワーク不要）。
-new_pub_repo() {
+build_pub_repo() {
   local dir mode="${2:-ok}"
-  dir="$(new_repo "$1")"
+  dir="$(new_repo "$1")" || return 1
   mkdir -p "$dir/scripts" "$dir/changelog.d"
   case "$mode" in
     ok)    printf '#!/usr/bin/env bash\n[ "$1" = --list-targets ] || exit 2\nprintf "%%s\\n" plugins/ff-dev-toolkit oss/ff-dev-toolkit\n' > "$dir/scripts/sync-dev-toolkit-to-public.sh" ;;
@@ -573,6 +581,11 @@ stage_file() { # <repo> <path>
   mkdir -p "$1/$(dirname "$2")"
   printf 'x\n' >> "$1/$2"
   git -C "$1" add "$2"
+}
+
+build_pub_repo seed-pub >/dev/null
+new_pub_repo() {
+  if [ "${2:-ok}" = ok ]; then copy_fixture seed-pub "$1"; else build_pub_repo "$@"; fi
 }
 
 # ---- F1: 公開対象の変更 + 断片なし → rc=1 ------------------------------------------------

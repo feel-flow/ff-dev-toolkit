@@ -40,8 +40,7 @@ ff_precheck_post_merge_config() {
   pm_armed=1
 }
 
-# PR の変更ファイルの読み方は ff_precheck_pr_files（finish-precheck.sh。専用セキュリティゲートの記録の
-# 検査と共有）が持つ。ここは読めない回を rc 2 の停止にする（切れた側の一致を「パスなし」へ倒さない）。
+# PR の変更ファイルの読み方は ff_precheck_pr_files（finish-precheck.sh）が持つ。ここは読めない回を rc 2 の停止にする（切れた側の一致を「パスなし」へ倒さない）。
 ff_precheck_post_merge_files() { # <PR JSON> <base> <head OID>
   local rc=0
   ff_precheck_pr_files "$1" "$2" "$3" || rc=$?

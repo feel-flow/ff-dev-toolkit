@@ -19,7 +19,7 @@ run_precommit_suites_cases() {
   ps_run() {
     RC=0
     OUT="$(precommit_suites_scan "$@" 2>"$TMP/ps-err")" || RC=$?
-    ERR="$(cat "$TMP/ps-err")"
+    ERR="$(<"$TMP/ps-err")"
   }
 
   ps_check() { # label cond...
@@ -31,7 +31,8 @@ run_precommit_suites_cases() {
     mkdir -p "$1/$rel/$2"
     cat >"$1/$rel/$2/verify.sh" <<EOF
 #!/usr/bin/env bash
-mode="\$(cat '$ctl/suite-$2' 2>/dev/null || echo pass)"
+mode=pass
+if [ -f '$ctl/suite-$2' ]; then mode="\$(<'$ctl/suite-$2')" || exit 2; fi
 echo "$2" >>'$ctl/ran'
 case "\$mode" in
   pass) echo "  ok stub $2"; exit 0 ;;
@@ -60,7 +61,8 @@ echo "public-layout" >>'$ctl/ran'
   done
   if awk '/UNSTAGED-MARK/ { f = 1 } END { exit f ? 0 : 1 }' "\$here/tests/alpha/data.tsv" 2>/dev/null; then echo "leak=yes"; fi
 } >>'$ctl/pl'
-mode="\$(cat '$ctl/suite-public-layout' 2>/dev/null || echo pass)"
+mode=pass
+if [ -f '$ctl/suite-public-layout' ]; then mode="\$(<'$ctl/suite-public-layout')" || exit 2; fi
 ok_line='✓ public-layout: 合成した公開配置で緑'
 red_line='✗ public-layout: 合成した公開配置で suite が赤です'
 case "\$mode" in
@@ -80,7 +82,9 @@ EOF
     cat >"$1/$rel/lib/skill-byte-guard.sh" <<EOF
 skill_byte_scan() {
   echo S >>'$ctl/judge-calls'
-  case "\$(cat '$ctl/judge-S' 2>/dev/null || echo none)" in
+  local mode=none
+  if [ -f '$ctl/judge-S' ]; then mode="\$(<'$ctl/judge-S')" || return 2; fi
+  case "\$mode" in
     none) echo 'skill-byte: none' ;;
     over) echo 'plugins/ff-dev-toolkit/skills/x/SKILL.md: 20001 B > 20000 B' >&2; return 1 ;;
     *) echo 'SKILL容量未検査: stub' >&2; return 2 ;;
@@ -90,7 +94,9 @@ EOF
     cat >"$1/$rel/lib/precommit-git-fixture.sh" <<EOF
 git_fixture_consumer_scan() {
   echo F >>'$ctl/judge-calls'
-  case "\$(cat '$ctl/judge-F' 2>/dev/null || echo none)" in
+  local mode=none
+  if [ -f '$ctl/judge-F' ]; then mode="\$(<'$ctl/judge-F')" || return 2; fi
+  case "\$mode" in
     none) echo 'git-fixture-isolation: none' ;;
     run) echo 'git-fixture consumer: plugins/ff-dev-toolkit/tests/old/verify.sh'; echo 'git-fixture-isolation: run 1' ;;
     bogus) echo 'unexpected output' ;;
@@ -102,7 +108,9 @@ EOF
     cat >"$1/$rel/lib/precommit-skip-line.sh" <<EOF
 skip_line_precommit_scan() {
   echo H >>'$ctl/judge-calls'
-  case "\$(cat '$ctl/judge-H' 2>/dev/null || echo none)" in
+  local mode=none
+  if [ -f '$ctl/judge-H' ]; then mode="\$(<'$ctl/judge-H')" || return 2; fi
+  case "\$mode" in
     none) echo 'skip-line-contract: none' ;;
     run) echo 'skip-line target: plugins/ff-dev-toolkit/tests/old/verify.sh'; echo 'skip-line-contract: run 1' ;;
     *) echo 'skip-line 未検査: stub' >&2; return 2 ;;
@@ -117,10 +125,10 @@ EOF
       >"$1/oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml"
   }
 
-  # ps_new NAME [ssot|public|broken]: 固定表の suite・判定器・公開配置の部品を持つ fixture
-  ps_new() {
+  # ps_build NAME [ssot|public|broken]: 固定表の suite・判定器・公開配置の部品を持つ fixture
+  ps_build() {
     local repo layout="${2:-ssot}" n
-    repo="$(new_repo "ps-$1")"
+    repo="$(new_repo "ps-$1")" || return 1
     mkdir -p "$repo/$rel/lib" "$repo/plugins/ff-dev-toolkit/scripts/lib" "$repo/plugins/ff-dev-toolkit/mcp/node_modules" \
       "$repo/plugins/ff-dev-toolkit/hooks" "$repo/plugins/ff-dev-toolkit/skills/x" "$repo/changelog.d"
     cp "$TESTS_DIR/../scripts/lib/wsl-notice.sh" "$repo/plugins/ff-dev-toolkit/scripts/lib/"
@@ -152,6 +160,12 @@ EOF
     git -C "$repo" add -A
     git -C "$repo" commit -qm baseline
     printf '%s' "$repo"
+  }
+
+  # stub が参照する ctl はこの実行に共通。既定レイアウトだけを再利用する。
+  ps_build seed >/dev/null
+  ps_new() {
+    if [ "${2:-ssot}" = ssot ]; then copy_fixture ps-seed "ps-$1"; else ps_build "$@"; fi
   }
 
   ps_suite_line() { # kinds suite

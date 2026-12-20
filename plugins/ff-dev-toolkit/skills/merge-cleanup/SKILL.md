@@ -54,16 +54,17 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 
 - **前提（PR 指定モード）**: 認証済み `gh` と `jq`（PR 不在・gh 不通は委譲前に rc 1）。`--sweep` モードでは委譲先が fail-closed で rc 2 を返す（下の節を参照）。
 - **`--dry-run`**: 削除せず対象候補を一覧表示（判定は通常と同一）。**`--verbose`**: 委譲先の全文ログを出力（通常は `## マージ後 Cleanup 結果` 以降と `CLEANUP_LOG` / `CLEANUP_RC` のみ。ログはツリー外の `FF_DEV_TOOLKIT_STATE_DIR` 配下へ保存）。
-- **cwd / worktree**: 対象 PR（MERGED）の head を保持する clean な linked worktree では、スクリプトが自動で `origin/<base>` の detached HEAD へ切り替えて switch なし掃除へ進む（他 checkout は変更しない。詳細は [worktree 手順](references/worktree-session.md)）。未コミット変更や `git fetch` 失敗時は破壊処理前に中断し、この worktree での detach・再実行コマンドを案内する。detached HEAD の linked worktree は switch なし掃除、main worktree の detached HEAD は通常モードで base へ戻る。
+- **cwd / worktree**: 対象 PR（MERGED）の head を保持する clean な linked worktree では、スクリプトが自動で `origin/<base>` の detached HEAD へ切り替えて switch なし掃除へ進む（他 checkout は変更しない。詳細は [worktree 手順](references/worktree-session.md)）。未コミット変更や `git fetch` 失敗時は破壊処理前に中断し、この worktree での detach・再実行コマンドを案内する。detached HEAD の linked worktree は switch なし掃除。main worktree が PR のブランチか detached HEAD にあるときは base へ戻るが、base を別の clean な worktree が保持していれば、その worktree は動かさず main worktree を `origin/<base>` へ detach して switch なし掃除で続ける。
+- **`--detach-base-worktree`**: base を保持する別の clean な worktree を detached HEAD へ退避し、main worktree を base へ戻す。他セッションの checkout を変えるため、利用者が指示した回だけ付ける。
 - `disable-model-invocation` は付けない（フルオートチェーンが本スキルを呼ぶため）。マージ前の base 追随は [Git Workflow](../../docs-template/05-operations/deployment/git-workflow.md#base-の取り込みとリベース後の送信)。
 
-<!--27b7b7f951ef08e9-->
+<!--a199c36c1d362ffb-->
 MCP: 取得値: MCP で同じ PR の state / head / base / fork / OID と merged/open 一覧を取得。形式: cleanup-state / cleanup-pr / cleanup-guards の raw JSON を同じ index に保存。渡し先: finish.sh cleanup <PR> --github-input /absolute/index.json へ渡す（jq と Git は必要）。不足時: 必須不足は rc2 で停止、削除 guard の任意不足は SKIP / PARTIAL で保全。gh 専用前提は file 経路には課さない。
 
 ## 処理とモード（switch なし掃除・worktree 保持時）
 
 - **処理と環境変数**: [references/steps.md](references/steps.md)（MERGED・same-repo・head OID・保護枝・clean 照合、リモート削除は exact ref lease 付き。削除 push は既定 `SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0`、`FF_DELETE_PUSH_SKIP_HOOKS=0` のみ解除）。
-- **switch なし掃除モード**: 呼び出し元が base でも PR head でもないブランチ（または detached の linked worktree）にいる場合、switch・pull せず `git fetch origin <base>:<base>` のみ試行し、リモート削除・`[gone]` 掃除・worktree 削除・トランスクリプト回収・取り残し検証を続行する（dirty でも中断しない）。
+- **switch なし掃除モード**: 呼び出し元が base でも PR head でもないブランチ（または detached の linked worktree）にいる場合、または base を別の worktree が保持していて main worktree を detach した場合、switch・pull せず `git fetch origin <base>:<base>` のみ試行し、リモート削除・`[gone]` 掃除・worktree 削除・トランスクリプト回収・取り残し検証を続行する。起動時からこのモードになる前者は dirty でも中断しない。main worktree を detach する後者は、自分か base の保持側が dirty なら何も変えずに中断する。
 - **base / head が他 worktree に保持されている場合**: `finish.sh precheck` は `--delete-branch` を外し、削除本文も埋め込まない `--repo` URL 固定の merge 1 コマンドだけを生成する（`DELETE_BRANCH_MODE=separate-cleanup`・`HEAD_DELETE=merge-cleanup`）。マージ後のリモート head 削除は本スキルが head OID 照合の lease 付きで行い、別 OID へ進んでいれば保全する（[Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge)）。他セッションの worktree は削除せず報告のみ。
 
 ## `--delete-branch` の部分失敗の読み方とリモート個別削除

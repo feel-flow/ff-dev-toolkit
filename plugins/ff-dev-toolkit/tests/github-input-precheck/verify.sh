@@ -193,8 +193,8 @@ while IFS=$'\t' read -r name refs separate checks pages fork thread_kind; do
     printf 'Refs #%s\n' 9 >"$TMP/body"; cat "$TMP/large" >>"$TMP/body"
     args=(--subject "日本語 ' 件名" --body "$MERGE_BODY")
   else printf 'Closes #%s\n' 7 >"$TMP/body"; fi
-  jq -n --arg head "$OID" --rawfile body "$TMP/body" --argjson checks "$checks" --argjson cross "$fork" '{
-    number:7,state:"OPEN",isDraft:false,headRefName:"feature/#7-file",headRefOid:$head,baseRefName:"develop",
+  jq -n --arg head "$OID" --arg base "$(g -C "$WORK" rev-parse origin/develop)" --rawfile body "$TMP/body" --argjson checks "$checks" --argjson cross "$fork" '{
+    number:7,state:"OPEN",isDraft:false,headRefName:"feature/#7-file",headRefOid:$head,baseRefOid:$base,baseRefName:"develop",
     isCrossRepository:$cross,title:"work",body:$body,closingIssuesReferences:[],
     commits:[{oid:$head,messageHeadline:"work",messageBody:""}],
     statusCheckRollup:(if $checks then [{name:"gate",conclusion:"SUCCESS"}] else [] end),
@@ -234,7 +234,7 @@ while IFS=$'\t' read -r name refs separate checks pages fork thread_kind; do
 done <"$TMP/cases"
 [ "$COUNT" -gt 0 ] && [ "$READY" -eq "$COUNT" ] || { bad 'ready coverage zero/incomplete'; exit 1; }
 
-# file 入力の baseRefOid が印と一致する回だけ被覆にする。共通 fixture には載せない（pass の golden を変えない）。
+# file 入力の baseRefOid が印と一致する回だけ被覆にする。共通 fixture と同じ base を使う。
 cover_gate="$(g -C "$WORK" rev-parse --absolute-git-dir)/ff-dev-toolkit/gate-record"
 cp "$cover_gate" "$TMP/gate-before-cover"
 cp "$TMP/pr.json" "$TMP/pr-before-cover.json"
@@ -331,6 +331,9 @@ jq --arg body "$TMP/final.json" '(.responses[] | select(.phase=="initial") | .bo
 jq 'del(.headRefOid)' "$TMP/pr.json" >"$TMP/final.json"
 jq --arg body "$TMP/final.json" '(.responses[] | select(.phase=="after-threads") | .body)=$body' "$TMP/base-index.json" >"$TMP/bad.json"; negative final-head-missing 2 "$TMP/bad.json" headRefOid
 jq '.headRefOid="0000000000000000000000000000000000000000"' "$TMP/pr.json" >"$TMP/final.json"; negative final-snapshot-changed 1 "$TMP/bad.json" PR_SNAPSHOT=changed
+jq '.baseRefOid=.headRefOid' "$TMP/pr.json" >"$TMP/final.json"; negative final-base-changed 1 "$TMP/bad.json" PR_SNAPSHOT_DIFF=baseRefOid
+jq 'del(.baseRefOid)' "$TMP/pr.json" >"$TMP/final.json"
+jq --arg body "$TMP/final.json" '(.responses[] | select(.operation=="finish.precheck.pr" and .phase=="initial") | .body)=$body' "$TMP/base-index.json" >"$TMP/bad.json"; negative initial-base-missing 1 "$TMP/bad.json" SECURITY_REVIEW_GATE=unknown
 jq '.data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:true,endCursor:"missing"}' "$TMP/threads1.json" >"$TMP/thread-bad.json"
 jq --arg body "$TMP/thread-bad.json" '(.responses[] | select(.operation=="finish.precheck.threads") | .body)=$body' "$TMP/base-index.json" >"$TMP/bad.json"; negative thread-next-page-missing 2 "$TMP/bad.json" finish.precheck.threads
 jq '.data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:true,endCursor:null}' "$TMP/threads1.json" >"$TMP/thread-bad.json"; negative thread-cursor-missing 2 "$TMP/bad.json" cursor

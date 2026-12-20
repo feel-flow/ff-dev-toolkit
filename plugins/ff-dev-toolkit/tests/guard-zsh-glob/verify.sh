@@ -46,6 +46,7 @@
 # 空振り検出: クエリ形の素通し（引用済み・`ls a?.md`・エスケープ・代入値・`$?`・case パターン）は ZP 系が実際の zsh で NOMATCH にならないことを測り、`a?.md` が一致するファイル（ab.md）を置いた cwd で一般の ? glob を止めないことを固定する（2026-10-26 実測）。
 # 空振り検出: RF（rm -f の未引用 glob。公開 https://github.com/feel-flow/ff-dev-toolkit/issues/165）は、走査の awk が失敗する（RF-C1）・ヘルパに ff_zsh_rm_force_scan が無い（RF-C2。名前だけ残って中身が変わる形）・引用が閉じないまま終わる（RF-C3。走査の rc 4）のどれでも rm の候補を判定不能の deny にし、glob 文字の無い rm -f はヘルパが壊れていても素通しにする（RF-C1'）。生の入力の "permission_mode" の綴りでは候補にせず、jq が壊れていても rm を含まない呼び出しは素通しにする（RF-C4。2026-11-25 Windows Git Bash 実測）。
 # 変異検出: RF の判定ヘルパの -f の条件を外す（RF-M1）・glob 修飾子 (N) の読み取りを外す（RF-M2）・setopt null_glob の読み取りを外す（RF-M3）・-i の除外を外す（RF-M4）と、それぞれ RFP15 / RFP6 / RFP7 / RFP5 と同形の呼び出しが rm の検出の deny（判定不能ではない）になり、N を含む修飾子だけを数えない条件を外す（RF-M7）・サブシェル / 置換を閉じたら setopt の効き目を戻す行を外す（RF-M8 / RF-M9）・--interactive=never を対話と読む（RF-M10）・並べ替えの oN を NULL_GLOB と読む（RF-M11）・語の終わりの条件を外す（RF-M12）と RF の x*(.) / 閉じた後の rm / --interactive=never / x*(oN) / 語の途中の (N) の呼び出しが素通しになり、生の入力（JSON）の改行 \n の直後の rm を数えない（RF-M13）と行頭に rm がある複数行の呼び出しが素通しになり、hook の rm の deny を外す（RF-M5）・rm の前置フィルタを閉じる（RF-M6）と RF1 と同形の呼び出しが素通しになる（2026-11-25 Windows Git Bash 実測。RZ 系の実 zsh の測定は zsh 5.9 / WSL）。
+# 変異検出: CC（Issue `#3292`）は、guard-zsh-glob.sh の is_claude_code_host を偽にする（CC-M1）と Claude Code の rm -f が (N) を出して赤、model 除外を外す（CC-M2）と Codex の rm -f から (N) が消えて赤、zsh-expansion-guard.sh の equals 除外を無効化する（CC-M3）と Claude Code の echo ===X が deny になって赤、hits からの equals 除去だけを外す（CC-M3b）と Claude Code の echo ===X $P が deny になって赤、model 除外を外す（CC-M4）と Codex の echo ===X が素通しになって赤、unavailable() の Claude Code 分岐を外す（CC-M5）と Claude Code の echo ===X $P (awk 失敗) が deny になって赤になる（suite 内実行で確認）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/guard-zsh-glob.sh hooks/run-bash-hooks.sh hooks/guard-exit-code.sh hooks/guard-background-cwd.sh
@@ -79,7 +80,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # 利用者の環境（ホストのシェル・抜け道・opt-out）を引き継いで偽緑 / 偽赤にしない。
-unset CLAUDE_CODE_SHELL FF_ZSH_GLOB_ACK FF_DEV_TOOLKIT_SKIP FF_ZSH_GLOB_AWK CLAUDECODE CLAUDE_PROJECT_DIR GROK_PLUGIN_ROOT
+unset CLAUDE_CODE_SHELL FF_ZSH_GLOB_ACK FF_DEV_TOOLKIT_SKIP FF_ZSH_GLOB_AWK CLAUDECODE CLAUDE_PROJECT_DIR GROK_PLUGIN_ROOT FF_DEV_TOOLKIT_AGY_HOOK_EVENT
 # 既存 glob の契約を単独検査し、追加検出は X 節で有効化する。
 export FF_DEV_TOOLKIT_SKIP=zsh-expansion
 
@@ -548,13 +549,15 @@ case "$REASON" in
   *) bad "RF-R5: 併記の説明がクエリ文字列の形に合わない: [$REASON]" ;;
 esac
 # 入力の書き換えができる環境（Claude Code）でも、rm の検出がある呼び出しは書き換えずに deny する
-# （書き換えは --include= の右側を引用する形で、rm の検出を素通しにしてしまう）
+# （書き換えは --include= の右側を引用する形で、rm の検出を素通しにしてしまう）。
+# Claude Code の Bash は nobareglobqual の zsh で動くため（Issue `#3292`）、案内に (N) を含めない。
 run_hook 'rm -f x* && grep -rn x docs --include=*.md' CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP"
 rf_updated="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.updatedInput.command // empty' 2>/dev/null || true)"
 if [ "$DECISION" = "deny" ] && [ -z "$rf_updated" ]; then
   case "$REASON" in
-    *'rm -f の未引用 glob'*'--include=*.md'*) ok "RF-W1: 書き換え環境でも rm の検出は deny し、同じ呼び出しの = の右側の glob も併記する" ;;
-    *) bad "RF-W1: deny の理由に rm と --include の両方が無い: [$REASON]" ;;
+    *'(N)'*) bad "RF-W1: Claude Code の rm -f 案内に (N) が残っている: [$REASON]" ;;
+    *'rm -f の未引用 glob'*'--include=*.md'*'setopt null_glob'*'find '*) ok "RF-W1: 書き換え環境でも rm の検出は deny し、= の右側の glob も併記し、(N) を含めない" ;;
+    *) bad "RF-W1: deny の理由に rm / --include / null_glob / find が揃っていない: [$REASON]" ;;
   esac
 else
   bad "RF-W1: rm の検出がある呼び出しを書き換えた / 通した: decision=[$DECISION] updated=[$rf_updated]"
@@ -662,6 +665,34 @@ if ZSH_BIN="$(command -v zsh 2>/dev/null)" && [ -n "$ZSH_BIN" ]; then
     *'no matches found'*) ok "RZ7: N を含まない修飾子（(.)）は 0 件で NOMATCH になる" ;;
     *) bad "RZ7: zsh で NOMATCH にならない: [$zout]" ;;
   esac
+  # Issue `#3292`: Claude Code の Bash 設定（noequals nobareglobqual）での実 zsh 挙動
+  rm -f "$RZ/dir/x-1.json"
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c 'setopt noequals nobareglobqual; rm -f dir/x-*.json(N) && echo ok' 2>&1)" || true
+  case "$zout" in
+    *'no matches found'*) ok "RZ8: nobareglobqual 下では (N) が 0 件で no matches found になる（Claude Code で外す根拠）" ;;
+    *) bad "RZ8: nobareglobqual 下で (N) が失敗しない: [$zout]" ;;
+  esac
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c 'setopt noequals nobareglobqual; (setopt null_glob; rm -f dir/x-*.json) && echo ok' 2>&1)" || true
+  if [ "$zout" = ok ]; then ok "RZ9a: nobareglobqual 下でも (setopt null_glob; rm -f ...) は 0 件で成功する"; else bad "RZ9a: [$zout]"; fi
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c 'setopt noequals nobareglobqual; (setopt null_glob; rm -f nonexistent/x-*.json) && echo ok' 2>&1)" || true
+  if [ "$zout" = ok ]; then ok "RZ9b: nobareglobqual 下でも (setopt null_glob; rm -f ...) は存在しない dir で成功する"; else bad "RZ9b: [$zout]"; fi
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c "setopt noequals nobareglobqual; find dir -mindepth 1 -maxdepth 1 -name 'x-*.json' -delete && echo ok" 2>&1)" || true
+  if [ "$zout" = ok ]; then ok "RZ9c: nobareglobqual 下でも find -mindepth 1 -delete は 0 件で成功する"; else bad "RZ9c: [$zout]"; fi
+  printf 'x\n' > "$RZ/dir/x-1.json"
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c 'setopt noequals nobareglobqual; (setopt null_glob; rm -f dir/x-*.json) && echo ok' 2>&1)" || true
+  if [ "$zout" = ok ] && [ ! -e "$RZ/dir/x-1.json" ]; then ok "RZ9d: (setopt null_glob; rm -f ...) は一致ファイルを削除する"; else bad "RZ9d: [$zout]"; fi
+  printf 'x\n' > "$RZ/dir/x-2.json"
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c "setopt noequals nobareglobqual; find dir -mindepth 1 -maxdepth 1 -name 'x-*.json' -delete && echo ok" 2>&1)" || true
+  if [ "$zout" = ok ] && [ ! -e "$RZ/dir/x-2.json" ]; then ok "RZ9e: find -mindepth 1 -delete は一致ファイルを削除する"; else bad "RZ9e: [$zout]"; fi
+  printf 'x\n' > "$RZ/dir/keep.tmp"
+  zout="$(cd "$RZ" && "$ZSH_BIN" -f -c "setopt noequals nobareglobqual; find dir -mindepth 1 -maxdepth 1 -name '*' -delete && test -d dir && echo ok" 2>&1)" || true
+  if [ "$zout" = ok ] && [ -d "$RZ/dir" ] && [ ! -e "$RZ/dir/keep.tmp" ]; then ok "RZ9f: find -mindepth 1 -delete は dir を残して中身だけ削除する"; else bad "RZ9f: [$zout]"; fi
+  zrc=0
+  zout="$("$ZSH_BIN" -f -c 'setopt noequals nobareglobqual; echo ===X; echo after' 2>&1)" || zrc=$?
+  if [ "$zrc" -eq 0 ] && [ "$zout" = $'===X\nafter' ]; then ok "RZ10: noequals 下では echo ===X が成功し after も走る"; else bad "RZ10: rc=$zrc out=[$zout]"; fi
+  zrc=0
+  zout="$("$ZSH_BIN" -f -c 'echo ===X; echo after' 2>&1)" || zrc=$?
+  if [ "$zrc" -ne 0 ] && [[ "$zout" == *'not found'* ]] && [[ "$zout" != *after* ]]; then ok "RZ11: 素の zsh では echo ===X が not found で after を止める"; else bad "RZ11: rc=$zrc out=[$zout]"; fi
 else
   echo "  ○ skip: zsh が無いため Z 系（実際の zsh での NOMATCH 実測）は未検査"
 fi
@@ -1002,6 +1033,172 @@ run_hook 'FF_ZSH_GLOB_ACK=1 FILES="a.md b.md"; git add $FILES'
 if [ "$DECISION" != deny ]; then ok 'L3 共通 ACK で一覧停止を免除'; else bad 'L3 ACK が効かない'; fi
 run_hook 'FILES="a.md b.md"; git add $FILES' SHELL=/bin/bash
 assert_pass 'L4 bash ホストは一覧停止の対象外'
+
+echo "guard-zsh-glob: CC Claude Code のシェル設定（noequals / nobareglobqual、Issue \`#3292\`）"
+run_on_extra() { # <hook> <cmd> <extra_json> [NAME=VALUE ...]
+  local hook="$1" cmd="$2" extra="$3" json
+  shift 3
+  json="$(jq -nc --arg c "$cmd" --arg d "$TEST_TMP" --argjson x "$extra" \
+    '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, hook_event_name: "PreToolUse"} + $x')"
+  RC=0
+  OUT="$(printf '%s' "$json" | env SHELL=/bin/zsh "$@" bash "$hook" 2>/dev/null)" || RC=$?
+  DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)"
+  REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
+}
+# AC1: Claude Code の rm -f 案内から (N) を外し、2 択（setopt null_glob / find）にする
+check_cc_rf1() { # <label> [NAME=VALUE ...]
+  local label="$1"
+  shift
+  run_hook 'rm -f dir/x-*.json && echo ok' "$@"
+  assert_fire "CC-RF1: Claude Code で rm -f の未引用 glob は deny [$label]"
+  case "$REASON" in
+    *'(N)'*) bad "CC-RF1: Claude Code の rm -f 案内に (N) が含まれている: [$REASON]" ;;
+    *'dir/x-*.json'*'setopt null_glob'*'find <ディレクトリ> -mindepth 1 -maxdepth 1'*'FF_ZSH_GLOB_ACK=1'*) ok "CC-RF1: 実値・null_glob・find(-mindepth 1)・ACK を案内し (N) を出さない [$label]" ;;
+    *) bad "CC-RF1: 案内の必須要素が欠落: [$REASON]" ;;
+  esac
+}
+check_cc_rf1 "CLAUDECODE=1" CLAUDECODE=1
+check_cc_rf1 "CLAUDECODE=1 CLAUDE_PROJECT_DIR" CLAUDECODE=1 "CLAUDE_PROJECT_DIR=$TEST_TMP"
+for c in 'rm -f "$d"/*.json' 'rm -f *.(js|ts)'; do
+  run_hook "$c" CLAUDECODE=1
+  assert_fire "CC-RF2: 展開・括弧付きの rm -f も deny [$c]"
+  case "$REASON" in
+    *'(N)'*|*'x*(.N)'*|*'修飾子へ N'*) bad "CC-RF2: Claude Code の案内に (N) / 修飾子へ N が含まれている: [$REASON]" ;;
+    *'setopt null_glob'*'find '*) ok "CC-RF2: (N) なしで null_glob・find を案内 [$c]" ;;
+    *) bad "CC-RF2: 案内の必須要素が欠落: [$REASON]" ;;
+  esac
+done
+run_hook 'rm -f dir/x-*.json' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+assert_unavailable "CC-RF3: Claude Code の判定不能 deny も stop"
+case "$REASON" in
+  *'(N)'*) bad "CC-RF3: 判定不能 deny の案内に (N) が残っている: [$REASON]" ;;
+  *'setopt null_glob'*) ok "CC-RF3: 判定不能 deny も null_glob を案内し (N) を出さない" ;;
+  *) bad "CC-RF3: 判定不能 deny に null_glob が無い: [$REASON]" ;;
+esac
+# ヘルパ正常時の再実行確認（CC-RF3 の判定不能とは独立）
+for c in '(setopt null_glob; rm -f dir/x-*.json) && echo ok' "find dir -mindepth 1 -maxdepth 1 -name 'x-*.json' -delete && echo ok"; do
+  run_hook "$c" CLAUDECODE=1
+  assert_pass "CC-RF4: 案内の書き方はそのまま hook を通る [$c]"
+done
+# AC3 (rm -f): CLAUDECODE=1 を継承した他ホスト（Codex / grok / Antigravity）は素の zsh として (N) を残す
+run_on_extra "$TARGET" 'rm -f dir/x-*.json && echo ok' '{"model":"codex"}' CLAUDECODE=1
+case "$DECISION:$REASON" in
+  deny:*'dir/x-*.json(N)'*) ok "CC-RF5a: Codex（model あり）は (N) を残す" ;;
+  *) bad "CC-RF5a: Codex の rm -f 案内が変わった: decision=[$DECISION] reason=[$REASON]" ;;
+esac
+run_hook 'rm -f dir/x-*.json && echo ok' CLAUDECODE=1 GROK_PLUGIN_ROOT="$TEST_TMP"
+case "$DECISION:$REASON" in
+  deny:*'dir/x-*.json(N)'*) ok "CC-RF5b: grok（GROK_PLUGIN_ROOT あり）は (N) を残す" ;;
+  *) bad "CC-RF5b: grok の rm -f 案内が変わった: decision=[$DECISION] reason=[$REASON]" ;;
+esac
+run_hook 'rm -f dir/x-*.json && echo ok' CLAUDECODE=1 FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse
+case "$DECISION:$REASON" in
+  deny:*'dir/x-*.json(N)'*) ok "CC-RF5c: Antigravity（FF_DEV_TOOLKIT_AGY_HOOK_EVENT あり）は (N) を残す" ;;
+  *) bad "CC-RF5c: Antigravity の rm -f 案内が変わった: decision=[$DECISION] reason=[$REASON]" ;;
+esac
+# AC2: Claude Code では = で始まる語を拒否しない（guard-zsh-glob.sh と zsh-expansion-guard.sh の両方）
+for c in 'echo ===X' 'echo ===' 'echo ====' '=ls -la' '[ a == b ]' 'case === in x) :;; esac' 'echo ""=====' $'echo ===\\\n=='; do
+  run_hook "$c" CLAUDECODE=1
+  assert_pass "CC-EQ1a: guard-zsh-glob（CLAUDECODE=1）で素通し [$c]"
+  run_hook "$c" CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP"
+  assert_pass "CC-EQ1b: guard-zsh-glob（CLAUDECODE=1 + PROJECT_DIR）で素通し [$c]"
+  run_on "$EXP_TARGET" "$c" CLAUDECODE=1
+  assert_pass "CC-EQ1c: zsh-expansion-guard（CLAUDECODE=1）で素通し [$c]"
+done
+run_hook 'echo ===X' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+assert_pass "CC-EQ2a: Claude Code の echo ===X は awk 失敗でも判定不能 deny にしない"
+run_on "$EXP_TARGET" 'echo ===X' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+assert_pass "CC-EQ2b: zsh-expansion-guard の echo ===X も awk 失敗で判定不能 deny にしない"
+xdir="$TEST_TMP/cc-eq-missing-exp"
+make_tree "$xdir"
+rm "$xdir/tests/lib/zsh-expansion-guard.sh"
+run_on "$xdir/hooks/guard-zsh-glob.sh" 'echo ===X' CLAUDECODE=1
+assert_pass "CC-EQ2c: Claude Code の echo ===X は expansion helper 不在でも deny にしない"
+xdir="$TEST_TMP/cc-eq-asdd-unknown"
+make_tree "$xdir"
+printf 'asdd_hook_enabled() { return 2; }\n' > "$xdir/hooks/asdd-hook-gate.sh"
+run_on "$xdir/hooks/guard-zsh-glob.sh" 'echo ===X' CLAUDECODE=1
+assert_pass "CC-EQ2d: Claude Code の echo ===X は ASDD 検証不能でも deny にしない"
+# $ を含むため L48 の即終了を通過する経路（unavailable() L82・hits フィルタ L110-121・asdd_rc != 0 L136-141）
+run_on "$EXP_TARGET" 'echo ===X $P' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && printf '%s' "$OUT" | jq -e '.systemMessage | contains("判定不能")' >/dev/null 2>&1; then
+  ok "CC-EQ2e: zsh-expansion-guard の echo ===X \$P は awk 失敗で deny せず判定不能を通知"
+else bad "CC-EQ2e: 想定外: rc=$RC decision=[$DECISION] out=[$OUT]"; fi
+run_hook 'echo ===X $P' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && printf '%s' "$OUT" | jq -e '.systemMessage | contains("判定不能")' >/dev/null 2>&1; then
+  ok "CC-EQ2e: guard-zsh-glob の echo ===X \$P は awk 失敗で deny せず判定不能を通知"
+else bad "CC-EQ2e: guard-zsh-glob 想定外: rc=$RC decision=[$DECISION] out=[$OUT]"; fi
+run_on "$xdir/tests/lib/zsh-expansion-guard.sh" 'echo ===X $P' CLAUDECODE=1
+if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && printf '%s' "$OUT" | jq -e '.systemMessage | contains("ASDD")' >/dev/null 2>&1; then
+  ok "CC-EQ2f: zsh-expansion-guard の echo ===X \$P は ASDD 検証不能で deny せず ASDD を通知"
+else bad "CC-EQ2f: 想定外: rc=$RC decision=[$DECISION] out=[$OUT]"; fi
+run_on "$xdir/hooks/guard-zsh-glob.sh" 'echo ===X $P' CLAUDECODE=1
+if [ "$RC" -eq 0 ] && [ -z "$DECISION" ] && printf '%s' "$OUT" | jq -e '.systemMessage | contains("ASDD")' >/dev/null 2>&1; then
+  ok "CC-EQ2f: guard-zsh-glob の echo ===X \$P は ASDD 検証不能で deny せず ASDD を通知"
+else bad "CC-EQ2f: guard-zsh-glob 想定外: rc=$RC decision=[$DECISION] out=[$OUT]"; fi
+# 同居ケース: Claude Code でも scalar-list の deny・PostToolUse scalar 通知・glob の deny は維持する
+run_hook 'A="x y"; echo $A ===X' CLAUDECODE=1
+assert_fire "CC-EQ3a: Claude Code でも scalar-list と ===X の同居は scalar-list で deny"
+case "$REASON" in
+  *'一覧値'*) ok "CC-EQ3a: deny 理由が一覧値（equals ではない）" ;;
+  *) bad "CC-EQ3a: deny 理由が想定外: [$REASON]" ;;
+esac
+run_post "$TARGET" 'echo ===X $P' CLAUDECODE=1
+assert_context "CC-EQ3b: Claude Code の PostToolUse で ===X と同居する scalar 通知は届く" '単語分割'
+run_hook 'grep -rn x docs --include=*.md; echo ===X' CLAUDECODE=1
+assert_fire "CC-EQ3c: Claude Code でも glob と ===X の同居は glob で deny"
+case "$REASON" in
+  *'--include=*.md'*) ok "CC-EQ3c: deny 理由が --include=*.md" ;;
+  *) bad "CC-EQ3c: deny 理由が想定外: [$REASON]" ;;
+esac
+# AC3 (equals): 素の zsh と他ホスト（CLAUDECODE=1 継承）は従来どおり echo ===X / echo === / =ls を deny
+for c in 'echo ===X' 'echo ===' '=ls'; do
+  run_hook "$c"
+  assert_fire "CC-EQ4a: 素の zsh は deny [$c]"
+  run_on_extra "$TARGET" "$c" '{"model":"codex"}' CLAUDECODE=1
+  assert_fire "CC-EQ4b: Codex（model あり）は deny [$c]"
+  run_hook "$c" CLAUDECODE=1 GROK_PLUGIN_ROOT="$TEST_TMP"
+  assert_fire "CC-EQ4c: grok（GROK_PLUGIN_ROOT あり）は deny [$c]"
+  run_hook "$c" CLAUDECODE=1 FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse
+  assert_fire "CC-EQ4d: Antigravity（FF_DEV_TOOLKIT_AGY_HOOK_EVENT あり）は deny [$c]"
+done
+# CC 変異検出（Issue `#3292`）
+CCMUT="$TEST_TMP/cc-mut"
+make_tree "$CCMUT"
+cp "$EXP_TARGET" "$CCMUT/tests/lib/"
+if rf_mutate "CC-M1" 's/^  \[ "\$is_claude_code" -eq 1 \]$/  return 1/' "$TARGET" "$CCMUT/hooks/guard-zsh-glob.sh"; then
+  run_on "$CCMUT/hooks/guard-zsh-glob.sh" 'rm -f dir/x-*.json && echo ok' CLAUDECODE=1
+  case "$DECISION:$REASON" in
+    deny:*'(N)'*) ok "CC-M1: is_claude_code_host を偽にすると Claude Code の rm -f が (N) を出して赤になる" ;;
+    *) bad "CC-M1: 変異が効いていない: decision=[$DECISION] reason=[$REASON]" ;;
+  esac
+fi
+if rf_mutate "CC-M2" 's/has("model") | not/true/' "$TARGET" "$CCMUT/hooks/guard-zsh-glob.sh"; then
+  run_on_extra "$CCMUT/hooks/guard-zsh-glob.sh" 'rm -f dir/x-*.json && echo ok' '{"model":"codex"}' CLAUDECODE=1
+  case "$DECISION:$REASON" in
+    deny:*'(N)'*) bad "CC-M2: 変異が効いていない（(N) が残っている）" ;;
+    deny:*) ok "CC-M2: model 除外を外すと Codex の rm -f から (N) が消えて赤になる" ;;
+    *) bad "CC-M2: 想定外: decision=[$DECISION] reason=[$REASON]" ;;
+  esac
+fi
+if rf_mutate "CC-M3" 's/if \[ "\$is_claude_code" -eq 1 \]; then$/if false; then/' "$EXP_TARGET" "$CCMUT/tests/lib/zsh-expansion-guard.sh"; then
+  sed 's/if \[ "\$is_claude_code" -eq 1 \] && \[ -n "\$hits" \]; then/if false; then/' "$CCMUT/tests/lib/zsh-expansion-guard.sh" > "$CCMUT/tests/lib/zsh-expansion-guard.sh.tmp"
+  mv "$CCMUT/tests/lib/zsh-expansion-guard.sh.tmp" "$CCMUT/tests/lib/zsh-expansion-guard.sh"
+  run_on "$CCMUT/tests/lib/zsh-expansion-guard.sh" 'echo ===X' CLAUDECODE=1
+  if [ "$DECISION" = "deny" ]; then ok "CC-M3: equals 除外を無効化すると Claude Code の echo ===X が deny になって赤になる"; else bad "CC-M3: 変異が効いていない: decision=[$DECISION]"; fi
+fi
+if rf_mutate "CC-M3b" 's/if \[ "\$is_claude_code" -eq 1 \] && \[ -n "\$hits" \]; then/if false; then/' "$EXP_TARGET" "$CCMUT/tests/lib/zsh-expansion-guard.sh"; then
+  run_on "$CCMUT/tests/lib/zsh-expansion-guard.sh" 'echo ===X $P' CLAUDECODE=1
+  if [ "$DECISION" = "deny" ]; then ok "CC-M3b: hits からの equals 除去を外すと Claude Code の echo ===X \$P が deny になって赤になる"; else bad "CC-M3b: 変異が効いていない: decision=[$DECISION] out=[$OUT]"; fi
+fi
+if rf_mutate "CC-M4" 's/has("model") | not/true/' "$EXP_TARGET" "$CCMUT/tests/lib/zsh-expansion-guard.sh"; then
+  run_on_extra "$CCMUT/tests/lib/zsh-expansion-guard.sh" 'echo ===X' '{"model":"codex"}' CLAUDECODE=1
+  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "CC-M4: model 除外を外すと Codex の echo ===X が素通しになって赤になる"; else bad "CC-M4: 変異が効いていない: decision=[$DECISION] out=[$OUT]"; fi
+fi
+if rf_mutate "CC-M5" 's/if \[ "\$is_claude_code" -eq 0 \]; then/if true; then/' "$EXP_TARGET" "$CCMUT/tests/lib/zsh-expansion-guard.sh"; then
+  run_on "$CCMUT/tests/lib/zsh-expansion-guard.sh" 'echo ===X $P' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
+  if [ "$DECISION" = "deny" ]; then ok "CC-M5: unavailable() の Claude Code 分岐を外すと echo ===X \$P (awk 失敗) が deny になって赤になる"; else bad "CC-M5: 変異が効いていない: decision=[$DECISION] out=[$OUT]"; fi
+fi
 
 echo
 if [ "$FAIL" -gt 0 ]; then

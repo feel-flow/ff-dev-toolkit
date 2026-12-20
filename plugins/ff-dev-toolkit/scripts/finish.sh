@@ -8,7 +8,7 @@
 #   finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gate-record <記録のパス>] [--merge-method squash|merge] [--ack-unchecked <owner/repo#N>] [--ack-post-merge <owner/repo#N> --ack-post-merge-reason <理由>]
 #   finish.sh security-record --body-file <パス> [--base <ref>]
 #   finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
-#   finish.sh cleanup [--dry-run] [--verbose] <PR番号>
+#   finish.sh cleanup [--dry-run] [--detach-base-worktree] [--verbose] <PR番号>
 #   finish.sh cleanup --sweep [--dry-run | --apply] [--fetch] [--base <ブランチ>] [--prune-worktrees] [--remove-worktrees] [--recovery-log <パス>] [--verbose]
 #   finish.sh knowledge-commit add    [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] <knowledge-commit.sh add の引数>
 #   finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <type>] [--force]
@@ -33,9 +33,8 @@
 #      本文の Issue 参照が Refs だけ・squash・conflict-commit・--subject / --body 省略の回は、既定値
 #      （件名 = PR タイトル + ` (#<PR番号>)`、本文 = PR 本文の可視行のうち Refs 参照を含む行）を組み立てて
 #      同じ検査を当て、MERGE_MESSAGE_SOURCE=default を出す（Issue `#3225`）
-#   2c. PR の変更ファイルがセキュリティに関わる（または判定できない）回は、PR 本文に専用セキュリティ
-#      ゲートの記録行（実施 / 未確認 / 未対応）があることを確かめ、無ければ止める（Issue `#2684`。
-#      `security_review=off` と該当なしは求めない）
+#   2c. 専用セキュリティゲートが必要なときは同じ差分の専用または代替レビューの完了を求める。
+#      要否・対象差分が判定不能なら停止する（明示的な off を除く）。
 #   2d. PR 本文に cross-model 未実施の記録（`REVIEW_INFRA_FAILURE` / 「cross-model 未実施」等）が
 #      ある回は、PR の head コミットより新しい再プローブの記録行
 #      （例: `再プローブ: PREFLIGHT=<verdict>（<タイムゾーン付き ISO 8601 時刻>）`）があることを
@@ -117,13 +116,12 @@
 #   POST_MERGE_HIT_COUNT=<件数>（パスが一致して判定した回。EXCLUDED は件数に入れない）
 #   POST_MERGE_GATE=no-closes|no-path|clear|acked|blocked
 #   以下は専用セキュリティゲートの記録（PR の変更ファイルを review-route.sh --files-from で分類する。
-#   API の一覧が上限 100 件に届いた回は git の差分で読み直す）:
+#   baseRefOid と headRefOid を固定し、共通祖先から先端までの差分を常に Git で読む）:
 #   SECURITY_SENSITIVE=yes|no|unknown  SECURITY_EVIDENCE=<path>（yes の根拠。繰り返し）
-#   SECURITY_UNKNOWN_REASON=<理由>（分類できなかった回。該当なしへ倒さず記録を求める）
+#   SECURITY_UNKNOWN_REASON=<理由>（分類できなかった回。明示的な off 以外は停止）
 #   SECURITY_RECORD_GATE=not-required|off|recorded|missing  SECURITY_RECORD=<一致した本文の行>（recorded のとき）
-#     記録として認めるのは PR 本文の可視行（フェンスと HTML コメントの外）で、行頭の `専用セキュリティゲート` の後に
-#     `:` / `：` が続き、値の頭（最初の括弧の前）が「実施」「未確認」「未対応」で終わる行（判定は
-#     scripts/lib/finish-precheck-security-record.sh）。「対象外」「未実施」「… を実行する（…）」は数えない
+#   SECURITY_REVIEW_GATE=dedicated|alternative|incomplete|unknown|not-required|off
+#     recorded は記録の存在だけを示す。incomplete / unknown ならマージ不可。Git で空を確定したら SECURITY_DIFF=empty。
 #   以下は PR 本文に cross-model 未実施の記録がある回だけ（未実施の記録が無い PR では 1 行も出ない）:
 #   CROSS_MODEL_SKIP_RECORD=<一致した未実施の記録行>
 #   CROSS_MODEL_REPROBE_GATE=fresh|missing|stale|invalid|unknown
@@ -191,8 +189,8 @@
 # security-record（PR 作成前の単体入口。Issue `#2875`）:
 #   PR 番号も GitHub（gh）も使わず、`--body-file <パス>` の本文と `--base <ref>`（省略時は
 #   WORKFLOW_TIER_BASE → origin/HEAD → origin/develop）からの git 差分（`<base>...HEAD`）に対して
-#   precheck と同じ関数（scripts/lib/finish-precheck-security-record.sh）で SECURITY_RECORD_GATE= を判定する。
-#   終了コード: 0 = recorded / not-required / off、1 = missing（理由と書き方の案内を stderr へ）、
+#   precheck と同じ関数（scripts/lib/finish-precheck-security-record.sh）で記録の有無（SECURITY_RECORD_GATE）と完了（SECURITY_REVIEW_GATE）を判定する。
+#   終了コード: 0 = dedicated / alternative / not-required / off、1 = incomplete / unknown（理由と書き方の案内を stderr へ）、
 #   2 = 判定不能・引数の誤り（ファイル不在・git 外など）。
 #
 # clean-gate（clean な detached worktree でゲートを実行し gate-record を返す 1 コマンド入口。Issue `#3074`）:
@@ -424,7 +422,7 @@ usage() {
 Usage: finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gate-record <記録のパス>] [--merge-method squash|merge] [--ack-unchecked <owner/repo#N>] [--ack-post-merge <owner/repo#N> --ack-post-merge-reason <理由>]
        finish.sh security-record --body-file <パス> [--base <ref>]
        finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
-       finish.sh cleanup [--dry-run] [--verbose] <PR番号>
+       finish.sh cleanup [--dry-run] [--detach-base-worktree] [--verbose] <PR番号>
        finish.sh cleanup --sweep [--dry-run | --apply] [--fetch] [--base <ブランチ>] [--prune-worktrees] [--remove-worktrees] [--recovery-log <パス>] [--verbose]
        finish.sh knowledge-commit add [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] --source ace|obs --id <ID> --summary <要約> [--category <c>] [--type <t>] -- <path>...
        finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <t>] [--force]
@@ -643,17 +641,17 @@ finish_file_pr() {
 # 結果が変わるので「有無」だけを載せる。
 pr_snapshot() { # stdin: gh pr view の JSON → stdout: 正規化した JSON
   jq -cS '{
-    state, isDraft, headRefName, headRefOid, baseRefName, isCrossRepository, title, body, additions, deletions,
+    state, isDraft, headRefName, headRefOid, baseRefName, baseRefOid, isCrossRepository, title, body, additions, deletions,
     closing: ([(.closingIssuesReferences // [])[].url] | sort),
     commits: [(.commits // [])[] | {oid, messageHeadline, messageBody}],
     files: ([(.files // [])[].path] | sort),
     has_checks: ((.statusCheckRollup // []) != [])
-  } + (if .ffCcrRest == true then {baseRefOid} else {} end)'
+  }'
 }
 
 # ── cleanup ────────────────────────────────────────────────────────────────────
 cmd_cleanup() {
-  local dry=() PR_NUMBER="" verbose=0 sweep_mode=0 sweep_args=() arg=""
+  local dry=() detach_base=() PR_NUMBER="" verbose=0 sweep_mode=0 sweep_args=() arg=""
   # 委譲前の前提崩れ（未実行）を委譲先の PARTIAL（一部実行済み。rc 2）と重ねない
   DIE_ENV_RC=1
   for arg in ${1+"$@"}; do
@@ -729,6 +727,7 @@ cmd_cleanup() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry=(--dry-run); shift ;;
+      --detach-base-worktree) detach_base=(--detach-base-worktree); shift ;;
       --verbose) verbose=1; shift ;;
       --github-input) [[ $# -ge 2 && -n "$2" ]] || usage; github_input="$2"; shift 2 ;;
       -h|--help) usage ;;
@@ -772,7 +771,7 @@ cmd_cleanup() {
   assert_bundled_shebang_lf "${plugin_root}/scripts/merge-cleanup.sh"
   local file_args=() rc=0
   [[ -z "$github_input" ]] || file_args=(--github-input "$github_input")
-  FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${plugin_root}/scripts/merge-cleanup.sh" ${dry[@]+"${dry[@]}"} ${file_args[@]+"${file_args[@]}"} "$PR_NUMBER" >"$log_file" 2>&1 || rc=$?
+  FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${plugin_root}/scripts/merge-cleanup.sh" ${dry[@]+"${dry[@]}"} ${detach_base[@]+"${detach_base[@]}"} ${file_args[@]+"${file_args[@]}"} "$PR_NUMBER" >"$log_file" 2>&1 || rc=$?
   # 成功時だけ要約する。失敗の回と、要約が見出しより前の警告を参照する回は全文を出す。
   local summary_file="${log_file}.summary" show_full=0
   if [[ "$verbose" -eq 1 || "$rc" -ne 0 ]]; then

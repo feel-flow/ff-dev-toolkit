@@ -101,7 +101,7 @@ archive_known_entry() { # <path>
       case "$tail" in "$first/report.md"|"$first/dismissals.json") [[ -f "$item" ]]; return $? ;; esac
       return 1 ;;
     integrated-report.md|.fixed-diff|review-evidence.json|.review-ac.json|.review-ac-context.txt|.review-carryover|.evidence-start.*.json|.evidence-results.*|.report-building.*|.ff-output.*) return 0 ;;
-    .delegation-state|.delegation-state/metadata|.delegation-state/manifest|.delegation-state/invocation|.delegation-state/unadopted) return 0 ;;
+    .delegation-state|.delegation-state/metadata|.delegation-state/manifest|.delegation-state/invocation|.delegation-state/unadopted|.delegation-state/external-results) return 0 ;;
     .review-in-flight)
       archive_error 'in-flight marker remains; verify the run has ended and remove its stale marker explicitly'; return 1 ;;
     .resume-cache|.resume-cache/last-inputs) return 0 ;;

@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # finish/verify.sh から呼ぶ、専用セキュリティゲートの記録の検査（Issue `#2684`）。
-# セキュリティに関わる変更（判定不能を含む）の PR は、本文に「専用セキュリティゲート: … 実施 / 未確認 / 未対応」
-# の行が無ければ precheck が止める。再現の入力は、記録が落ちたままマージされた実際の PR の形にそろえる
-# （変更ファイルが OAuth の検証で、本文に経路の行はあるがゲートの行が無い）。
-# 記録の無い fixture なので、止まらない回は rc 2（PRECHECK=undetermined）+ MERGE_COMMAND になる。
+# 専用または代替レビューの記録と対象差分を両入口で照合する。
+# 鮮度記録の無い fixture なので、止まらない回は rc 2（PRECHECK=undetermined）+ MERGE_COMMAND になる。
 
 _ff_sr_passed() { # rc 2 + undetermined + MERGE_COMMAND = この検査では止めていない（鮮度の記録不在の fixture）
   [ "$RC" -eq 2 ] && has_line "$OUT" "PRECHECK=undetermined" && has_text "$OUT" "MERGE_COMMAND_BEGIN" && ! has_line "$OUT" "PRECHECK=blocked"
 }
 _ff_sr_stopped() { # rc 1 + blocked + missing + MERGE_COMMAND なし
   [ "$RC" -eq 1 ] && has_line "$OUT" "PRECHECK=blocked" && has_line "$OUT" "SECURITY_RECORD_GATE=missing" \
-    && ! has_text "$OUT" "MERGE_COMMAND_BEGIN" && has_text "$ERR" "専用セキュリティゲートの記録行" \
+    && ! has_text "$OUT" "MERGE_COMMAND_BEGIN" && has_text "$ERR" "専用セキュリティゲート" \
     && has_text "$ERR" "未確認（<理由>）"
 }
 
@@ -19,233 +17,6 @@ _ff_finish_security_record_cases() {
   local auth_files='[{"path":"plugins/media/scripts/lib/oauth-browser.mjs"},{"path":"docs/a.md"}]'
   local route_line='経路: full（claude-code 4 観点 + codex-cli comprehensive-review）。Critical 0。'
   mkdir -p "$sr"
-
-  echo
-  echo "== R. 専用セキュリティゲートの記録 =="
-  # ── 該当 + 記録なし（OAuth の検証を変えて記録が落ちた PR の形）──
-  PR_FILES_JSON="$auth_files"
-  write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '## セルフレビュー結果' "$route_line")" '[]'
-  run_finish "$WORK" precheck 7
-  if _ff_sr_stopped && has_line "$OUT" "SECURITY_SENSITIVE=yes" \
-    && has_line "$OUT" "SECURITY_EVIDENCE=plugins/media/scripts/lib/oauth-browser.mjs" && ! has_line "$OUT" "SECURITY_EVIDENCE=docs/a.md" \
-    && has_text "$ERR" "根拠: plugins/media/scripts/lib/oauth-browser.mjs" && has_text "$ERR" "MULTI_AGENT_SECURITY_REVIEW=off"; then
-    ok "R1: セキュリティに関わる変更で本文に記録行が無い PR は rc 1 で止め、根拠の path と書く形を出す（記録が落ちた実 PR の形）"
-  else
-    bad "R1: 記録の無い該当 PR で止まっていない（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── 主担当 claude-code（ゲート security-review）の回だけ、/security-review の委譲の形を次の一手に出す ──
-  # Skill で直接呼ぶとスキルの「最終応答はレポートだけ」の指定でターンが閉じ、記録と再実行の手前で止まる
-  CLAUDECODE=1 CODEX_THREAD_ID='' GROK_AGENT='' ANTIGRAVITY_AGENT='' run_finish "$WORK" precheck 7
-  if _ff_sr_stopped && has_text "$ERR" "Skill で直接呼ばず" && has_text "$ERR" "サブエージェント" \
-    && has_text "$ERR" "diff origin/HEAD...HEAD" && has_text "$ERR" "同じターンで結果の行を本文へ書いて再実行へ進む" \
-    && has_text "$ERR" "絶対パスで読ませ" && has_text "$ERR" "review-route.sh --git --base <base>"; then
-    ok "R1b: 主担当 claude-code の回は、/security-review をサブエージェントへ委譲して同じターンで記録・再実行する形を出す"
-  else
-    bad "R1b: 主担当 claude-code の回に委譲の形が出ていない（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  CLAUDECODE='' CODEX_THREAD_ID='' GROK_AGENT=1 GROK_SUBAGENTS='' ANTIGRAVITY_AGENT='' run_finish "$WORK" precheck 7
-  if _ff_sr_stopped && ! has_text "$ERR" "Skill で直接呼ばず"; then
-    ok "R1c: 主担当 grok-cli の回は、Claude のサブエージェントへの委譲を案内しない（止める判定は同じ）"
-  else
-    bad "R1c: 主担当 grok-cli の回の次の一手が違う（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── 記録として認める形 ──
-  for line in \
-    '- 専用セキュリティゲート: /security-review 実施（指摘 0 件）' \
-    '- 専用セキュリティゲート: Codex Security security-diff-scan 実施（指摘 1 件 → 修正済み）' \
-    '専用セキュリティゲート: grok-cli セッション内レビュー実施（指摘 0 件）' \
-    '- **専用セキュリティゲート**：未確認（glob の誤検知と判断: checkout は git の checkout）' \
-    '- 専用セキュリティゲート: 未対応（主担当 unknown。根拠: x）'; do
-    write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$route_line" "$line")" '[]'
-    run_finish "$WORK" precheck 7
-    if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=recorded" && has_line "$OUT" "SECURITY_RECORD=${line}"; then
-      ok "R2: 記録行「${line}」は認めて、この検査では止めない"
-    else
-      bad "R2: 記録行「${line}」を認めていない（rc=${RC}）: ${OUT} / ${ERR}"
-    fi
-  done
-
-  # ── 記録として認めない形 ──
-  for line in \
-    '- 専用セキュリティゲート: 対象外（該当変更なし）' \
-    '- 専用セキュリティゲート: /security-review を実行する（根拠: plugins/media/scripts/lib/oauth-browser.mjs）' \
-    '- 専用セキュリティゲートを実施（指摘 0 件）' \
-    '- 専用セキュリティゲート: 指摘 0 件' \
-    '<!-- 専用セキュリティゲート: /security-review 実施（指摘 N 件） -->' \
-    '- 専用セキュリティゲート: 対象外（docs のみのため実施せず）' \
-    '- 専用セキュリティゲート: 未実施（時間切れ）' \
-    '- 専用セキュリティゲート: 実施しない（対象外と判断）' \
-    '- 専用セキュリティゲート: /security-review を実施する' \
-    '- 専用セキュリティゲート: 実施予定' \
-    '- 専用セキュリティゲート: /security-review を実行する（根拠: src/auth/未確認.ts）' \
-    'precheck が `専用セキュリティゲート: … 実施` の行を確かめる' \
-    '書く形の例 `専用セキュリティゲート: /security-review 実施（指摘 N 件）`'; do
-    write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$route_line" "$line")" '[]'
-    run_finish "$WORK" precheck 7
-    if _ff_sr_stopped && ! has_line "$OUT" "SECURITY_RECORD="; then
-      ok "R3: 「${line}」は記録に数えず止める"
-    else
-      bad "R3: 「${line}」を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
-    fi
-  done
-  body="$(printf '%s\n' "Closes #${PRN}" '' '```text' '専用セキュリティゲート: /security-review 実施（指摘 0 件）' '```')"
-  write_pr_json "$body" '[]'
-  run_finish "$WORK" precheck 7
-  if _ff_sr_stopped; then
-    ok "R3b: フェンスの中の記入例は記録に数えない"
-  else
-    bad "R3b: フェンスの中の行を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  # 引用の中のフェンス（可視行の抽出は `> ` 付きのフェンスを認識しない）と、引用の中の行
-  body="$(printf '%s\n' "Closes #${PRN}" '' '> ```text' '> 専用セキュリティゲート: /security-review 実施（指摘 N 件）' '> ```')"
-  write_pr_json "$body" '[]'
-  run_finish "$WORK" precheck 7
-  if _ff_sr_stopped; then
-    ok "R3d: 引用の中のフェンスに置いた記入例は記録に数えない"
-  else
-    bad "R3d: 引用の中のフェンスの行を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  # 記録行の後ろに長い本文が続く PR（パイプのバッファ 64KB を超える）。最初の一致で読むのをやめると
-  # 上流が SIGPIPE で落ち、pipefail で一致を失う
-  body="$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: /security-review 実施（指摘 0 件）'
-    i=0; while [ "$i" -lt 1500 ]; do printf '| 行 %d | 本文を長くするための説明の文字列を並べる |\n' "$i"; i=$((i + 1)); done)"
-  local body_bytes
-  body_bytes="$(printf '%s' "$body" | wc -c | tr -d ' ')"
-  write_pr_json "$body" '[]'
-  run_finish "$WORK" precheck 7
-  if [ "$body_bytes" -gt 65536 ] && _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=recorded"; then
-    ok "R2b: 記録行の後ろに 64KB を超える本文が続いても記録を落とさない（本文 ${body_bytes} B）"
-  else
-    bad "R2b: 長い本文で記録を落としている（本文 ${body_bytes} B、rc=${RC}）: $(printf '%s\n' "$OUT" | grep '^SECURITY_') / ${ERR}"
-  fi
-  # CRLF の本文（GitHub の Web 編集）でも同じ行を認める
-  write_pr_json "$(printf 'Closes #%s\r\n\r\n- 専用セキュリティゲート: /security-review 実施（指摘 0 件）\r\n' "$PRN")" '[]'
-  run_finish "$WORK" precheck 7
-  if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=recorded"; then
-    ok "R3c: CRLF の本文の記録行も認める"
-  else
-    bad "R3c: CRLF の本文で記録行を落としている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── 該当なし・無効化 ──
-  PR_FILES_JSON='[{"path":"x.txt"},{"path":"docs/a.md"}]'
-  write_pr_json "Closes #${PRN}" '[]'
-  run_finish "$WORK" precheck 7
-  if _ff_sr_passed && has_line "$OUT" "SECURITY_SENSITIVE=no" && has_line "$OUT" "SECURITY_RECORD_GATE=not-required" \
-    && ! has_line "$OUT" "SECURITY_EVIDENCE="; then
-    ok "R4: 該当しない変更は記録行が無くても止めない"
-  else
-    bad "R4: 該当しない変更で記録を求めている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  PR_FILES_JSON="$auth_files"
-  write_pr_json "Closes #${PRN}" '[]'
-  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
-  if _ff_sr_passed && has_line "$OUT" "SECURITY_SENSITIVE=yes" && has_line "$OUT" "SECURITY_RECORD_GATE=off"; then
-    ok "R5: security_review=off（env）の導入先は記録を求めない（判定と根拠は出す）"
-  else
-    bad "R5: off で記録を求めている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  if command -v yq >/dev/null 2>&1; then
-    printf '%s\n' 'review:' '  security_review: "off"' >"$sr/off.yaml"
-    MULTI_AGENT_CONFIG="$sr/off.yaml" run_finish "$WORK" precheck 7
-    if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=off"; then
-      ok "R5b: プロジェクト設定の review.security_review: \"off\" でも記録を求めない"
-    else
-      bad "R5b: プロジェクト設定の off が効いていない（rc=${RC}）: ${OUT} / ${ERR}"
-    fi
-  else
-    echo "  - R5b: yq が無い環境なので省略（設定の読み取りは security-review-gate suite が固定する）"
-  fi
-
-  # ── 判定不能は該当なしへ倒さない ──
-  MULTI_AGENT_CONFIG="$sr/absent.yaml" run_finish "$WORK" precheck 7
-  if _ff_sr_stopped && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_text "$ERR" "判定できません" \
-    && has_line "$OUT" "SECURITY_UNKNOWN_REASON=判定不能: MULTI_AGENT_CONFIG の設定ファイルがありません"; then
-    ok "R6: 設定を読めない（明示した設定ファイルが無い）回は unknown として記録を求める"
-  else
-    bad "R6: 設定を読めない回を素通りさせている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  local keep_head="$HEAD_OID"
-  PR_FILES_JSON="$(jq -cn '[range(0;100) | {path: "decoy/\(.).txt"}]')"
-  HEAD_OID="$(printf '%040d' 7)"
-  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
-  HEAD_OID="$keep_head"
-  run_finish "$WORK" precheck 7
-  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing" \
-    && has_text "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルを読めません" && has_text "$ERR" "git fetch origin develop"; then
-    ok "R6b: 100 件の一覧で差分を読み直せない回は unknown として記録を求める（一覧の 100 件で判定しない）"
-  else
-    bad "R6b: 読めない変更ファイルを該当なしへ倒している（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  HEAD_OID="$(printf '%040d' 7)"
-  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未確認（変更ファイルを読めない）')" '[]'
-  HEAD_OID="$keep_head"
-  run_finish "$WORK" precheck 7
-  if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=recorded" && ! has_line "$OUT" "PRECHECK=blocked"; then
-    ok "R6c: unknown の回も「未確認（理由）」の記録で通る"
-  else
-    bad "R6c: unknown の回に記録の逃げ道が無い（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  HEAD_OID="$(printf '%040d' 7)"
-  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
-  HEAD_OID="$keep_head"
-  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
-  if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=off" && ! has_line "$OUT" "PRECHECK=blocked" \
-    && has_text "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルを読めません" && ! has_text "$ERR" "変更ファイル"; then
-    ok "R6d: 変更ファイルを読めない回も security_review=off は効く"
-  else
-    bad "R6d: 読めない回に off を無視している（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # 変更 0 件（API の一覧が空で、git の差分も空）は該当なしへ倒さない
-  HEAD_OID="$BASE_OID"
-  PR_FILES_JSON='[]'
-  PR_HEAD_REF="develop" write_pr_json "Closes #${PRN}" '[]'
-  HEAD_OID="$keep_head"
-  run_finish "$WORK" precheck 7
-  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルが 0 件です" \
-    && has_line "$OUT" "SECURITY_RECORD_GATE=missing"; then
-    ok "R6e: 変更ファイルが 0 件の回は unknown として記録を求める"
-  else
-    bad "R6e: 変更 0 件を該当なしへ倒している（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── API の上限（100 件）で切れた一覧は git の差分で読み直す ──
-  # fixture の差分（origin/develop...HEAD）は x.txt だけ。x.txt を該当パターンに足し、一覧の 100 件には無い
-  PR_FILES_JSON="$(jq -cn '[range(0;100) | {path: "decoy/\(.).txt"}]')"
-  write_pr_json "Closes #${PRN}" '[]'
-  MULTI_AGENT_SECURITY_GLOB_EXTRA='x.txt' run_finish "$WORK" precheck 7
-  if _ff_sr_stopped && has_line "$OUT" "SECURITY_SENSITIVE=yes" && has_line "$OUT" "SECURITY_EVIDENCE=x.txt"; then
-    ok "R7: API の一覧が 100 件の回は git の差分で読み直し、101 件目以降の該当で記録を求める"
-  else
-    bad "R7: 切り詰めの回に該当を落としている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-  PR_FILES_JSON="$(jq -cn '[range(0;99) | {path: "decoy/\(.).txt"}]')"
-  write_pr_json "Closes #${PRN}" '[]'
-  MULTI_AGENT_SECURITY_GLOB_EXTRA='x.txt' run_finish "$WORK" precheck 7
-  if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=not-required"; then
-    ok "R7b: 対照: 99 件（上限未満）の一覧は全件として読み、git の差分を足さない"
-  else
-    bad "R7b: 上限未満の一覧で git の差分を読んでいる（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── 停止理由の先着 ──
-  PR_FILES_JSON="$auth_files"
-  write_pr_json "Closes #${PRN}" '[]'
-  printf '%s\n' '# 背景' '- [ ] まだ' >"$sr/unchecked.md"
-  STUB_ISSUE_BODY_FILE="$sr/unchecked.md" run_finish "$WORK" precheck 7
-  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_RECORD_GATE=missing" && has_text "$ERR" "未チェックの受け入れ条件" \
-    && has_text "$ERR" "／さらにセキュリティに関わる変更"; then
-    ok "R8: 先に決まった停止理由（未チェック AC）を上書きせず、記録の欠落を併記する（1 回の再実行で両方を直せる）"
-  else
-    bad "R8: 停止理由の先着が崩れている（rc=${RC}）: ${OUT} / ${ERR}"
-  fi
-
-  # ── R9〜R14: PR 作成前の単体入口（finish.sh security-record。Issue `#2875`） ──
-  echo
-  echo "== R-CLI. PR 作成前の専用セキュリティゲート記録確認（finish.sh security-record） =="
   local sr_origin="$sr/cli-origin.git" sr_work="$sr/cli-work" sr_body="$sr/body.md"
   local sr_auth_head="" sr_plain_head="" sr_base_oid=""
   local keep_head2="$HEAD_OID" keep_base2="$BASE_OID" keep_head_ref2="${PR_HEAD_REF:-}"
@@ -273,8 +44,242 @@ _ff_finish_security_record_cases() {
   sr_auth_head="$(g -C "$sr_work" rev-parse 'feature/#7-sr-auth')"
   sr_plain_head="$(g -C "$sr_work" rev-parse 'feature/#7-sr-plain')"
 
+  HEAD_OID="$sr_auth_head"
+  BASE_OID="$sr_base_oid"
+  PR_HEAD_REF='feature/#7-sr-auth'
+  local origin_line="- セキュリティレビュー比較元: $BASE_OID"
+  local done_line="- 専用セキュリティゲート: /security-review 実施（指摘 0 件、HEAD ${HEAD_OID}）"
+  local skipped="- 専用セキュリティゲート: 未確認（開始不能）"
+  local fallback="- 代替セキュリティレビュー: 読み取り専用サブエージェント 実施（指摘 1 件、HEAD ${HEAD_OID}）"
+
+  echo
+  echo "== R. 専用セキュリティゲートの記録 =="
+  # ── 該当 + 記録なし（OAuth の検証を変えて記録が落ちた PR の形）──
+  PR_FILES_JSON="$auth_files"
+  write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '## セルフレビュー結果' "$route_line")" '[]'
+  run_finish "$sr_work" precheck 7
+  if _ff_sr_stopped && has_line "$OUT" "SECURITY_SENSITIVE=yes" \
+    && has_line "$OUT" "SECURITY_EVIDENCE=plugins/media/scripts/lib/oauth-browser.mjs" && ! has_line "$OUT" "SECURITY_EVIDENCE=docs/a.md" \
+    && has_text "$ERR" "根拠: plugins/media/scripts/lib/oauth-browser.mjs" && has_text "$ERR" "代替セキュリティレビュー"; then
+    ok "R1: セキュリティに関わる変更で本文に記録行が無い PR は rc 1 で止め、根拠の path と書く形を出す（記録が落ちた実 PR の形）"
+  else
+    bad "R1: 記録の無い該当 PR で止まっていない（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  # ── 主担当 claude-code（ゲート security-review）の回だけ、/security-review の委譲の形を次の一手に出す ──
+  # Skill で直接呼ぶとスキルの「最終応答はレポートだけ」の指定でターンが閉じ、記録と再実行の手前で止まる
+  CLAUDECODE=1 CODEX_THREAD_ID='' GROK_AGENT='' ANTIGRAVITY_AGENT='' run_finish "$sr_work" precheck 7
+  if _ff_sr_stopped && has_text "$ERR" "Skill で直接呼ばず" && has_text "$ERR" "サブエージェント" \
+    && has_text "$ERR" "diff origin/HEAD...HEAD" && has_text "$ERR" "同じターンで結果の行を本文へ書いて再実行へ進む" \
+    && has_text "$ERR" "絶対パスで読ませ" && has_text "$ERR" "review-route.sh --git --base <base>"; then
+    ok "R1b: 主担当 claude-code の回は、/security-review をサブエージェントへ委譲して同じターンで記録・再実行する形を出す"
+  else
+    bad "R1b: 主担当 claude-code の回に委譲の形が出ていない（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  CLAUDECODE='' CODEX_THREAD_ID='' GROK_AGENT=1 GROK_SUBAGENTS='' ANTIGRAVITY_AGENT='' run_finish "$sr_work" precheck 7
+  if _ff_sr_stopped && ! has_text "$ERR" "Skill で直接呼ばず"; then
+    ok "R1c: 主担当 grok-cli の回は、Claude のサブエージェントへの委譲を案内しない（止める判定は同じ）"
+  else
+    bad "R1c: 主担当 grok-cli の回の次の一手が違う（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  # ── 記録として認める形 ──
+  for line in "$done_line" \
+    "- 専用セキュリティゲート: Codex Security security-diff-scan 実施（指摘 1 件、HEAD ${HEAD_OID}）" \
+    "専用セキュリティゲート: grok-cli セッション内レビュー実施（指摘 0 件、HEAD ${HEAD_OID}）" \
+    "- **専用セキュリティゲート**：antigravity-cli セッション内レビュー実施（指摘 0 件、HEAD ${HEAD_OID}）"; do
+    write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$route_line" "$line" "$origin_line")" '[]'
+    run_finish "$sr_work" precheck 7
+    if _ff_sr_passed && has_line "$OUT" "SECURITY_REVIEW_GATE=dedicated" && has_line "$OUT" "SECURITY_RECORD_GATE=recorded" && has_line "$OUT" "SECURITY_RECORD=${line}"; then
+      ok "R2: 記録行「${line}」は認めて、この検査では止めない"
+    else
+      bad "R2: 記録行「${line}」を認めていない（rc=${RC}）: ${OUT} / ${ERR}"
+    fi
+  done
+
+  # ── 記録として認めない形 ──
+  for line in \
+    '- 専用セキュリティゲート: 対象外（該当変更なし）' \
+    '- 専用セキュリティゲート: /security-review を実行する（根拠: plugins/media/scripts/lib/oauth-browser.mjs）' \
+    '- 専用セキュリティゲートを実施（指摘 0 件）' \
+    '- 専用セキュリティゲート: 指摘 0 件' \
+    '<!-- 専用セキュリティゲート: /security-review 実施（指摘 N 件） -->' \
+    '- 専用セキュリティゲート: 対象外（docs のみのため実施せず）' \
+    '- 専用セキュリティゲート: 未実施（時間切れ）' \
+    '- 専用セキュリティゲート: 実施しない（対象外と判断）' \
+    '- 専用セキュリティゲート: /security-review を実施する' \
+    '- 専用セキュリティゲート: 実施予定' \
+    '- 専用セキュリティゲート: /security-review を実行する（根拠: src/auth/未確認.ts）' \
+    'precheck が `専用セキュリティゲート: … 実施` の行を確かめる' \
+    '書く形の例 `専用セキュリティゲート: /security-review 実施（指摘 N 件）`'; do
+    write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$route_line" "$line")" '[]'
+    run_finish "$sr_work" precheck 7
+    if _ff_sr_stopped && ! has_line "$OUT" "SECURITY_RECORD="; then
+      ok "R3: 「${line}」は記録に数えず止める"
+    else
+      bad "R3: 「${line}」を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
+    fi
+  done
+  body="$(printf '%s\n' "Closes #${PRN}" '' '```text' '専用セキュリティゲート: /security-review 実施（指摘 0 件）' '```')"
+  write_pr_json "$body" '[]'
+  run_finish "$sr_work" precheck 7
+  if _ff_sr_stopped; then
+    ok "R3b: フェンスの中の記入例は記録に数えない"
+  else
+    bad "R3b: フェンスの中の行を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  # 引用の中のフェンス（可視行の抽出は `> ` 付きのフェンスを認識しない）と、引用の中の行
+  body="$(printf '%s\n' "Closes #${PRN}" '' '> ```text' '> 専用セキュリティゲート: /security-review 実施（指摘 N 件）' '> ```')"
+  write_pr_json "$body" '[]'
+  run_finish "$sr_work" precheck 7
+  if _ff_sr_stopped; then
+    ok "R3d: 引用の中のフェンスに置いた記入例は記録に数えない"
+  else
+    bad "R3d: 引用の中のフェンスの行を記録として通している（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  # 記録行の後ろに長い本文が続く PR（パイプのバッファ 64KB を超える）。最初の一致で読むのをやめると
+  # 上流が SIGPIPE で落ち、pipefail で一致を失う
+  body="$(printf '%s\n' "Closes #${PRN}" '' "$origin_line" "$done_line"
+    i=0; while [ "$i" -lt 1500 ]; do printf '| 行 %d | 本文を長くするための説明の文字列を並べる |\n' "$i"; i=$((i + 1)); done)"
+  local body_bytes
+  body_bytes="$(printf '%s' "$body" | wc -c | tr -d ' ')"
+  write_pr_json "$body" '[]'
+  run_finish "$sr_work" precheck 7
+  if [ "$body_bytes" -gt 65536 ] && _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=recorded"; then
+    ok "R2b: 記録行の後ろに 64KB を超える本文が続いても記録を落とさない（本文 ${body_bytes} B）"
+  else
+    bad "R2b: 長い本文で記録を落としている（本文 ${body_bytes} B、rc=${RC}）: $(printf '%s\n' "$OUT" | grep '^SECURITY_') / ${ERR}"
+  fi
+  # CRLF の本文（GitHub の Web 編集）でも同じ行を認める
+  write_pr_json "$(printf 'Closes #%s\r\n\r\n%s\r\n%s\r\n' "$PRN" "$done_line" "$origin_line")" '[]'
+  run_finish "$sr_work" precheck 7
+  if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=recorded"; then
+    ok "R3c: CRLF の本文の記録行も認める"
+  else
+    bad "R3c: CRLF の本文で記録行を落としている（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  # ── 該当なし・無効化 ──
+  HEAD_OID="$sr_plain_head"
+  PR_HEAD_REF='feature/#7-sr-plain'
+  PR_FILES_JSON='[{"path":"x.txt"},{"path":"docs/a.md"}]'
+  write_pr_json "Closes #${PRN}" '[]'
+  run_finish "$sr_work" precheck 7
+  if _ff_sr_passed && has_line "$OUT" "SECURITY_SENSITIVE=no" && has_line "$OUT" "SECURITY_RECORD_GATE=not-required" \
+    && ! has_line "$OUT" "SECURITY_EVIDENCE="; then
+    ok "R4: 該当しない変更は記録行が無くても止めない"
+  else
+    bad "R4: 該当しない変更で記録を求めている（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  HEAD_OID="$sr_auth_head"
+  PR_HEAD_REF='feature/#7-sr-auth'
+  PR_FILES_JSON="$auth_files"
+  write_pr_json "Closes #${PRN}" '[]'
+  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$sr_work" precheck 7
+  if _ff_sr_passed && has_line "$OUT" "SECURITY_SENSITIVE=yes" && has_line "$OUT" "SECURITY_RECORD_GATE=off"; then
+    ok "R5: security_review=off（env）の導入先は記録を求めない（判定と根拠は出す）"
+  else
+    bad "R5: off で記録を求めている（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  if command -v yq >/dev/null 2>&1; then
+    printf '%s\n' 'review:' '  security_review: "off"' >"$sr/off.yaml"
+    MULTI_AGENT_CONFIG="$sr/off.yaml" run_finish "$sr_work" precheck 7
+    if _ff_sr_passed && has_line "$OUT" "SECURITY_RECORD_GATE=off"; then
+      ok "R5b: プロジェクト設定の review.security_review: \"off\" でも記録を求めない"
+    else
+      bad "R5b: プロジェクト設定の off が効いていない（rc=${RC}）: ${OUT} / ${ERR}"
+    fi
+  else
+    echo "  - R5b: yq が無い環境なので省略（設定の読み取りは security-review-gate suite が固定する）"
+  fi
+
+  # ── 判定不能は該当なしへ倒さない ──
+  MULTI_AGENT_CONFIG="$sr/absent.yaml" run_finish "$sr_work" precheck 7
+  if has_line "$OUT" "PRECHECK=blocked" && has_line "$OUT" "SECURITY_REVIEW_GATE=unknown" && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_text "$ERR" "判定できません" \
+    && has_line "$OUT" "SECURITY_UNKNOWN_REASON=判定不能: MULTI_AGENT_CONFIG の設定ファイルがありません"; then
+    ok "R6: 設定を読めない（明示した設定ファイルが無い）回は unknown で停止する"
+  else
+    bad "R6: 設定を読めない回を素通りさせている（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  local keep_head="$HEAD_OID"
+  PR_FILES_JSON="$(jq -cn '[range(0;100) | {path: "decoy/\(.).txt"}]')"
+  HEAD_OID="$(printf '%040d' 7)"
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
+  HEAD_OID="$keep_head"
+  run_finish "$sr_work" precheck 7
+  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing" \
+    && has_text "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルを読めません" && has_text "$ERR" "git fetch origin develop"; then
+    ok "R6b: 100 件の一覧で差分を読み直せない回は unknown で停止する（一覧の 100 件で判定しない）"
+  else
+    bad "R6b: 読めない変更ファイルを該当なしへ倒している（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  HEAD_OID="$(printf '%040d' 7)"
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未確認（変更ファイルを読めない）')" '[]'
+  HEAD_OID="$keep_head"
+  run_finish "$sr_work" precheck 7
+  if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=recorded" && has_line "$OUT" "PRECHECK=blocked" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
+    ok "R6c: unknown は記録があっても止まる"
+  else
+    bad "R6c: unknown の回が通った（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  HEAD_OID="$(printf '%040d' 7)"
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
+  HEAD_OID="$keep_head"
+  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$sr_work" precheck 7
+  if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=off" && ! has_line "$OUT" "PRECHECK=blocked" \
+    && has_text "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルを読めません" && ! has_text "$ERR" "変更ファイル"; then
+    ok "R6d: 変更ファイルを読めない回も security_review=off は効く"
+  else
+    bad "R6d: 読めない回に off を無視している（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  BASE_OID="" write_pr_json "Closes #${PRN}" '[]'
+  run_finish "$sr_work" precheck 7
+  if has_line "$OUT" "SECURITY_REVIEW_GATE=unknown" && has_line "$OUT" "PRECHECK=blocked" \
+    && has_text "$ERR" "先に baseRefOid と headRefOid" && ! has_text "$ERR" "先に git fetch"; then
+    ok "R6d2: 比較元が空なら PR 情報の再取得を案内する"
+  else
+    bad "R6d2: 比較元欠落の案内が違う（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  # 空の API 一覧だけでは免除しない。Git でも変更なしなら免除。
+  PR_FILES_JSON='[]'
+  HEAD_OID="$BASE_OID" PR_HEAD_REF="develop" write_pr_json "Closes #${PRN}" '[]'
+  run_finish "$sr_work" precheck 7
+  if has_line "$OUT" "SECURITY_DIFF=empty" && has_line "$OUT" "SECURITY_REVIEW_GATE=not-required"; then
+    ok "R6e: Git で確定した変更 0 件は記録不要"
+  else
+    bad "R6e: 変更 0 件の判定が違う: ${OUT} / ${ERR}"
+  fi
+  local count
+  for count in 0 99 100; do
+    PR_FILES_JSON="$(jq -cn --argjson n "$count" '[range(0;$n) | {path: "decoy/\(.).txt"}]')"
+    write_pr_json "Closes #${PRN}" '[]'
+    run_finish "$sr_work" precheck 7
+    if _ff_sr_stopped && has_line "$OUT" "SECURITY_EVIDENCE=plugins/media/scripts/lib/oauth-browser.mjs"; then
+      ok "R7: API $count 件でも Git の変更ファイルを使う"
+    else
+      bad "R7: API $count 件で差分の該当を落とした: ${OUT} / ${ERR}"
+    fi
+  done
+
+  # ── 停止理由の先着 ──
+  PR_FILES_JSON="$auth_files"
+  write_pr_json "Closes #${PRN}" '[]'
+  printf '%s\n' '# 背景' '- [ ] まだ' >"$sr/unchecked.md"
+  STUB_ISSUE_BODY_FILE="$sr/unchecked.md" run_finish "$sr_work" precheck 7
+  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_RECORD_GATE=missing" && has_text "$ERR" "未チェックの受け入れ条件" \
+    && has_text "$ERR" "／さらにセキュリティに関わる変更"; then
+    ok "R8: 先に決まった停止理由（未チェック AC）を上書きせず、記録の欠落を併記する（1 回の再実行で両方を直せる）"
+  else
+    bad "R8: 停止理由の先着が崩れている（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
+  # ── R9〜R14: PR 作成前の単体入口（finish.sh security-record。Issue `#2875`） ──
+  echo
+  echo "== R-CLI. PR 作成前の専用セキュリティゲート記録確認（finish.sh security-record） =="
   _ff_sr_extract() {
-    printf '%s\n' "$1" | awk '/^SECURITY_(SENSITIVE|EVIDENCE|RECORD_GATE|RECORD)=/ { print }'
+    printf '%s\n' "$1" | awk '/^SECURITY_(SENSITIVE|EVIDENCE|RECORD_GATE|REVIEW_GATE|RECORD)=/ { print }'
   }
 
   # R9: gh も jq も使わず PR 番号なしで判定できる
@@ -296,28 +301,58 @@ _ff_finish_security_record_cases() {
   BASE_OID="$sr_base_oid"
   PR_HEAD_REF='feature/#7-sr-auth'
   PR_FILES_JSON="$auth_files"
-  for case_label in recorded_exec recorded_unverified recorded_unsupported missing_plan missing_fence missing_comment missing_quote_fence missing_not_done; do
+  local outcome pre_rc
+  for case_label in dedicated alternative claude missing reason unsupported plan test_only no_reason blank template code_template list_fence old_head old_alt wrong_base no_base duplicate conflict tab_conflict legacy_conflict fence comment code html inline quote count fake_empty; do
+    outcome=incomplete
     case "$case_label" in
-      recorded_exec) case_body="$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: /security-review 実施（指摘 0 件）')" ;;
-      recorded_unverified) case_body="$(printf '%s\n' "Closes #${PRN}" '' '- **専用セキュリティゲート**：未確認（理由あり）')" ;;
-      recorded_unsupported) case_body="$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未対応（主担当 unknown）')" ;;
-      missing_plan) case_body="$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: /security-review を実行する（根拠: plugins/media/scripts/lib/oauth-browser.mjs）')" ;;
-      missing_fence) case_body="$(printf '%s\n' "Closes #${PRN}" '' '```text' '専用セキュリティゲート: /security-review 実施（指摘 0 件）' '```')" ;;
-      missing_comment) case_body="$(printf '%s\n' "Closes #${PRN}" '' '<!-- 専用セキュリティゲート: /security-review 実施（指摘 0 件） -->')" ;;
-      missing_quote_fence) case_body="$(printf '%s\n' "Closes #${PRN}" '' '> ```text' '> 専用セキュリティゲート: /security-review 実施（指摘 0 件）' '> ```')" ;;
-      missing_not_done) case_body="$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未実施（時間切れ）')" ;;
+      dedicated) case_body="$done_line"; outcome=dedicated ;;
+      alternative) case_body="$skipped"$'\n'"$fallback"; outcome=alternative ;;
+      claude) case_body="$skipped"$'\n'"${fallback/読み取り専用サブエージェント//security-review}"; outcome=alternative ;;
+      missing) case_body="" ;;
+      reason) case_body="$skipped" ;;
+      unsupported) case_body="${skipped/未確認/未対応}" ;;
+      plan) case_body="$skipped"$'\n'"${fallback/実施/実施予定}" ;;
+      test_only) case_body="$skipped"$'\n'"${fallback/読み取り専用サブエージェント/機能テスト}" ;;
+      no_reason) case_body="$fallback" ;;
+      blank) case_body="${skipped/開始不能/　}"$'\n'"$fallback" ;;
+      template) case_body="${skipped/開始不能/<理由>}"$'\n'"$fallback" ;;
+      code_template) case_body='- 専用セキュリティゲート: 未確認（`<理由>`）'$'\n'"$fallback" ;;
+      list_fence) case_body='- ~~~markdown'$'\n'"  $done_line"$'\n  ~~~' ;;
+      old_head) case_body="${done_line/$HEAD_OID/$BASE_OID}" ;;
+      old_alt) case_body="$skipped"$'\n'"${fallback/$HEAD_OID/$BASE_OID}" ;;
+      wrong_base|no_base) case_body="$done_line" ;;
+      duplicate) case_body="$done_line"$'\n'"$origin_line" ;;
+      conflict) case_body="$done_line"$'\n'"$skipped"$'\n'"$fallback" ;;
+      tab_conflict) case_body="$done_line"$'\n-\t専用セキュリティゲート: 未対応（担当不明）' ;;
+      legacy_conflict) case_body="$done_line"$'\n- ✅ 専用セキュリティゲート: 未確認（担当不明）' ;;
+      fence) case_body='~~~text'$'\n'"$done_line"$'\n~~~' ;;
+      comment) case_body='<!--'$'\n'"$done_line"$'\n-->' ;;
+      html) case_body='<pre>'$'\n'"$done_line"$'\n</pre>' ;;
+      code) case_body="    $done_line" ;;
+      inline) case_body='例 `a'$'\n'"$done_line"$'\n''b`' ;;
+      quote) case_body="> $done_line" ;;
+      count) case_body="${done_line/0 件/-1 件}" ;;
+      fake_empty) case_body="${skipped/開始不能/変更 0 件}" ;;
     esac
+    case "$case_label" in
+      wrong_base) case_body="$case_body"$'\n'"${origin_line/$BASE_OID/$HEAD_OID}" ;;
+      no_base) ;;
+      *) case_body="$case_body"$'\n'"$origin_line" ;;
+    esac
+    case_body="Closes #${PRN}"$'\n\n'"$case_body"
     printf '%s\n' "$case_body" >"$sr_body"
     write_pr_json "$case_body" '[]'
     run_finish "$sr_work" precheck 7
-    pre_out="$OUT"
+    pre_out="$OUT"; pre_rc="$RC"
     run_finish "$sr_work" security-record --body-file "$sr_body" --base origin/develop
     cli_out="$OUT"; cli_rc="$RC"
     pre_fields="$(_ff_sr_extract "$pre_out")"
     cli_fields="$(_ff_sr_extract "$cli_out")"
     local expect_rc=1
-    case "$case_label" in recorded_*) expect_rc=0 ;; esac
-    if [ "$cli_rc" -eq "$expect_rc" ] && [ -n "$pre_fields" ] && [ "$pre_fields" = "$cli_fields" ]; then
+    if [ "$outcome" != incomplete ]; then expect_rc=0; fi
+    if [ "$cli_rc" -eq "$expect_rc" ] && has_line "$cli_out" "SECURITY_REVIEW_GATE=$outcome" \
+      && { { [ "$expect_rc" -eq 0 ] && has_text "$pre_out" MERGE_COMMAND_BEGIN; } || \
+           { [ "$expect_rc" -eq 1 ] && [ "$pre_rc" -eq 1 ] && has_line "$pre_out" PRECHECK=blocked && ! has_text "$pre_out" MERGE_COMMAND_BEGIN; }; } && [ "$pre_fields" = "$cli_fields" ]; then
       ok "R10/${case_label}: security-record と precheck の判定が完全一致（rc=${cli_rc}）"
     else
       bad "R10/${case_label}: precheck と食い違い（rc=${cli_rc} expect=${expect_rc}）pre=[${pre_fields}] cli=[${cli_fields}]"
@@ -376,26 +411,26 @@ _ff_finish_security_record_cases() {
   fi
   g -C "$sr_work" remote set-head origin develop >/dev/null 2>&1
 
-  # R12: 分類できない回（変更 0 件・解決できない --base）は unknown として記録を求める
+  # R12: Git が確かめた空差分と取得失敗を区別する
   g -C "$sr_work" checkout -q 'feature/#7-sr-empty' >/dev/null 2>&1
   run_finish "$sr_work" security-record --body-file "$sr_body" --base origin/develop
-  if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing"; then
-    ok "R12a: 変更 0 件は unknown として記録を求める（rc 1）"
+  if [ "$RC" -eq 0 ] && has_line "$OUT" "SECURITY_DIFF=empty" && has_line "$OUT" "SECURITY_RECORD_GATE=not-required"; then
+    ok "R12a: 変更 0 件は記録不要"
   else
-    bad "R12a: 変更 0 件を該当なしへ倒している（rc=${RC}）: ${OUT} / ${ERR}"
+    bad "R12a: 確定した空差分を免除していない（rc=${RC}）: ${OUT} / ${ERR}"
   fi
   printf '%s\n' '- 専用セキュリティゲート: 未確認（変更 0 件）' >"$sr_body"
   run_finish "$sr_work" security-record --body-file "$sr_body" --base origin/develop
-  if [ "$RC" -eq 0 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=recorded"; then
-    ok "R12b: 変更 0 件でも未確認の記録行があれば rc 0"
+  if [ "$RC" -eq 0 ] && has_line "$OUT" "SECURITY_DIFF=empty" && has_line "$OUT" "SECURITY_REVIEW_GATE=not-required"; then
+    ok "R12b: 空差分は未確認の記録があっても不要"
   else
-    bad "R12b: 変更 0 件の未確認記録が通っていない（rc=${RC}）: ${OUT} / ${ERR}"
+    bad "R12b: 空差分が免除されていない（rc=${RC}）: ${OUT} / ${ERR}"
   fi
   printf '%s\n' "Closes #${PRN}" >"$sr_body"
   g -C "$sr_work" checkout -q 'feature/#7-sr-auth' >/dev/null 2>&1
   run_finish "$sr_work" security-record --body-file "$sr_body" --base nonexistent-ref-xyz
   if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing"; then
-    ok "R12c: 解決できない --base は unknown として記録を求める（rc 1）"
+    ok "R12c: 解決できない --base は unknown で停止する（rc 1）"
   else
     bad "R12c: 解決できない --base の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
   fi

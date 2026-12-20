@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Issue `#2255`: zsh の nomatch glob・equals 展開ガードの入力書き換え（Issue `#2182` と同じ契約）を固定する。
+# Issue `#2255`: zsh の nomatch glob ガードの入力書き換え（Issue `#2182` と同じ契約）を固定する。
 # 陽性: 一意な書き換え案だけの呼び出しは deny せず updatedInput を返し、全 tool_input を保持し、
-#       書き換え後が zsh で実際に走る。nomatch と equals が同居しても 1 案にまとまる。
+#       書き換え後が zsh で実際に走る。Claude Code（noequals / nobareglobqual）では = 始まりの語は素通しする（Issue `#3292`）。
 # 陰性: 案の無い語・同じ綴りが判定対象外にもある・heredoc・一覧 scalar・未対応ホスト・
 #       集約入口で別ガードが deny / 書き換え競合する形は従来の deny を保つ。
-# 空振り検出: 書き換えヘルパ関数（ff_zsh_equals_fix_scan）の不在では書き換えずに deny へ戻ることを R9 が要求し
+# 空振り検出: 書き換えヘルパ関数（ff_zsh_word_split_prefixed）の不在では書き換えずに deny へ戻ることを R9 が要求し
 #   （走査 awk の失敗は try_rewrite より手前の判定不能 deny で止まり、書き換えへ届かないことを同じ R9 が固定する）、案を出さない（常に deny する）hook では陽性の R1〜R3 が赤になる。
 # 変異検出: try_rewrite の出現回数照合を外すと R5（単一引用の中の同じ綴り。再走査では見えない）が、ホスト判定を外すと R7 が赤になる（2026-10-25 実測）。
 # 変異検出: Issue `#2138` のクエリ形の判定を無効化すると R1q が、直後の `&` の除外を外すと R5 のクエリ形が赤になる（2026-10-26 実測）。
@@ -23,12 +23,9 @@
 # 変異検出: Issue `#2614` より前の cwd ガード（cd を含まない呼び出しへ systemMessage の警告を出す版）を当てると R19 の 3 つ目が赤になる（2026-11-04 実測）。
 # 変異検出: Issue `#2756` の修飾子の置換案を一覧へ入れない hook（mod_fix を空にする）は R21a が、同じ語の 2 回目を
 #   飛ばす判定（mod_listed）を消した hook は出現数の照合で書き換えを諦めて R21c が赤になる（2026-11-11 macOS・zsh あり実測）。
-# 変異検出（2026-11-17 mutation-harness 実測。対照は rewrite.sh の 222 checks passed）:
-#   位置引用の分岐（= だけの語を綴り置換から外す if）を消して出現回数の置換へ戻すと、
-#   R22 の `echo ======; echo =====` の is_rewrite が赤になる。
-#   位置引用が切らない理由（FF_ZSH_EQUALS_APPLY_OUT の代入）を空にすると、
-#   R22 の「連続した位置」検査が赤になる。
-#   引用の中の `|` を消しても長さの違う並びは拒否のままだった（着手時の再現。ハーネスの行ではない）。
+# 変異検出（Issue `#3292` 以降の R22）:
+#   Claude Code は noequals の zsh で動くため、Issue `#2817` 由来の = だけの語の実例はすべて無出力素通しになり、
+#   素の zsh（CLAUDECODE なし）では deny されることを固定する。旧来の「位置引用で書き換え」の変異検査は対象外になった。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 target="${ZSH_REWRITE_TARGET_OVERRIDE:-$root/hooks/guard-zsh-glob.sh}"
@@ -37,7 +34,7 @@ exit_guard="$root/hooks/guard-exit-code.sh"
 tmp="$(mktemp -d /tmp/ff-zsh-rewrite-test.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 unset ff_bash_hooks_revalidated CLAUDECODE CLAUDE_PROJECT_DIR GROK_PLUGIN_ROOT CLAUDE_CODE_SHELL \
-  FF_ZSH_GLOB_ACK FF_DEV_TOOLKIT_SKIP FF_ZSH_GLOB_AWK
+  FF_ZSH_GLOB_ACK FF_DEV_TOOLKIT_SKIP FF_ZSH_GLOB_AWK FF_DEV_TOOLKIT_AGY_HOOK_EVENT
 # FF_DEV_TOOLKIT_SKIP_ で始まる撤去した旧名（`#2735`）も全部落とす（残っていると停止文に注記が足される）。
 for _l4_v in "${!FF_DEV_TOOLKIT_SKIP_@}"; do unset "$_l4_v"; done
 pass=0
@@ -68,14 +65,18 @@ check test "$(rewritten "$out")" = 'gh api "repos/{owner}/{repo}/git/trees/v1?re
 # 直後が `&&`（単独の `&` ではない）なら語の区切りなので書き換える。
 out="$(run 'echo a?x=1&& echo b')"
 check test "$(rewritten "$out")" = 'echo "a?x=1"&& echo b'
-# R2 equals: = だけの語を引用する。
-out="$(run 'echo ====')"
-check is_rewrite "$out"
-check test "$(rewritten "$out")" = 'echo "===="'
-# R3 同居: nomatch 複数と equals が 1 つの updatedInput にまとまる（集約入口の競合扱いにしない）。
+# R2 equals（Issue `#3292`）: Claude Code の Bash は noequals の zsh で動くため = 始まりの語は素通しする。
+for cmd in 'echo ====' 'echo ===X' '=ls -la'; do
+  out="$(run "$cmd")"
+  check test -z "$out"
+done
+# R3 同居: nomatch 複数と = 始まりの語が同居しても glob だけを引用し、= の語はそのまま残す。
 out="$(run 'grep -rn foo --include=*.md --include=*.ts --include=*.js --include=*.sh --include=*.json --include=*.yml .; echo ======')"
 check is_rewrite "$out"
-check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" --include="*.ts" --include="*.js" --include="*.sh" --include="*.json" --include="*.yml" .; echo "======"'
+check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" --include="*.ts" --include="*.js" --include="*.sh" --include="*.json" --include="*.yml" .; echo ======'
+out="$(run 'grep -rn foo --include=*.md .; echo ===X')"
+check is_rewrite "$out"
+check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" .; echo ===X'
 # R3b 同じ語の複数出現はすべて引用する。未引用 scalar と同居しても出力は 1 つの JSON で、scalar は画面へ出さない（Issue `#3279`）。
 out="$(run 'grep -rn foo --include=*.md docs; grep -rn bar --include=*.md tests')"
 check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" docs; grep -rn bar --include="*.md" tests'
@@ -90,23 +91,22 @@ check test "$(rewritten "$out")" = 'setopt SH_WORD_SPLIT; grep -rn foo --include
 # R3c 元のコマンドに CR がある回は書き換えない（判定用に CR を落とした文字列を実行入力へ戻さない）。
 out="$(run "$(printf 'printf %%s "a\rb"; grep --include=*.md .')")"
 check is_deny "$out"
-# R4 書き換え後が zsh で実際に走る（zsh が無い環境は skip を明示する。無音の緑にしない）。
+# R4 書き換え後が Claude Code 相当の zsh（noequals nobareglobqual）で実際に走る（zsh が無い環境は skip を明示する）。
 if command -v zsh >/dev/null 2>&1; then
   mkdir -p "$tmp/tree"; printf 'foo\n' > "$tmp/tree/a.md"; printf 'foo\n' > "$tmp/tree/b.txt"
-  out="$(run "grep -rl foo --include=*.md $tmp/tree; echo ====")"
-  zout="$(zsh -fc "$(rewritten "$out")" 2>&1)"
-  check test "$zout" = "$(printf '%s\n%s' "$tmp/tree/a.md" '====')"
+  out="$(run "grep -rl foo --include=*.md $tmp/tree; echo ====; echo ===X")"
+  zout="$(zsh -fc "setopt noequals nobareglobqual; $(rewritten "$out")" 2>&1)"
+  check test "$zout" = "$(printf '%s\n%s\n%s' "$tmp/tree/a.md" '====' '===X')"
   # クエリ文字列の形の書き換え（単独の brace を残す）も zsh で実際に走る（Issue `#2138`）。
   out="$(run 'printf "%s\n" repos/{owner}/r?ref=main; echo ====')"
-  zout="$(zsh -fc "$(rewritten "$out")" 2>&1)"
+  zout="$(zsh -fc "setopt noequals nobareglobqual; $(rewritten "$out")" 2>&1)"
   check test "$zout" = "$(printf '%s\n%s' 'repos/{owner}/r?ref=main' '====')"
 else
   echo "SKIP R4: zsh が無いため書き換え後の実行を確認できません" >&2
 fi
-# R5 陰性: 案の無い語・同じ綴りが引用の中にもある（glob）・意図的でありうる =cmd・heredoc・一覧 scalar・
+# R5 陰性: 案の無い語・同じ綴りが引用の中にもある（glob）・heredoc・
 #   直後に & が続く / 列挙の brace を含むクエリ形。
-# = だけの語どうしの綴りの重なり（`[ a == b ]; echo ====`）は位置で引用できるので R22 が書き換えを要求する。
-for cmd in 'grep --include=$X* .' 'echo "--include=*.md" --include=*.md' "echo '--include=*.md' --include=*.md" '=ls -la' \
+for cmd in 'grep --include=$X* .' 'echo "--include=*.md" --include=*.md' "echo '--include=*.md' --include=*.md" \
   "$(printf 'cat <<EOF\nx\nEOF\ngrep --include=*.md .')" 'grep --include=*.md . "--include=*.md"' \
   'curl https://example.invalid/a?x=1&y=2' 'echo a?x=1{b,c}' 'echo a?x=1 "a?x=1"'; do
   out="$(run "$cmd")"
@@ -115,28 +115,36 @@ done
 # 一意に決まらない回は、どの語がどの条件かを deny の理由に出す（Issue `#2817`）。
 out="$(run 'echo "--include=*.md" --include=*.md')"
 check jq -e '.hookSpecificOutput.permissionDecisionReason | contains("一意に決まりません") and contains("--include=*.md")' <<< "$out" >/dev/null
-out="$(run '=ls -la')"
-check jq -e '.hookSpecificOutput.permissionDecisionReason | contains("一意に決まりません") and contains("=ls")' <<< "$out" >/dev/null
 # R6 抜け道は従来どおり無出力で通す。
 out="$(run 'FF_ZSH_GLOB_ACK=1 grep --include=*.md .')"
 check test -z "$out"
-# R7 未対応ホストは従来の deny（CLAUDECODE なし・model あり・grok root あり・bash ホストは無出力）。
-out="$(payload 'echo ====' | env SHELL=/bin/zsh CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
-check is_deny "$out"
+# R7 未対応ホストは従来の deny（CLAUDECODE なし・model あり・grok root あり・Antigravity・bash ホストは無出力）。
+for eq_cmd in 'echo ====' 'echo ===X'; do
+  out="$(payload "$eq_cmd" | env SHELL=/bin/zsh CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  check is_deny "$out"
+  out="$(payload "$eq_cmd" | jq -c '.model="codex"' | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  check is_deny "$out"
+  out="$(run "$eq_cmd" GROK_PLUGIN_ROOT="$tmp")"
+  check is_deny "$out"
+  out="$(run "$eq_cmd" FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse)"
+  check is_deny "$out"
+done
 out="$(payload 'grep --include=*.md .' | jq -c '.model="codex"' | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
 check is_deny "$out"
 out="$(run 'grep --include=*.md .' GROK_PLUGIN_ROOT="$tmp")"
+check is_deny "$out"
+out="$(run 'grep --include=*.md .' FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse)"
 check is_deny "$out"
 out="$(payload 'grep --include=*.md .' | env SHELL=/bin/bash CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
 check test -z "$out"
 # R8 集約入口: 全ガード再検査を通った書き換えを採用し、別ガードの deny / ask と書き換え競合は保持する。
 bat() { payload "$1" | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "${@:2}"; }
 out="$(bat 'grep -rn foo --include=*.md .; echo ====' "$exit_guard" "$target")"
-check jq -e '.hookSpecificOutput.updatedInput.command == "grep -rn foo --include=\"*.md\" .; echo \"====\"" and .hookSpecificOutput.updatedInput.timeout == 123 and (.hookSpecificOutput.additionalContext | contains("採用しました"))' <<< "$out" >/dev/null
+check jq -e '.hookSpecificOutput.updatedInput.command == "grep -rn foo --include=\"*.md\" .; echo ====" and .hookSpecificOutput.updatedInput.timeout == 123 and (.hookSpecificOutput.additionalContext | contains("採用しました"))' <<< "$out" >/dev/null
 for decision in deny ask; do
   jq -nc --arg d "$decision" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:$d,permissionDecisionReason:"other-guard"}}' > "$tmp/verdict.json"
   printf '#!/usr/bin/env bash\ncat >/dev/null\ncat %q\n' "$tmp/verdict.json" > "$tmp/verdict.sh"
-  out="$(bat 'echo ====' "$target" "$tmp/verdict.sh")"
+  out="$(bat 'grep --include=*.md .' "$target" "$tmp/verdict.sh")"
   check test "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = "$decision"
 done
 # 再検査で初めて deny するガード（書き換え後の綴りにだけ当たる）。
@@ -144,17 +152,17 @@ cat > "$tmp/recheck.sh" <<'SH'
 #!/usr/bin/env bash
 input="$(cat)"
 case "$(jq -r '.tool_input.command' <<< "$input")" in
-  *'"===="'*) jq -n '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"rechecked-deny"}}' ;;
+  *'"*.md"'*) jq -n '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"rechecked-deny"}}' ;;
 esac
 SH
-out="$(bat 'echo ====' "$target" "$tmp/recheck.sh")"
+out="$(bat 'grep --include=*.md .' "$target" "$tmp/recheck.sh")"
 check jq -e '.hookSpecificOutput.permissionDecision == "deny" and .hookSpecificOutput.updatedInput == null and (.hookSpecificOutput.permissionDecisionReason | contains("rechecked-deny"))' <<< "$out" >/dev/null
 # 終了コードガードと別々の書き換え案を出す形は競合として止める。
 out="$(bat 'printf ok --include=*.md | tail -1; echo rc=$?' "$exit_guard" "$target")"
 check is_deny "$out"
 # R9 書き換えヘルパ関数の不在は書き換えず従来の deny へ戻る。走査 awk の失敗は書き換えより手前の判定不能 deny で止まる。
 cp -R "$root/hooks" "$tmp/hooks"; mkdir -p "$tmp/tests/lib"; cp "$root/tests/lib/"*.sh "$tmp/tests/lib/"
-printf '\nunset -f ff_zsh_equals_fix_scan\n' >> "$tmp/tests/lib/zsh-glob-nomatch.sh"
+printf '\nunset -f ff_zsh_word_split_prefixed\n' >> "$tmp/tests/lib/zsh-glob-nomatch.sh"
 out="$(payload 'grep --include=*.md .' | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$tmp/hooks/guard-zsh-glob.sh")"
 check is_deny "$out"
 out="$(run 'grep --include=*.md .' FF_ZSH_GLOB_AWK=false)"
@@ -210,10 +218,13 @@ for cmd in "${split_fire[@]}"; do
   check test "$(rewritten "$out")" = "$(split_of "$cmd")"
   check test "$(jq -r '.hookSpecificOutput.updatedInput.timeout' <<< "$out")" = 123
 done
-# R10b 一覧値の scalar-list（従来は deny）も前置で解消し、equals の引用と 1 つの書き換えにまとまる。
+# R10b 一覧値の scalar-list（従来は deny）も前置で解消する。= 始まりの語は Claude Code（noequals）ではそのまま残す。
 out="$(run 'A="x y"; echo $A ====')"
 check is_split "$out"
-check test "$(rewritten "$out")" = 'setopt SH_WORD_SPLIT; A="x y"; echo $A "===="'
+check test "$(rewritten "$out")" = 'setopt SH_WORD_SPLIT; A="x y"; echo $A ===='
+out="$(run 'A="x y"; echo $A ===X')"
+check is_split "$out"
+check test "$(rewritten "$out")" = 'setopt SH_WORD_SPLIT; A="x y"; echo $A ===X'
 # R11 陰性（無出力）: 引用・エスケープした変数、展開されない文脈、既に前置した呼び出し、このガードの ACK。
 for cmd in 'echo "$X"' "echo '\$X'" 'echo \$X' 'echo "${X}"' 'case $X in a) echo a ;; esac' '[[ $X == a ]] && echo a' \
   '# ls $X' "$(printf 'cat <<EOF\n$X\nEOF')" 'setopt SH_WORD_SPLIT; set -- $X; echo "$#"' "$(printf 'setopt shwordsplit\nset -- $X')" \
@@ -293,9 +304,9 @@ out="$(payload 'set -- $X' | jq -c '.permission_mode = 1' | env SHELL=/bin/zsh C
 check is_quiet "$out"
 out="$(PM=bypassPermissions run 'set -- $X')"
 check is_split "$out"
-# 前置しないモードでも glob / equals の引用の書き換えは続ける（scalar は前置せずに残す）。
+# 前置しないモードでも glob の引用の書き換えは続ける（scalar は前置せず、= の語も noequals でそのまま残す）。
 out="$(PM=dontAsk run 'grep -rn foo --include=*.md $X; echo ====')"
-check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" $X; echo "===="'
+check test "$(rewritten "$out")" = 'grep -rn foo --include="*.md" $X; echo ===='
 check jq -e '.hookSpecificOutput.additionalContext | contains("SH_WORD_SPLIT") | not' <<< "$out" >/dev/null
 # 集約入口の再投入は permission_mode を落とさない（再検査でも前置済みと読み、さらに書き換えを求めない）。
 out="$(PM=bypassPermissions bat 'set -- $X; echo "$#"' "$exit_guard" "$target")"
@@ -559,44 +570,20 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP R21g: zsh が無いため修飾子の書き換え後の値を実処理系で確認できません" >&2
 fi
-# ---- R22: = だけの語はパーサ位置で引用する（Issue `#2817`） ---------------------------------------
-# 出現回数の置換は、長い `======` を引用したあとも短い `=====` がその中に残るので、長さの違う区切りを拒否する。
-# 二重引用符の中の `|` / `\|` は原因ではない（同じ長さの語だけなら書き換え済みだった）。
-exact_cmd() { jq -j '.hookSpecificOutput.updatedInput.command' <<< "$1"; printf X; }
-# 導入先の実例（Issue 本文）。grep のパターンは 1 つのバックスラッシュを残し、echo の語だけを引用する。
+# ---- R22: Claude Code（noequals）では = だけの語を止めず書き換えもしない（Issue `#3292` / `#2817`） ----
+# Issue `#2817` 由来の実例は Claude Code ではそのまま通り、素の zsh ホストでは従来どおり deny される。
 c1='tail -30 a.md; echo ======; grep -n -E "^## |^\| (ID|Title)" b.md; echo =====; sed -n 1,40p c.md'
-e1='tail -30 a.md; echo "======"; grep -n -E "^## |^\| (ID|Title)" b.md; echo "====="; sed -n 1,40p c.md'
-out="$(run "$c1")"
-check is_rewrite "$out"
-check test "$(exact_cmd "$out")" = "${e1}X"
-# 導入先の実例（コメント）。同じ長さの ======= が 2 つ。プレースホルダのリダイレクトは dir に置き換えてある。
 c2='cd dir && sed -n 255,300p a.ts && echo ======= && sed -n 270,340p b.ts && echo ======= && sed -n 440,540p b.ts && grep -n "foo\|async bar" b.ts'
-e2='cd dir && sed -n 255,300p a.ts && echo "=======" && sed -n 270,340p b.ts && echo "=======" && sed -n 440,540p b.ts && grep -n "foo\|async bar" b.ts'
-out="$(run "$c2")"
-check is_rewrite "$out"
-check test "$(exact_cmd "$out")" = "${e2}X"
-# 長さの違う並び、引用の中の同じ綴り、test の == は位置で引用する。
-out="$(run 'echo ======; echo =====')"
-check test "$(exact_cmd "$out")" = 'echo "======"; echo "====="X'
-out="$(run 'echo "====="; echo =====')"
-check test "$(exact_cmd "$out")" = 'echo "====="; echo "====="X'
-out="$(run '[ a == b ]; echo ====')"
-check test "$(exact_cmd "$out")" = '[ a "==" b ]; echo "===="X'
-# 引用と連結した = だけの語は、誤った範囲を引用しない。理由に語と条件を出す。
-out="$(run 'echo ""=====')"
-check is_deny "$out"
-check jq -e '.hookSpecificOutput.permissionDecisionReason | contains("一意に決まりません") and contains("=====") and contains("連続した位置")' <<< "$out" >/dev/null
-# 行継続で分断された = だけの語は引用しない。同じ呼び出しに一意な語があっても全体を止める。
-out="$(run $'echo ===\\\n==')"
-check is_deny "$out"
-check jq -e '.hookSpecificOutput.permissionDecisionReason | contains("一意に決まりません") and contains("=====") and contains("連続した位置")' <<< "$out" >/dev/null
-out="$(run $'echo ======; echo ===\\\n==')"
-check is_deny "$out"
-check jq -e '.hookSpecificOutput.permissionDecisionReason | contains("一意に決まりません") and contains("=====") and contains("連続した位置")' <<< "$out" >/dev/null
+for eq_case in "$c1" "$c2" 'echo ======; echo =====' 'echo "====="; echo =====' '[ a == b ]; echo ====' 'echo ""=====' $'echo ===\\\n==' $'echo ======; echo ===\\\n==' 'echo ===X'; do
+  out="$(run "$eq_case")"
+  check test -z "$out"
+  out="$(payload "$eq_case" | env SHELL=/bin/zsh CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  check is_deny "$out"
+done
 if command -v zsh >/dev/null 2>&1; then
-  out="$(run 'echo ======; echo =====')"
-  check test "$(zsh -fc "$(rewritten "$out")" 2>&1)" = "$(printf '%s\n%s' '======' '=====')"
+  check test "$(zsh -fc 'setopt noequals; echo ======; echo =====' 2>&1)" = "$(printf '%s\n%s' '======' '=====')"
+  check test "$(zsh -fc 'setopt noequals; echo ===X' 2>&1)" = '===X'
 else
-  echo "SKIP R22: zsh が無いため = だけの語の書き換え後の実行を確認できません" >&2
+  echo "SKIP R22: zsh が無いため noequals 下の = 始まりの語の実行を確認できません" >&2
 fi
 echo "zsh rewrite: $pass checks passed"

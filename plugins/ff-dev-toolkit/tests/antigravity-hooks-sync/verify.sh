@@ -2,8 +2,8 @@
 # run-all-required: no — jq または node 不在では検証本体を実行できないため suite 全体を skip する
 # Google Antigravity 向け hooks 展開・双方向シム・振り返り対応（scripts/antigravity/sync-hooks.sh /
 # hook-shim.sh / retrospective-chain-tail.mjs）の検証。
-# 空振り検出: 2026-12-06 macOS 実測: 不在 --plugin-root (rc=1)、展開可能 handler 0 件の hooks.json (rc=1)、空値フラグ (B8a-d)・空 hooks.json (B5)・symlink 出力先/親ディレクトリ (B7/B9)・非 JSON 入力 fail-open 既定値 (C12)・17 MiB stdin 上限 fail-open (E8)・read_file(SKILL.md) 非終端 (D6)・compact 引用文字列 (D9)・公式 1 行報告/観測記録/コードフェンス/散文引用境界 (D10)・同一ウェーブ対象外/SYSTEM_MESSAGE後完了/再マージ/Claude非波及境界 (D11)・非同期起動成功GENERIC/起動失敗ERROR/復帰後完了/stdout偽装境界 (D12) を全件固定（無変異 baseline pass=62/fail=0）。
-# 変異検出: 2026-12-06 macOS 実測（8/8 検出 + green 対照 1/1、2026-11-15 の 4/4・2026-11-14 の 5/5 に追加）: (1) reportedRetrospectiveCompletion 無効化 (rc=1, pass=60/fail=2)、(2) reportedRetrospectiveDeferral 無効化 (rc=1, pass=60/fail=2)、(3) stripFencedCodeBlocks バイパス (rc=1, pass=61/fail=1)、(4) 延期報告の Antigravity/最新ウェーブ限定解除 (rc=1, pass=61/fail=1)、(5) ANTIGRAVITY_BG_TASK_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(6) ANTIGRAVITY_SUBAGENT_CREATED_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(7) GENERIC status=ERROR 除外削除 (rc=1, pass=61/fail=1)、(8) USER_INPUT(source=SYSTEM) ウェーブ境界リセット削除 (rc=1, pass=61/fail=1)、(9) 無害コメント追加 green 対照 (rc=0, pass=62/fail=0)。前回実測: executionNum>=1 / executionNum //0 / allowReadSkill:false / unwrapJsonEncodedString（4/4）、Bash matcher / PreInvocation / updatedInput / GENERIC / 外側 </USER_REQUEST> 抽出（5/5）。
+# 空振り検出: 2026-12-06 macOS 実測: 不在 --plugin-root (rc=1)、展開可能 handler 0 件の hooks.json (rc=1)、空値フラグ (B8a-d)・空 hooks.json (B5)・symlink 出力先/親ディレクトリ (B7/B9)・非 JSON 入力 fail-open 既定値 (C12)・17 MiB stdin 上限 fail-open (E8)・read_file(SKILL.md) 非終端 (D6)・compact 引用文字列 (D9)・公式 1 行報告/観測記録/コードフェンス/散文引用境界 (D10)・同一ウェーブ対象外/SYSTEM_MESSAGE後完了/再マージ/Claude非波及境界 (D11)・非同期起動成功GENERIC/起動失敗ERROR/復帰後完了/stdout偽装境界 (D12) を全件固定（無変異 baseline pass=62/fail=0）。2026-12-20 追加: edit_file Edits 配列形式（C4b/C4c/C4d/C4e/C4f/C8b）とファンアウト応答集約（ask 保全・反復 exit 2 理由分離・改行/親 replace_all）を固定（無変異 pass=70/fail=0）。
+# 変異検出: 2026-12-06 macOS 実測（8/8 検出 + green 対照 1/1、2026-11-15 の 4/4・2026-11-14 の 5/5 に追加）: (1) reportedRetrospectiveCompletion 無効化 (rc=1, pass=60/fail=2)、(2) reportedRetrospectiveDeferral 無効化 (rc=1, pass=60/fail=2)、(3) stripFencedCodeBlocks バイパス (rc=1, pass=61/fail=1)、(4) 延期報告の Antigravity/最新ウェーブ限定解除 (rc=1, pass=61/fail=1)、(5) ANTIGRAVITY_BG_TASK_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(6) ANTIGRAVITY_SUBAGENT_CREATED_GENERIC 先頭アンカー削除 (rc=1, pass=61/fail=1)、(7) GENERIC status=ERROR 除外削除 (rc=1, pass=61/fail=1)、(8) USER_INPUT(source=SYSTEM) ウェーブ境界リセット削除 (rc=1, pass=61/fail=1)、(9) 無害コメント追加 green 対照 (rc=0, pass=62/fail=0)。前回実測: executionNum>=1 / executionNum //0 / allowReadSkill:false / unwrapJsonEncodedString（4/4）、Bash matcher / PreInvocation / updatedInput / GENERIC / 外側 </USER_REQUEST> 抽出（5/5）。2026-12-20 追加（in-suite C4m）: hook-shim.sh の Edits 配列分岐を無効化した変異版で C4b/C4c 同形入力が allow へ抜けることを検出（2026-12-20 実測 pass=70/fail=0 内）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/antigravity/ hooks/ scripts/lib/l4-declarations.* scripts/lib/knowledge-read-acl.ps1
@@ -196,7 +196,7 @@ if jq -e '
   and ($pre | index("read_file") != null)
   and ($pre | index("edit_file|write_file|run_command|invoke_subagent|manage_subagents|manage_task") != null)
   and ($pre | index("^mcp__(github|plugin_github_github)__merge_pull_request$") != null)
-  and ([."ff-dev-toolkit".PostToolUse[].matcher] == ["run_command"])
+  and ([."ff-dev-toolkit".PostToolUse[].matcher] | sort == ["invoke_subagent", "run_command"])
 ' "$default_out" >/dev/null 2>&1; then
   ok "A4: ツール matcher が Antigravity 名へ正規化され MCP 正規表現を保持"
 else
@@ -390,6 +390,212 @@ else
   bad "C4: edit_file 違反が deny にならない: ${edit_deny_resp}"
 fi
 
+# C4b-e / C4m: edit_file の Edits 配列形式（Issue `#3299` / OBS-042）
+multi_sh="$repo/multi-edit.sh"
+printf '#!/usr/bin/env bash\necho "ok1"\necho "ok2"\n' >"$multi_sh"
+bad_paren_repl="$(printf 'echo $P%s' '（')"
+
+edit_arr_first_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg repl "$bad_paren_repl" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    { Target: "echo \"ok1\"", Replacement: $repl },
+    { Target: "echo \"ok2\"", Replacement: "echo \"safe2\"" }
+  ] } }
+}' | bash -c "$pre_write_cmd")"
+if printf '%s' "$edit_arr_first_resp" | jq -e '.decision == "deny" and (.reason | contains("判定不能") | not)' >/dev/null 2>&1; then
+  ok "C4b: edit_file Edits 配列の要素 0 に MBCS 違反があると deny"
+else
+  bad "C4b: Edits 配列要素 0 の違反が deny にならない: ${edit_arr_first_resp}"
+fi
+
+edit_arr_second_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg repl "$bad_paren_repl" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    { Target: "echo \"ok1\"", Replacement: "echo \"safe1\"" },
+    { Target: "echo \"ok2\"", Replacement: $repl }
+  ] } }
+}' | bash -c "$pre_write_cmd")"
+if printf '%s' "$edit_arr_second_resp" | jq -e '.decision == "deny" and (.reason | contains("判定不能") | not)' >/dev/null 2>&1; then
+  ok "C4c: edit_file Edits 配列の要素 1 のみに MBCS 違反があっても deny"
+else
+  bad "C4c: Edits 配列要素 1 の違反が deny にならない: ${edit_arr_second_resp}"
+fi
+
+edit_arr_good_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    { Target: "echo \"ok1\"", Replacement: "echo \"${P}\"" },
+    { Target: "echo \"ok2\"", Replacement: "echo \"safe2\"" }
+  ] } }
+}' | bash -c "$pre_write_cmd")"
+edit_arr_log="$TMP_ROOT/edit-arr.log"
+stub_edit_log="$TMP_ROOT/stub-edit-log.sh"
+cat >"$stub_edit_log" <<EOF
+#!/usr/bin/env bash
+jq -c '{name: .tool_name, old: .tool_input.old_string, new: .tool_input.new_string, all: .tool_input.replace_all}' >>"$edit_arr_log"
+printf '{}\n'
+EOF
+chmod +x "$stub_edit_log"
+edit_arr_log_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    { Target: "echo \"ok1\"", Replacement: "echo \"${P}\"", replace_all: false },
+    { Target: "echo \"ok2\"", Replacement: "echo \"safe2\"" }
+  ] } }
+}' | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_edit_log")"
+if printf '%s' "$edit_arr_good_resp" | jq -e '.decision == "allow"' >/dev/null 2>&1 && \
+   [ "$edit_arr_log_resp" = '{"decision":"allow"}' ] && \
+   jq -se 'length == 2 and .[0].name == "Edit" and .[0].old == "echo \"ok1\"" and .[0].all == false and .[1].name == "Edit" and .[1].old == "echo \"ok2\"" and .[1].all == true' "$edit_arr_log" >/dev/null 2>&1; then
+  ok "C4d: 正常な edit_file Edits 配列は allow となり全要素が個別に Edit 転送される"
+else
+  bad "C4d: 正常 Edits 配列の判定/転送に失敗: resp=${edit_arr_good_resp} log_resp=${edit_arr_log_resp} log=$(cat "$edit_arr_log" 2>/dev/null || true)"
+fi
+
+edit_arr_empty_resp="$(jq -nc --arg repo "$repo" --arg path "$repo/sample.sh" --arg repl "$bad_edit_repl" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [], Target: "echo \"ok\"", Replacement: $repl } }
+}' | bash -c "$pre_write_cmd")"
+edit_arr_mixed_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg repl "$bad_paren_repl" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    "bad",
+    { Target: "echo \"ok2\"", Replacement: $repl }
+  ] } }
+}' | bash -c "$pre_write_cmd")"
+edit_arr_mixed_ok_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    "bad",
+    { Target: "echo \"ok2\"", Replacement: "echo \"safe2\"" }
+  ] } }
+}' | bash -c "$pre_write_cmd")"
+stub_ask_then_allow="$TMP_ROOT/stub-ask-then-allow.sh"
+cat >"$stub_ask_then_allow" <<'EOF'
+#!/usr/bin/env bash
+old="$(jq -r '.tool_input.old_string // ""')"
+if [ "$old" = "first" ]; then
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"first requires ask"}}\n'
+fi
+EOF
+chmod +x "$stub_ask_then_allow"
+fanout_ask_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" '{
+  conversationId: "conv-1",
+  workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+    { Target: "first", Replacement: "r1" },
+    { Target: "second", Replacement: "r2" }
+  ] } }
+}' | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_ask_then_allow")"
+if printf '%s' "$edit_arr_empty_resp" | jq -e '.decision == "deny" and (.reason | contains("判定不能") | not)' >/dev/null 2>&1 && \
+   printf '%s' "$edit_arr_mixed_resp" | jq -e '.decision == "deny" and (.reason | contains("判定不能") | not)' >/dev/null 2>&1 && \
+   printf '%s' "$edit_arr_mixed_ok_resp" | jq -e '.decision == "allow"' >/dev/null 2>&1 && \
+   printf '%s' "$fanout_ask_resp" | jq -e '.decision == "ask" and .reason == "first requires ask"' >/dev/null 2>&1; then
+  ok "C4e: 空 Edits フォールバック・非オブジェクト混在の無害丸めと後続到達・ファンアウト ask 保持を確認"
+else
+  bad "C4e: 境界検査に失敗: empty=${edit_arr_empty_resp} mixed=${edit_arr_mixed_resp} mixed_ok=${edit_arr_mixed_ok_resp} ask=${fanout_ask_resp}"
+fi
+
+# C4f: ファンアウト応答集約（systemMessage 保持 / ask 後不正 JSON・exit 1 / stderr 後 exit 2 / 空 exit 2 / 改行・親 replace_all）
+stub_fanout_cases="$TMP_ROOT/stub-fanout-cases.sh"
+cat >"$stub_fanout_cases" <<'EOF'
+#!/usr/bin/env bash
+old="$(jq -r '.tool_input.old_string // ""')"
+case "$old" in
+  sys0) printf '{"systemMessage":"sys-msg-0"}\n' ;;
+  ask0) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"ask-from-0"}}\n' ;;
+  deny1) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"deny-from-1"}}\n' ;;
+  warn0) echo "warn-from-0" >&2 ;;
+  badjson1) printf 'NOT-JSON\n' ;;
+  exit1) exit 1 ;;
+  exit2out) printf 'exit2-reason-from-1\n'; exit 2 ;;
+  exit2empty) exit 2 ;;
+esac
+EOF
+chmod +x "$stub_fanout_cases"
+fanout_input() {
+  jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg t0 "$1" --arg t1 "$2" '{
+    conversationId: "conv-1", workspacePaths: [$repo],
+    toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+      { Target: $t0, Replacement: "r0" },
+      { Target: $t1, Replacement: "r1" }
+    ] } }
+  }'
+}
+f_sys="$(fanout_input sys0 allow1 | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_fanout_cases")"
+f_ask_bad_ign="$(fanout_input ask0 badjson1 | bash "$HOOK_SHIM" --event PreToolUse --on-failure ignore -- bash "$stub_fanout_cases")"
+f_ask_bad_blk="$(fanout_input ask0 badjson1 | bash "$HOOK_SHIM" --event PreToolUse --on-failure block -- bash "$stub_fanout_cases")"
+f_ask_e1_ign="$(fanout_input ask0 exit1 | bash "$HOOK_SHIM" --event PreToolUse --on-failure ignore -- bash "$stub_fanout_cases")"
+f_warn_e2="$(fanout_input warn0 exit2out | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_fanout_cases")"
+f_ask_e2empty="$(fanout_input ask0 exit2empty | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_fanout_cases")"
+f_bad_deny="$(fanout_input badjson1 deny1 | bash "$HOOK_SHIM" --event PreToolUse --on-failure ignore -- bash "$stub_fanout_cases")"
+f_e1_deny="$(fanout_input exit1 deny1 | bash "$HOOK_SHIM" --event PreToolUse --on-failure ignore -- bash "$stub_fanout_cases")"
+nl_log="$TMP_ROOT/edit-arr-nl.log"
+stub_nl_log="$TMP_ROOT/stub-nl-log.sh"
+cat >"$stub_nl_log" <<EOF
+#!/usr/bin/env bash
+jq -c '{old: .tool_input.old_string, new: .tool_input.new_string, all: .tool_input.replace_all}' >>"$nl_log"
+printf '{}\n'
+EOF
+chmod +x "$stub_nl_log"
+f_nl_resp="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" '{
+  conversationId: "conv-1", workspacePaths: [$repo],
+  toolCall: { name: "edit_file", args: { Path: $path, replace_all: false, Edits: [
+    { Target: "line1\nline2", Replacement: "new1\nnew2" },
+    { Target: "line3", Replacement: "new3", replace_all: true }
+  ] } }
+}' | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_nl_log")"
+if printf '%s' "$f_sys" | jq -e '.decision == "allow" and .reason == "sys-msg-0"' >/dev/null 2>&1 && \
+   printf '%s' "$f_ask_bad_ign" | jq -e '.decision == "ask" and .reason == "ask-from-0"' >/dev/null 2>&1 && \
+   printf '%s' "$f_ask_bad_blk" | jq -e '.decision == "deny"' >/dev/null 2>&1 && \
+   printf '%s' "$f_ask_e1_ign" | jq -e '.decision == "ask" and .reason == "ask-from-0"' >/dev/null 2>&1 && \
+   printf '%s' "$f_warn_e2" | jq -e '.decision == "deny" and .reason == "exit2-reason-from-1"' >/dev/null 2>&1 && \
+   printf '%s' "$f_ask_e2empty" | jq -e '.decision == "deny" and .reason == "Blocked by ff-dev-toolkit hook"' >/dev/null 2>&1 && \
+   printf '%s' "$f_bad_deny" | jq -e '.decision == "deny" and .reason == "deny-from-1"' >/dev/null 2>&1 && \
+   printf '%s' "$f_e1_deny" | jq -e '.decision == "deny" and .reason == "deny-from-1"' >/dev/null 2>&1 && \
+   [ "$f_nl_resp" = '{"decision":"allow"}' ] && \
+   jq -se 'length == 2 and .[0].old == "line1\nline2" and .[0].new == "new1\nnew2" and .[0].all == false and .[1].old == "line3" and .[1].new == "new3" and .[1].all == true' "$nl_log" >/dev/null 2>&1; then
+  ok "C4f: ファンアウト応答集約（systemMessage・ask 保全・異常後続 deny 優先・反復 exit 2 分離・改行/親 replace_all）を確認"
+else
+  bad "C4f: ファンアウト境界失敗: sys=${f_sys} ask_bad_ign=${f_ask_bad_ign} ask_bad_blk=${f_ask_bad_blk} ask_e1=${f_ask_e1_ign} warn_e2=${f_warn_e2} ask_e2e=${f_ask_e2empty} bad_deny=${f_bad_deny} e1_deny=${f_e1_deny} nl=${f_nl_resp} log=$(cat "$nl_log" 2>/dev/null || true)"
+fi
+
+mut_shim="$TMP_ROOT/hook-shim-no-edits.sh"
+sed 's/(\$raw_args\.Edits | type) == "array" and ((\$raw_args\.Edits | length) > 0)/false/' "$HOOK_SHIM" >"$mut_shim"
+chmod +x "$mut_shim"
+if cmp -s "$HOOK_SHIM" "$mut_shim"; then
+  bad "C4m: 変異注入が空振りした（sed が当たっていない）"
+else
+  mut_c4b="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg repl "$bad_paren_repl" '{
+    conversationId: "conv-1",
+    workspacePaths: [$repo],
+    toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+      { Target: "echo \"ok1\"", Replacement: $repl },
+      { Target: "echo \"ok2\"", Replacement: "echo \"safe2\"" }
+    ] } }
+  }' | bash "$mut_shim" --event PreToolUse -- bash "$PLUGIN_ROOT/hooks/guard-shell-save.sh")"
+  mut_c4c="$(jq -nc --arg repo "$repo" --arg path "$multi_sh" --arg repl "$bad_paren_repl" '{
+    conversationId: "conv-1",
+    workspacePaths: [$repo],
+    toolCall: { name: "edit_file", args: { Path: $path, Edits: [
+      { Target: "echo \"ok1\"", Replacement: "echo \"safe1\"" },
+      { Target: "echo \"ok2\"", Replacement: $repl }
+    ] } }
+  }' | bash "$mut_shim" --event PreToolUse -- bash "$PLUGIN_ROOT/hooks/guard-shell-save.sh")"
+  if printf '%s' "$mut_c4b" | jq -e '.decision == "allow"' >/dev/null 2>&1 && \
+     printf '%s' "$mut_c4c" | jq -e '.decision == "allow"' >/dev/null 2>&1; then
+    ok "C4m: Edits 配列分岐を無効化した変異版では C4b/C4c が allow へ抜けて検出できる"
+  else
+    bad "C4m: 変異版が想定外の結果: c4b=${mut_c4b} c4c=${mut_c4c}"
+  fi
+fi
+
 good_write_resp="$(jq -nc --arg repo "$repo" --arg path "$repo/new-good.sh" '{
   conversationId: "conv-1",
   workspacePaths: [$repo],
@@ -446,6 +652,16 @@ if printf '%s' "$edit_rw_resp" | jq -e --arg p "$repo/sample.sh" '.decision == "
   ok "C8: updatedInput.new_string を overwrite.Replacement へ逆変換し Path/Target を保持"
 else
   bad "C8: edit_file overwrite 逆変換失敗: ${edit_rw_resp}"
+fi
+
+edit_arr_rw_resp="$(jq -nc --arg p "$multi_sh" '{
+  conversationId:"c", workspacePaths:["/tmp"],
+  toolCall:{name:"edit_file", args:{Path:$p, Edits:[{Target:"old1", Replacement:"new1"}, {Target:"old2", Replacement:"new2"}]}}
+}' | bash "$HOOK_SHIM" --event PreToolUse -- bash "$stub_edit_rw")"
+if printf '%s' "$edit_arr_rw_resp" | jq -e '.decision == "allow" and (has("overwrite") | not)' >/dev/null 2>&1; then
+  ok "C8b: Edits 配列付き edit_file は不正な単一 overwrite を返さない"
+else
+  bad "C8b: Edits 配列 overwrite 抑止失敗: ${edit_arr_rw_resp}"
 fi
 
 stub_exit2="$TMP_ROOT/stub-exit2.sh"

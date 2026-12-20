@@ -299,10 +299,15 @@ fi
 #
 # 検出は「cwd が linked worktree」かつ「その worktree が対象 PR の head を保持」に
 # 限る（main worktree・別ブランチ・detached HEAD の linked worktree は対象外）。
+#
+# 自分を detach する本体（detach_caller_to_origin_base）は、メインのチェックアウトから
+# 起動し、base を別の worktree が保持している回も Step 3 で使う（Issue `#3244`）。
 IN_PR_WORKTREE=0
-IN_PR_WORKTREE_DETACHED=0
-IN_PR_WORKTREE_ORIG_BRANCH=""
-IN_PR_WORKTREE_DRY_BASE_OID=""
+CALLER_DETACHED=0
+CALLER_DETACH_LABEL=""
+CALLER_DETACH_ORIG=""
+CALLER_DETACH_LOST=0
+CALLER_DETACH_DRY_BASE_OID=""
 if [ "$CURRENT_BRANCH_BEFORE" = "$PR_HEAD" ]; then
   _mc_lwt_rc=0
   is_linked_worktree || _mc_lwt_rc=$?
@@ -313,7 +318,7 @@ if [ "$CURRENT_BRANCH_BEFORE" = "$PR_HEAD" ]; then
   fi
 fi
 
-print_in_pr_worktree_detach_guidance() {
+print_caller_detach_guidance() {
   local action_prefix="${1:-この worktree で detach してから同じコマンドを再実行してください:}"
   local rerun_cmd="bash $(ff_shell_quote "$(script_self_path)")"
   local extra_wt=""
@@ -322,6 +327,9 @@ print_in_pr_worktree_detach_guidance() {
   fi
   if [ -n "${github_input:-}" ]; then
     rerun_cmd="${rerun_cmd} --github-input $(ff_shell_quote "$github_input")"
+  fi
+  if [ "$DETACH_BASE_WORKTREE" = "1" ]; then
+    rerun_cmd="${rerun_cmd} --detach-base-worktree"
   fi
   if [ "${#EXTRA_WORKTREE_BRANCHES[@]}" -gt 0 ]; then
     for extra_wt in "${EXTRA_WORKTREE_BRANCHES[@]}"; do
@@ -339,6 +347,69 @@ print_in_pr_worktree_detach_guidance() {
     "$(ff_shell_quote "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}")" \
     "$(ff_shell_quote "refs/remotes/origin/${PR_BASE}")" \
     "$rerun_cmd"
+}
+
+detach_caller_to_origin_base() {
+  # $1: 呼び出し元の呼び名（メッセージ用）
+  # 呼び出し元を origin/<base> の detached HEAD へ移し、switch なし掃除モードにする。
+  # 失敗したら破壊的処理の前に中断する。dry-run は予定だけを出して ref も HEAD も変えない。
+  local label="$1" orig="" ls_out="" fetch_out="" switch_out=""
+  orig="$CURRENT_BRANCH_BEFORE"
+  if [ -z "$orig" ]; then
+    orig="$(git rev-parse --short HEAD)" || die "呼び出し元の HEAD を取得できません。cleanup を中断します。"
+    orig="detached HEAD ${orig}"
+    # どのブランチ・タグにも載っていないコミットは、HEAD が離れると辿れなくなる。掃除の前に数える
+    CALLER_DETACH_LOST="$(git rev-list --count HEAD --not --branches --tags --remotes)" \
+      || die "呼び出し元の HEAD だけにあるコミットを確認できません。cleanup を中断します。"
+  fi
+  CALLER_DETACH_LABEL="$label"
+  if [ "$DRY_RUN" = "1" ]; then
+    if ! ls_out="$(LC_ALL=C git ls-remote --exit-code --heads origin "refs/heads/${PR_BASE}" 2>&1)"; then
+      echo "❌ ${label} を detach する前の origin/${PR_BASE} 確認に失敗しました。"
+      echo "   原因:"
+      if [ -n "$ls_out" ]; then
+        printf '%s\n' "$ls_out" | sed 's/^/     /'
+      else
+        echo "     origin に refs/heads/${PR_BASE} が見つかりません。"
+      fi
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      print_caller_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で同じコマンドを再実行してください:"
+      exit 1
+    fi
+    CALLER_DETACH_DRY_BASE_OID="$(printf '%s\n' "$ls_out" | awk 'NR == 1 && $1 ~ /^[0-9a-fA-F]{40,64}$/ { print $1 }')"
+    dry_run_skip "git fetch origin +refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE} && git switch --no-overwrite-ignore --detach refs/remotes/origin/${PR_BASE}"
+    CALLER_DETACHED=1
+    CALLER_DETACH_ORIG="$orig"
+    NO_SWITCH_MODE=1
+  else
+    # bare clone 等 remote.origin.fetch が未設定の構成でも refs/remotes/origin/<base> を確実に更新する refspec を使う
+    if ! fetch_out="$(git fetch origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" 2>&1)"; then
+      echo "❌ ${label} を detach する前の git fetch origin ${PR_BASE} に失敗しました。"
+      echo "   原因:"
+      printf '%s\n' "$fetch_out" | sed 's/^/     /'
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      print_caller_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
+      exit 1
+    fi
+
+    if ! switch_out="$(git switch --no-overwrite-ignore --detach "refs/remotes/origin/${PR_BASE}" 2>&1)"; then
+      echo "❌ ${label} の detached HEAD への切り替えに失敗しました。"
+      echo "   原因:"
+      printf '%s\n' "$switch_out" | sed 's/^/     /'
+      echo "   破壊的処理の前に中断します（リモートブランチ・ローカルブランチ・worktree の削除は何も行っていません）。"
+      print_caller_detach_guidance "原因を取り除いたあと、この worktree で detach してから同じコマンドを再実行してください:"
+      exit 1
+    fi
+
+    CALLER_DETACHED=1
+    CALLER_DETACH_ORIG="$orig"
+    CURRENT_BRANCH_BEFORE=""
+    NO_SWITCH_MODE=1
+    # detached HEAD から離れる回は、git が出す「置き去りになるコミット」の警告を落とさない
+    printf '%s\n' "$switch_out"
+    echo "ℹ️ ${label} を origin/${PR_BASE} の detached HEAD へ切り替えました（元のブランチ: ${CALLER_DETACH_ORIG}）。"
+    echo "   他の worktree には触れず、switch なし掃除モードで続行します。"
+  fi
 }
 
 if [ "$IN_PR_WORKTREE" = "1" ]; then
@@ -365,63 +436,16 @@ if [ "$IN_PR_WORKTREE" = "1" ]; then
           echo "現在の FF_MERGE_CLEANUP_IGNORE_PATHS: '${IGNORE_RAW}' — 上の変更はこの指定に一致していません。"
         fi
       fi
-      print_in_pr_worktree_detach_guidance "未コミット変更を片付けたあと、この worktree で detach してから同じコマンドを再実行してください:"
+      print_caller_detach_guidance "未コミット変更を片付けたあと、この worktree で detach してから同じコマンドを再実行してください:"
     else
       echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を cwd にして実行していますが、git status に警告が出たため clean 確認ができず自動で detach できません: ${REPO_ROOT}"
       echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
-      print_in_pr_worktree_detach_guidance "状態を確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
+      print_caller_detach_guidance "状態を確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
     fi
     exit 1
   fi
 
-  if [ "$DRY_RUN" = "1" ]; then
-    DETACH_LS_OUT=""
-    if ! DETACH_LS_OUT="$(LC_ALL=C git ls-remote --exit-code --heads origin "refs/heads/${PR_BASE}" 2>&1)"; then
-      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を detach する前の origin/${PR_BASE} 確認に失敗しました。"
-      echo "   原因:"
-      if [ -n "$DETACH_LS_OUT" ]; then
-        printf '%s\n' "$DETACH_LS_OUT" | sed 's/^/     /'
-      else
-        echo "     origin に refs/heads/${PR_BASE} が見つかりません。"
-      fi
-      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
-      print_in_pr_worktree_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で同じコマンドを再実行してください:"
-      exit 1
-    fi
-    IN_PR_WORKTREE_DRY_BASE_OID="$(printf '%s\n' "$DETACH_LS_OUT" | awk 'NR == 1 && $1 ~ /^[0-9a-fA-F]{40,64}$/ { print $1 }')"
-    dry_run_skip "git fetch origin +refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE} && git switch --no-overwrite-ignore --detach refs/remotes/origin/${PR_BASE}"
-    IN_PR_WORKTREE_DETACHED=1
-    IN_PR_WORKTREE_ORIG_BRANCH="$CURRENT_BRANCH_BEFORE"
-    NO_SWITCH_MODE=1
-  else
-    DETACH_FETCH_OUT=""
-    # bare clone 等 remote.origin.fetch が未設定の構成でも refs/remotes/origin/<base> を確実に更新する refspec を使う
-    if ! DETACH_FETCH_OUT="$(git fetch origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" 2>&1)"; then
-      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を detach する前の git fetch origin ${PR_BASE} に失敗しました。"
-      echo "   原因:"
-      printf '%s\n' "$DETACH_FETCH_OUT" | sed 's/^/     /'
-      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
-      print_in_pr_worktree_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
-      exit 1
-    fi
-
-    DETACH_SWITCH_OUT=""
-    if ! DETACH_SWITCH_OUT="$(git switch --no-overwrite-ignore --detach "refs/remotes/origin/${PR_BASE}" 2>&1)"; then
-      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree の detached HEAD への切り替えに失敗しました。"
-      echo "   原因:"
-      printf '%s\n' "$DETACH_SWITCH_OUT" | sed 's/^/     /'
-      echo "   破壊的処理の前に中断します（リモートブランチ・ローカルブランチ・worktree の削除は何も行っていません）。"
-      print_in_pr_worktree_detach_guidance "原因を取り除いたあと、この worktree で detach してから同じコマンドを再実行してください:"
-      exit 1
-    fi
-
-    IN_PR_WORKTREE_DETACHED=1
-    IN_PR_WORKTREE_ORIG_BRANCH="$CURRENT_BRANCH_BEFORE"
-    CURRENT_BRANCH_BEFORE=""
-    NO_SWITCH_MODE=1
-    echo "ℹ️ 対象 PR (${PR_HEAD}) の linked worktree を origin/${PR_BASE} の detached HEAD へ切り替えました（元のブランチ: ${IN_PR_WORKTREE_ORIG_BRANCH}）。"
-    echo "   他の worktree には触れず、switch なし掃除モードで続行します。"
-  fi
+  detach_caller_to_origin_base "対象 PR (${PR_HEAD}) の linked worktree"
 fi
 
 if [ "$CALLER_DIRTY" = "1" ]; then

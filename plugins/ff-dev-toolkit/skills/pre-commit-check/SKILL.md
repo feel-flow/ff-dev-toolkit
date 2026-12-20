@@ -143,11 +143,17 @@ git diff --name-only -- <1) で得た staged パス>
 
 ### 8. staged ファイル種別ごとの静的 suite プリフライト
 
-手順 7 と同じ「commit 前に安く落とす」枠で、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
+**通常の局所変更（Tier 1）の実行範囲**。公開前に全件を実行し、PR で差分検証を行う環境では、まず下の一覧コマンドを実行する。成功し、対象が A・B・C・J のみ（またはこれらと E）で、変更 suite の対もないときは、次の軽量手順を使う。
 
-**全件ゲートを置き換えない。** 全件ゲート（`plugins/ff-dev-toolkit/tests/run-all.sh`）は従来どおり全 suite を全件で回す。本手順はその**前に追加で**回す安い先行検査であり、全件ゲートで回す suite を絞り込む仕組みではない。プリフライトが緑でも全件ゲートは省略しない。
+- 手順 6・7、staged の容量・断片・実行ビットの判定は維持する。変更したシェルはファイルごとに `bash -n` と `shellcheck --severity=error` も実行する。E があれば `changelog-fragments` を実行する。
+- A・B・C・J の広域検査は commit 前の `--run` から外し、直接影響する検査を PR の差分ゲート、残りを公開前の全件ゲートで確認する。報告には「局所変更のため広域検査は後段」と明記し、一覧の取得を suite の合格に数えない。
+- 一覧や単体確認の失敗・未検査・実行中の index や対象ファイルの変化があれば commit しない。ほかの種別がある回、公開・安全境界・共有基盤の変更、影響不明の回、全件検証の機会がない環境では下記の固定表を `--run` で実行する。導入先の必須検査は常に優先する。
 
-**監視 glob ではなく固定表である。** 変更ファイルと suite ごとの監視パターン（glob）の交差で対象 suite を決める方式は採らない。glob 方式は「どの suite も選ばれない」全滅が静かに起きるうえ、監視表そのものを検証する手段が無い。全件ゲートの**既定**を変更連動選択へ変える設計が同じ理由で退けられており、本手順はその判断と衝突しない — こちらは絞り込みではなく、全件ゲートの手前に置く固定の先行検査だからである。表は種別ごとに**固定の少数 suite を名指し**するだけで、監視表を持たない。表の suite 名が実在することは `tests/skill-frontmatter/verify.sh` が `tests/<name>/verify.sh` と機械照合する。
+**固定表を実行する場合**は、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
+
+**全件ゲートを置き換えない。** プリフライトは staged の先行検査。通常 PR の最終検証は変更ベースの部分ゲート、公開前・安全境界の変更は全件ゲートとする（配布先ではプロジェクトの必須検査と検証強度の規定を優先する）。
+
+**対象の分類は監視 glob ではなく固定表を使う。** 一覧の取得は軽量手順でも行う。表の suite 名が実在することは `tests/skill-frontmatter/verify.sh` が `tests/<name>/verify.sh` と機械照合する。
 
 手順 6 の一致確認で不一致だったファイルがあるなら、本手順を実行しても commit される内容を判定したことにならない。不一致のファイルを名指しして「不一致のため判定不能」と報告し、緑扱いにしない。
 
@@ -178,12 +184,12 @@ git diff --name-only -- <1) で得た staged パス>
 
 #### プリフライトの実行手順
 
-種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 10 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、J は C に当たった回に ACDMRT のパスで判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B・C・J に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
+種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。固定表を実行する場合、当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 10 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、J は C に当たった回に ACDMRT のパスで判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B・C・J に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
 
 ```bash
 # 一覧だけ（suite は回さない）
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r"'
-# 一覧の suite を直列に回す
+# 固定表を実行する場合に一覧の suite を直列に回す
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --run'
 ```
 

@@ -185,27 +185,48 @@ AIがレビュー結果を返したら、指摘事項があればその場で修
 6. **記録は事実だけを書く**。PR / 最終報告には実施した担当と本数を書く（「主担当のみ」「主担当側: Codex ネイティブサブエージェント + 追加: claude-code」等）。主担当側の実施経路・対象 SHA と、従来経路を選んだ場合の理由も残す。候補別の利用不可理由の列挙は要求しない。主担当のレビューが未完了なら、本節のどの経路でも先へ進めない。
 7. **品質条件は維持する**。必要なテスト・CI・既存のマージ条件、未解消の Critical / Warning は免除しない。レビュー対象の欠落、diff の変更による結果破棄、ツールキット自体の不整合を利用制限扱いにして通さない。
 8. **セキュリティに関わる変更には専用セキュリティゲートを加える**。判定は決定木の根（`tree.tsv` の `security-glob`。認証・認可、セッション・トークン、決済・Webhook、秘密情報、外部 URL の取得、SQL / migration、ファイルアップロード等の汎用パターン）が持ち、PR の差分で `review-route.sh --git --base <base>` を実行して `REVIEW_SECURITY_GATE=` と `REVIEW_SECURITY_REPORT_LINE=` の行を読む（[multi-review 手順 0b](../../../skills/multi-review/SKILL.md#0b-変更クラス別のレーン数経路) と同じ 1 回の実行。出力行と設定キーの契約は `scripts/review-route.sh` のヘッダ）。ゲートは 1〜4 のレビューを**置き換えない** — 主担当の追加の専用ゲートであり、クロスモデルの独立性は 3 が担う。`REVIEW_SECURITY_GATE` の値で分岐する:
-   - `security-review` … 主担当が Claude Code（`CLAUDECODE=1`）で該当。通常のレビューに**加えて** Claude Code 組み込みの `/security-review` を実行する。`/security-review` は比較の基点を `origin/HEAD` に固定し、基点を引数で受けない（Claude Code の commands / errors リファレンス）。`review-route.sh` は base と `origin/HEAD` を照合したうえでこの値を出す（`--git --base <base>` で回した回。`finish.sh` の precheck は変更ファイルの一覧で分類するので照合しない — base が `origin/HEAD` と違う PR は、`--git --base <base>` で回し直して `unverified` になれば「未確認（<理由>）」で残す）。**チェーンの途中（PR 作成後のセルフレビュー・`/close-issue` の precheck が記録を求めた回）では、Skill で直接呼ばずサブエージェントへ委譲する**。このスキルは手順の最後で最終応答をレポートだけにするよう指定するので、主担当が直接呼ぶとその指定を自分のターンの終わりと読み、レポートを出した時点でターンを閉じる（記録行の追記・precheck の再実行・マージへ進まず、利用者の次の入力まで止まる）。委譲は次の形にする:
+   - `security-review` … 主担当が Claude Code（`CLAUDECODE=1`）で該当。通常のレビューに**加えて** Claude Code 組み込みの `/security-review` を実行する。`/security-review` は比較の基点を `origin/HEAD` に固定し、基点を引数で受けない（Claude Code の commands / errors リファレンス）。`review-route.sh` は base と `origin/HEAD` を照合したうえでこの値を出す（`--git --base <base>` で回した回。`finish.sh` の precheck は変更ファイルの一覧で分類するので照合しない — base が `origin/HEAD` と違う PR は、`--git --base <base>` で回し直して `unverified` になれば下記の代替へ進む）。**チェーンの途中（PR 作成後のセルフレビュー・`/close-issue` の precheck が記録を求めた回）では、Skill で直接呼ばずサブエージェントへ委譲する**。このスキルは手順の最後で最終応答をレポートだけにするよう指定するので、主担当が直接呼ぶとその指定を自分のターンの終わりと読み、レポートを出した時点でターンを閉じる（記録行の追記・precheck の再実行・マージへ進まず、利用者の次の入力まで止まる）。委譲は次の形にする:
      - 担当: Agent ツールを使えるサブエージェント（`general-purpose` など。候補ごとのサブタスクを起動するので、Agent ツールの無い `Explore` では足りない）
      - プロンプトに書くこと: read-only であること（編集・commit・reset をしない）／Skill ツールで `security-review` を呼んでスキルの手順を最後まで進めること／対象の worktree の絶対パスと差分コマンド（`git -C <worktree の絶対パス> diff origin/HEAD...HEAD`。スキルが起動時に取る diff はセッションの cwd のものなので、別 worktree で作業している回は空か別の内容になる）／候補ごとのサブタスクへも同じ絶対パスを渡し、ファイルは worktree の絶対パスで読ませること（相対パスで開くと、セッションの cwd 側にある同名ファイルを根拠に候補を落としうる）／レポートの後に指摘件数を数字で返すこと
-     - 受け取った後: 親が同じターンのうちに `REVIEW_SECURITY_RECORD_DONE=` の `<N>` を件数で埋めた行を PR 本文へ書く。precheck が記録を求めた回は、続けて precheck を再実行して先へ進む
-     - 完走しなかった回（Skill を呼べない・サブタスクが起動しない・件数が返らない）: 「未確認（<理由>）」の `<理由>` を埋めて書く
+     - 受け取った後: 親が同じターンのうちに `REVIEW_SECURITY_RECORD_DONE=` の `<N>` と `<HEAD>` を実測値で埋め、比較元を添えた結果を PR 本文へ書く。precheck が記録を求めた回は、続けて precheck を再実行して先へ進む
+     - 完走しなかった回（Skill を呼べない・サブタスクが起動しない・件数が返らない）: 未確認の理由を書き、下記の代替へ進む
      - 実測: 2026-11-27 に Claude Code 2.1.332 で、委譲先での Skill の起動・候補ごとのサブタスク（Agent ツール）の起動・3 段の手順の完走と、レポート後の親の継続を確かめた
    - `codex-security` … 主担当が Codex CLI（Codex が自身の起動するシェルへ渡す `CODEX_THREAD_ID` が立つ）で該当。Codex CLI 本体には `/security-review` に当たるコマンドが無いので、通常のレビューに**加えて** OpenAI の Codex Security プラグイン（`codex-security`）の `security-diff-scan` スキルを、報告行の対象範囲（`<base>...HEAD`）を明示して実行する。base を明示で受けるので `origin/HEAD` との照合では止めない。`review-route.sh` は `${CODEX_HOME:-~/.codex}/plugins/cache` にスキルがあることだけを確かめる（有効化の状態は見ない。無効化されていて呼べない回は「未確認」）。`codex exec` などの非対話で回すときは read-only の sandbox（`-s read-only`）で回す — スキルの preflight は非対話だと推奨設定のパッチを利用者の `config.toml` へ自動で当てる手順を持つので、書ける sandbox では利用者の Codex 設定が黙って変わる（スキャンの成果物はプラグインの MCP が Codex の state ディレクトリへ保存するので、read-only でも完走する）。主担当が grok CLI で `GROK_SUBAGENTS` が `0` / `false` / `off` / `no` のときもこの値になる。その回の報告行は `担当: codex-cli` を含む。実行は同じ `codex exec -s read-only` で、セッション内レビューの代わりに回す（`codex` が PATH に無い、または `security-diff-scan` が導入されていない回は、下の `unverified`）
    - `grok-session` … 主担当が grok CLI（`GROK_AGENT` が立つ）で、`GROK_SUBAGENTS` が無効値ではない。通常のレビューに**加えて**、同じセッションの `spawn_subagent` でセキュリティレビューを実行する。headless の `grok -p` には回さない。型付き判定行を返せない既知の経路は `security-analysis` レーンの計画時代替のままで、本ゲートはその名簿を変えない（追加である）。比較の基点は報告行の対象範囲（`<base>...HEAD`、または `--files` の変更）で、`origin/HEAD` との照合では止めない。`spawn_subagent` に persona 引数は無い（grok 1.0.70 の user-guide「Subagents」）。`~/.grok/bundled/skills/shared/personas/security-auditor.md` が在ればその本文をプロンプトの先頭へ置き、在らなくてもレビューは実行する。出力は `scripts/perspectives/review/security-analysis.md` の型付き判定行（`- verdict:`。指摘が無ければ `- verdict: none`）を、コードフェンスの外に 1 行以上含める。ソースは編集しない。persona が求める findings ファイルを書くときは作業ツリーの外だけにする。ヘッドレスの `claude -p` で `/security-review` を呼ぶ経路は、完走の実測が無いのでこのゲートのフォールバックにしない（`claude --help` にそのフラグは無い）
    - `antigravity-session` … 主担当が Google Antigravity（`ANTIGRAVITY_AGENT=1` が立つ）で該当。通常のレビューに**加えて**、同じセッションの `invoke_subagent`（`research` 型 read-only）でセキュリティレビューを実行する。headless の `agy` には回さない。比較の基点は報告行の対象範囲（`<base>...HEAD`、または `--files` の変更）で、`origin/HEAD` との照合では止めない。出力は `scripts/perspectives/review/security-analysis.md` の型付き判定行（`- verdict:`。指摘が無ければ `- verdict: none`）を、コードフェンスの外に 1 行以上含める。ソースは編集しない
-   - `unverified` … 専用ゲートを走らせず、報告行の「未確認」をそのまま記録する。次のいずれか:
+   - `unverified` … 専用ゲートを走らせず、未確認の理由を記録して代替へ進む。次のいずれか:
      - 主担当が Claude Code で、base が `origin/HEAD` と食い違う（名前ではなく指すコミットで照合する。ローカルの base が古い回も食い違い）、または `origin/HEAD` が無い。走らせるとマージ済みの別 PR の変更まで対象に入る（または対象が欠ける）。`git remote set-head` で `origin/HEAD` を書き換えない（利用者のリポジトリ設定の変更になる）
      - 主担当が Codex CLI で、`security-diff-scan` が導入されていない（報告行に探した場所が出る。導入は利用者の判断なので自動では行わない）、または差分モードで diff scan の基点を解決できない（`--base` で PR の base を渡して回し直す）
      - 主担当が grok CLI / Google Antigravity で、差分モードのセッション内レビュー（またはフォールバックの diff scan）の基点を解決できない（`--base` で PR の base を渡して回し直す）
      - 主担当が grok CLI で、セッション内レビューが `GROK_SUBAGENTS` により無効、かつ `codex` が PATH に無い、または `security-diff-scan` が導入されていない。報告行は「未確認（実行できる CLI なし」で、「指摘なし」にはしない
-   - `unsupported` … 主担当を判定できない（どのホストの印も無い・2 つ以上立つ回）。「未対応（主担当 <cli>）」と記録する。黙って省略しない
+   - `unsupported` … 主担当を判定できない（どのホストの印も無い・2 つ以上立つ回）。ホストを確認し直し、開始できない場合は未確認の理由と代替結果を残す。未対応のまま進めない
    - `off` … `security_review=off` で専用ゲートを無効化している（判定と根拠は報告行に残る）。`none` … 該当なし
-   - `REVIEW_SECURITY_SENSITIVE=unknown`（パターンや設定を読めない・変更 0 件・根の判定不能）は該当なしへ倒さず、該当と同じくゲートの対象にする。理由は報告行に出る
+   - `REVIEW_SECURITY_SENSITIVE=unknown`（パターンや設定を読めない・変更 0 件・根の判定不能）は理由を解消して再判定する。Git で変更 0 件を確認した場合だけ履歴同期として記録を免除する
 
    画像（PNG・JPEG・GIF・WebP・SVG）と PDF は既定の glob から除く。媒体をレビュー対象に含める場合は、プロジェクトの置き換え・追加 glob に指定する。
 
-   プロジェクトごとのパターンは `.claude/agent-config.yaml` の `review.security_glob_extra`（追加）/ `review.security_glob`（置き換え）、無効化は `review.security_review: "off"` に書く（いずれも空白区切りの 1 文字列。環境変数 `MULTI_AGENT_SECURITY_GLOB_EXTRA` / `MULTI_AGENT_SECURITY_GLOB` / `MULTI_AGENT_SECURITY_REVIEW` が優先する。ユーザー設定の層は持たない）。`/security-review` は候補ごとにサブエージェントを起動して誤検知を絞るので、利用者の既存の利用・課金許可の範囲で実行し、許可の外なら `off` を合意して保存する。**記録は事実だけを書く**: 報告行（`REVIEW_SECURITY_REPORT_LINE=`）の「… を実行する（…）」は計画で、記録に数えない。ゲートを実行する回は `review-route.sh` が結果の行の書式を 2 つ並べて出すので、実行した回は `REVIEW_SECURITY_RECORD_DONE=` の `<N>` を、実行しなかった回（実行できない・glob の誤検知と判断した回）は `REVIEW_SECURITY_RECORD_SKIPPED=` の理由を埋めて書く（`<N>` や理由の置き場所を残したまま貼った行は記録に数えない。unverified / unsupported の回は報告行そのものが結果の行）。PR の Self-Review 欄に「専用セキュリティゲート: /security-review 実施（指摘 `<N>` 件）」「専用セキュリティゲート: Codex Security security-diff-scan 実施（指摘 `<N>` 件）」「専用セキュリティゲート: grok-cli セッション内レビュー実施（指摘 `<N>` 件）」「専用セキュリティゲート: antigravity-cli セッション内レビュー実施（指摘 `<N>` 件）」「専用セキュリティゲート: 対象外（該当変更なし）」「専用セキュリティゲート: 未対応（主担当 unknown）」の形で残す（`<N>` は件数で埋める）。担当した CLI の名前をその行に含める（セッション内レビューは grok-cli / antigravity-cli、フォールバックで diff scan を回した回は codex-cli）。`/security-review` / `security-diff-scan` / セッション内レビューが途中で失敗した・タイムアウトした・利用枠切れになった・型付き判定行が無く完走を確認できない回は「未確認」と書き、「指摘なし」に数えない。セッション内レビューが無効で実行できる別 CLI も無い回は、報告行の「未確認（実行できる CLI なし」をそのまま残す。`security-diff-scan` が報告するカバレッジの欠け（レビューしきれなかった変更ファイル・未決の候補）は、その範囲を「未確認」と併記する。指摘の対応は [PRレビュー対応ポリシー](./review-response-policy.md) に従う。**記録はマージ前に機械で確かめる**: `/close-issue` の `finish.sh precheck` が PR の変更ファイルを同じ判定で分類し、該当（判定不能を含む）で `security_review=off` でない PR の本文に「専用セキュリティゲート: … 実施 / 未確認 / 未対応 …」の行が無ければ止める（ネイティブ経路で `review-route.sh` を回さなかった回も対象。認める形は [close-issue の merge-gate](../../../skills/close-issue/references/merge-gate.md#security-record-gate)）。「対象外」と「… を実行する（…）」は結果の行に数えない。
+   プロジェクトごとのパターンは `.claude/agent-config.yaml` の `review.security_glob_extra`（追加）/ `review.security_glob`（置き換え）、無効化は `review.security_review: "off"` に書く（いずれも空白区切りの 1 文字列。環境変数 `MULTI_AGENT_SECURITY_GLOB_EXTRA` / `MULTI_AGENT_SECURITY_GLOB` / `MULTI_AGENT_SECURITY_REVIEW` が優先する。ユーザー設定の層は持たない）。`/security-review` は候補ごとにサブエージェントを起動して誤検知を絞るので、利用者の既存の利用・課金許可の範囲で実行し、許可の外なら `off` を合意して保存する。
+
+   **専用セキュリティゲートの記録**　PR の base を fetch して `git merge-base --all <base> HEAD` が返す唯一の SHA と `git rev-parse HEAD` を固定する。PR 作成前に確認し、マージ前にも最新の PR と照合する。レビュー対象はこの共通祖先から HEAD まで。別の base を使って差分が変わった場合や修正後は確認をやり直す。Claude Code の `/security-review` は `origin/HEAD` から同じ差分を取れる場合に限る。
+
+   完走時は `REVIEW_SECURITY_RECORD_DONE` と `REVIEW_SECURITY_RECORD_BASE` を使う。担当は上記の専用ゲート名。件数は 0 以上の整数、SHA は小文字の 40 桁に置き換える。
+
+   ```markdown
+   - 専用セキュリティゲート: Codex Security security-diff-scan 実施（指摘 <N> 件、HEAD <HEAD>）
+   - セキュリティレビュー比較元: <merge-base>
+   ```
+
+   開始不能・中断・時間切れ・未確認の範囲がある場合は、同じ差分を Claude Code の `/security-review` または独立した読み取り専用サブエージェントがセキュリティの観点で確認する。通常のコードレビューや機能テストだけでは代替できない。完了後に `REVIEW_SECURITY_RECORD_SKIPPED`、`REVIEW_SECURITY_RECORD_ALTERNATIVE`、`REVIEW_SECURITY_RECORD_BASE` を使う。代替担当は例の名前または `/security-review` とする。
+
+   ```markdown
+   - 専用セキュリティゲート: 未確認（起動時に対象の HEAD を解決できず開始不能）
+   - 代替セキュリティレビュー: 読み取り専用サブエージェント 実施（指摘 <N> 件、HEAD <HEAD>）
+   - セキュリティレビュー比較元: <merge-base>
+   ```
+
+   `REVIEW_SECURITY_REPORT_LINE` は判定・計画であり、単独では完了を示さない。古い行を置き換え、[作成前とマージ前の検査](../../../skills/close-issue/references/merge-gate.md#security-record-gate)を再実行する。本文検査で分かるのは書式と対象の一致まで。実行の事実、担当の独立性、対象範囲、件数は実行結果と照合する。未完了や未解消の Critical / Warning はマージを止め、[PRレビュー対応ポリシー](./review-response-policy.md) に従う。
+
+   パスの誤検知は `SECURITY_EVIDENCE` の該当パス、実際の用途と差分、対象外と判断した根拠を残す。導入先で合意したパターンを修正し、対象パスと対象外パスの両方を再判定する。該当が残れば専用または代替を完了させる。未確認の記載や一時的な無効化を個別の免除に使わない。
 
 CLI の失敗・タイムアウトと `INCOMPLETE` は「未確認」であり「指摘なし」ではない。スクリプトの非0終了を成功へ書き換えず、**ホストが根拠を確認して別 CLI を明示実行するか、主担当のみでの完了を記録する**。上の 5 による主担当のみの完了を決める前に、下の「失敗時の担当選択」を適用する。実行ごとの出力を別ディレクトリに保持し、失敗した試行と採用した結果を区別する。無人の厳格なレビューフックの終了コード判定は変更しない。
 
@@ -232,7 +253,7 @@ CLI の失敗・タイムアウトと `INCOMPLETE` は「未確認」であり�
 
 主担当側のネイティブレビューは OS に依存せず、Bash / yq / WSL / 外部 CLI の導入を起動条件にしない。差分の取得と閲覧はホストが提供する Git・ファイル閲覧機能や利用可能なシェルを使う。外部 CLI の環境チェックを実行できない場合は追加クロスレビューを未確認と記録し、ネイティブレビューの完了とは区別する。設定不正や失敗した CLI レビューを、この例外で成功へ変えない。Windows 実機の完走を保証する記述ではなく、実施した OS・ホスト・対象 SHA を証跡に残す。
 
-ネイティブ経路ではレーンの数・観点を決めるために review-route.sh を起動・完了条件にせず、本書とステップ6の観点を担当へ渡す。ただし専用セキュリティゲートの判定はネイティブ経路でも省かず、親節の項8のとおり review-route.sh を 1 回実行して `REVIEW_SECURITY_GATE=` を読み、該当なら同じ巡で専用ゲートを実行して結果の行を PR 本文へ書く（ネイティブの担当へ渡したレビューだけで専用ゲートを済ませたことにしない）。`security-review` の回は親節の項8のとおり `/security-review` を専用のサブエージェントへ委譲し、レポートを受けた同じターンで結果の行を書く。Bash が無くセキュリティ該当性を判定できない場合は該当と同じ扱いにし、親節の項8のホスト・比較元・スキル可用性の条件で専用ゲートを選ぶ。スクリプトの出力値を推測で作らず、ホストが判断した経路と根拠を記録する。専用ゲートを実施できなければ、その理由と未確認の範囲を記録する。主担当側レビューと専用ゲートの完了を混同せず、既存の必須マージ条件は免除しない。
+ネイティブ経路ではレーンの数・観点を決めるために review-route.sh を起動・完了条件にせず、本書とステップ6の観点を担当へ渡す。ただし専用セキュリティゲートの判定はネイティブ経路でも省かず、親節の項8のとおり review-route.sh を 1 回実行して `REVIEW_SECURITY_GATE=` を読み、該当なら同じ巡で専用ゲートを実行して結果の行を PR 本文へ書く（ネイティブの担当へ渡したレビューだけで専用ゲートを済ませたことにしない）。`security-review` の回は親節の項8のとおり `/security-review` を専用のサブエージェントへ委譲し、レポートを受けた同じターンで結果の行を書く。Bash が無くセキュリティ該当性を判定できない場合は該当と同じ扱いにし、親節の項8のホスト・比較元・スキル可用性の条件で専用ゲートを選ぶ。スクリプトの出力値を推測で作らず、ホストが判断した経路と根拠を記録する。専用ゲートを実施できなければ、その理由と未確認の範囲を記録し、同じ差分への代替レビューを完了する。主担当側レビューと専用ゲートの完了を混同せず、既存の必須マージ条件は免除しない。
 
 直接委譲は既存 hook のレーン・巡回カウンタへ自動登録されない。親が凍結と同じ HEAD を同じ巡とする2巡上限を守り、機械ガード発火済みと報告しない。手動の巡管理にも既存の [収束判定](./multi-cli-review-orchestration.md#fix-ループの収束判定と打ち切り)を適用する。起動前と採用前に作業ツリーが対象 commit と一致することも照合する。追跡・未追跡の変更を見落として固定 SHA だけで受理せず、レビュー出力先の除外はステップ6に従う。
 
@@ -401,7 +422,9 @@ ff_require_toolkit_root && ff_require_consumer_root && FF_DEV_TOOLKIT_ROOT="${FF
 - ✅ 入力サニタイゼーション: 実装済み
 - ✅ 認証・認可: JWT検証を実装
 - ⚠️ 注意: トークンリフレッシュのレート制限を実装予定（別Issue）
-- ✅ 専用セキュリティゲート: /security-review 実施（指摘 1 件 → 修正済み）
+- 専用セキュリティゲート: /security-review 実施（指摘 0 件、HEAD <HEAD>）
+- セキュリティレビュー比較元: <merge-base>
+- 初回の指摘 1 件を修正し、修正後の HEAD で再確認済み。
 
 #### 5. ドキュメント更新
 

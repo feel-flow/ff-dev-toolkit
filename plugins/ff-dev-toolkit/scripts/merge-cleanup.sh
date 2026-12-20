@@ -2,11 +2,14 @@
 #
 # merge-cleanup.sh — PR マージ後のクリーンアップ一括実行
 #
-# 使い方: merge-cleanup.sh [--dry-run] [--worktree-branch <ブランチ名>] <PR番号>
+# 使い方: merge-cleanup.sh [--dry-run] [--detach-base-worktree] [--worktree-branch <ブランチ名>] <PR番号>
 #         merge-cleanup.sh --help
 #
 # オプション:
 #   --dry-run   何も削除せず、「実行時に削除されるもの」だけを一覧表示する
+#   --detach-base-worktree
+#               base を保持する別の clean な worktree を detached HEAD へ退避し、メインの
+#               チェックアウトを base へ戻す（既定は退避しない）
 #   --help, -h  使い方を表示して終了する（PR 番号としては解釈しない）
 #
 # やること:
@@ -16,6 +19,8 @@
 #      パスを対象外にできる）
 #   2. 対象 PR の情報取得（MERGED でなければ破壊的処理の前に中断）
 #   3. base ブランチへ復帰 + fetch --prune + pull --ff-only
+#      （PR のブランチか detached HEAD のメインから起動し、base を別の worktree が
+#      保持していれば、復帰せず自分を origin/<base> へ detach する）
 #   3.5 ガード情報の取得（MERGED / open PR 一覧。失敗時は後続の破壊的処理を fail-closed で縮退）
 #   4. 対象 PR のリモートブランチ削除（same-repo かつ open PR 未使用、--force-with-lease で OID 一致時のみ）
 #   5. [gone] ローカルブランチ + 対象 PR の head を保持する worktree の削除
@@ -65,9 +70,13 @@
 #   - 未コミット変更ガードのパス除外（FF_MERGE_CLEANUP_IGNORE_PATHS）が効くのは
 #     「中断しても何も消えない」ガードだけ（Step 1 / Step 3）。worktree 削除前の
 #     clean 確認（Step 5）は対象外で、除外指定があっても dirty なら削除しない
-#   - base を保持する別 worktree は clean の場合だけ detached へ退避し、
-#     worktree と ignored ファイルを維持する。dirty なら変更せず中断する。
-#     detached HEAD の linked worktree からは switch なし掃除モードで、退避しない
+#   - 起動した場所によらず、既定では他の worktree の HEAD を動かさない。base を別の clean な
+#     worktree が保持し、PR のブランチか detached HEAD にあるメインのチェックアウトから起動したら、
+#     自分を origin/<base> の detached HEAD へ切り替えて switch なし掃除モードで続行し、base へ戻す
+#     コマンドをサマリーに出す。自分か保持側が dirty なら何も変更せず中断する。
+#     detached HEAD の linked worktree も switch なし掃除モード
+#   - --detach-base-worktree を付けた回だけ、その clean な worktree を同じコミットの detached HEAD へ
+#     退避して（worktree と ignored ファイルは維持）、メインのチェックアウトを base へ戻す
 #   - 対象 PR（MERGED）のブランチを保持する linked worktree を cwd にして起動された場合は、
 #     作業ツリーが clean かつ git fetch origin <base> に成功するとき、その worktree を
 #     origin/<base> の detached HEAD へ切り替えて switch なし掃除モードで続行する（他 worktree
@@ -81,7 +90,7 @@
 #     判定を緩めない。実行時の削除は --force-with-lease で OID を照合するので、
 #     予告も read-only の ls-remote で「ref の実在と OID 一致」を確かめてから出す
 #     （取れなければ予告しない = fail-closed）。判定の基準時点も実行時に合わせる:
-#     -d 相当の判定と「呼び出し元がチェックアウト中」は、実行時に switch / pull した
+#     -d 相当の判定と「呼び出し元がチェックアウト中」は、実行時に switch / pull（または detach）した
 #     後の base を基準にする（現在の HEAD ではない）。見送った prune と削除の連鎖も
 #     予測して予告へ含める — **予告が実際の削除より少ないのは最も危険な壊れ方**で、
 #     --dry-run の唯一の価値（何が壊れるかを先に見せる）がそこで失われるため
@@ -580,7 +589,7 @@ print_usage() {
   # 変数展開は使わない（--help は最も壊れにくい経路であるべき）。
   cat <<'USAGE'
 使い方:
-  merge-cleanup.sh [--dry-run] [--worktree-branch <ブランチ名>] <PR番号>
+  merge-cleanup.sh [--dry-run] [--detach-base-worktree] [--worktree-branch <ブランチ名>] <PR番号>
   merge-cleanup.sh --help                 この使い方を表示する
 
 引数:
@@ -596,6 +605,12 @@ print_usage() {
               ブランチ → その worktree）は read-only の ls-remote で予測して
               一覧へ含める。ref は 1 つも書き換えない。
   --help, -h  この使い方を表示して終了する（PR 番号としては解釈しない）。
+  --detach-base-worktree  base を保持する別の clean な worktree を detached HEAD へ
+              退避し、メインのチェックアウトを base へ戻す。付けない場合、PR の
+              ブランチか detached HEAD のメインから起動し、base を別の worktree が保持して
+              いれば、その worktree に触れず自分を origin/<base> の detached HEAD へ
+              切り替える（保持する worktree が無ければ base へ戻る）。
+              それ以外の起動（linked worktree・無関係なブランチ）では使わない。
   --worktree-branch <ブランチ名>  指定した [gone] ブランチの worktree も照合する。
               ブランチ名は完全一致。繰り返し可。マージ済み OID・状態の照合は必要。
   --github-input FILE  絶対パスの取得索引を読む。必須state/head/base不足は名指しrc2。
@@ -617,6 +632,7 @@ USAGE
 # 必ず終了させる（引数を 1 つずつ見る形にしないと、先頭以外に置かれた --help が
 # 位置引数として素通りする）。
 DRY_RUN=0
+DETACH_BASE_WORKTREE=0
 EXTRA_WORKTREE_BRANCHES=()
 PR_NUM=""
 github_input=""
@@ -629,6 +645,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --dry-run)
       DRY_RUN=1
+      ;;
+    --detach-base-worktree)
+      DETACH_BASE_WORKTREE=1
       ;;
     --worktree-branch)
       if [ "$#" -lt 2 ] || [[ "$2" == -* ]] || ! git check-ref-format "refs/heads/$2"; then
@@ -1115,11 +1134,18 @@ else
   echo "- リモート取り残し検証: スキップ（ガード情報の取得失敗）"
 fi
 echo "- 現在のブランチ: ${CURRENT_BRANCH:-（detached HEAD）}"
-if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
+if [ "${CALLER_DETACHED:-0}" = "1" ]; then
   if [ "$DRY_RUN" = "1" ]; then
-    echo "- 呼び出し元 worktree の detach: （dry-run。実行時は元のブランチ ${IN_PR_WORKTREE_ORIG_BRANCH} から origin/${PR_BASE} の detached HEAD へ切り替えて続行）"
+    echo "- 呼び出し元 worktree の detach: （dry-run。実行時は元のブランチ ${CALLER_DETACH_ORIG} から origin/${PR_BASE} の detached HEAD へ切り替えて続行）"
   else
-    echo "- 呼び出し元 worktree の detach: origin/${PR_BASE} の detached HEAD へ切り替え済み（元のブランチ: ${IN_PR_WORKTREE_ORIG_BRANCH}）"
+    echo "- 呼び出し元 worktree の detach: origin/${PR_BASE} の detached HEAD へ切り替え済み（元のブランチ: ${CALLER_DETACH_ORIG}）"
+  fi
+  if [ "${CALLER_DETACH_LOST:-0}" != "0" ]; then
+    echo "- ⚠️ 元の HEAD だけにあるコミット: ${CALLER_DETACH_LOST} 件（どのブランチ・タグにも無い。残すには git branch <名前> ${CALLER_DETACH_ORIG##* }）"
+  fi
+  if [ "$IN_PR_WORKTREE" != "1" ]; then
+    # メインのチェックアウトは普段 base に置かれるので、戻し方まで示す
+    echo "- ${PR_BASE} へ戻すコマンド: git -C $(ff_shell_quote "$REPO_ROOT") switch $(ff_shell_quote "$PR_BASE") && git -C $(ff_shell_quote "$REPO_ROOT") pull --ff-only origin $(ff_shell_quote "$PR_BASE")（${BASE_WORKTREE:-別の worktree} が ${PR_BASE} を手放してから実行する）"
   fi
 fi
 
@@ -1127,12 +1153,12 @@ if [ "$NO_SWITCH_MODE" = "1" ]; then
   # 掃除モードで意図的に見送った項目は、失敗（PARTIAL）ではなく名指しの未実施として
   # 報告する（#749: 中断せず完遂しつつ、やらなかったことを報告から欠落させない）
   echo ""
-  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
-    echo "**ℹ️ switch なし掃除モードでの未実施項目（対象 PR の linked worktree を元のブランチ '${IN_PR_WORKTREE_ORIG_BRANCH}' から origin/${PR_BASE} へ detach して続行）**:"
+  if [ "${CALLER_DETACHED:-0}" = "1" ]; then
+    echo "**ℹ️ switch なし掃除モードでの未実施項目（${CALLER_DETACH_LABEL}を元のブランチ '${CALLER_DETACH_ORIG}' から origin/${PR_BASE} へ detach して続行）**:"
   else
     echo "**ℹ️ switch なし掃除モードでの未実施項目（呼び出し元が '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持）**:"
   fi
-  echo "  - ${PR_BASE} への復帰と pull --ff-only（呼び出し元と別 worktree の HEAD を変更しないため）"
+  echo "  - ${PR_BASE} への復帰と pull --ff-only（別 worktree の HEAD を変更しないため）"
   echo "  - ${PR_BASE} の最新化: ${BASE_FF_NOTE:-未実施}"
 fi
 

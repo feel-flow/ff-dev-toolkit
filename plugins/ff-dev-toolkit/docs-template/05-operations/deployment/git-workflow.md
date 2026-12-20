@@ -388,11 +388,11 @@ grep -n "return " src/render.ts
 **`git add` の後・`git commit` の前に staged 由来の単体チェックを通す**: 下のステップ6「セルフレビュー」の `/pr-review-toolkit:review-pr` や Codex CLI クロスレビューは commit 済みの diff を対象にするため、commit 前の staged 状態でしか見えない違反（例: 日本語コメント中の `$VAR` 直付けマルチバイト展開）を検出する経路がステップ6には無い。ここで `/pre-commit-check`（ff-dev-toolkit スキル。**AI エージェントへのスラッシュコマンドで、シェルコマンドではない点に注意**。または同等の staged 単体チェック）を実行してから commit する。対象は 3 系統ある:
 
 1. staged された `*.sh` に対する mbcs-guard / exit-code-guard の単体チェック
-2. staged ファイルの**種別**（配布 Markdown / 公開同期対象 / shell / docs 仕様文書）から**固定表**で決まる静的 suite のプリフライト。本テンプレートのソースリポジトリでは `docs-gates` / `plugin-root-contract` / `skill-references-existence` / `sync-forbidden-patterns` / `skill-count-consistency` / `run-all` / `shellcheck` / `docs-version-changelog` / `docs-frontmatter-repo` を単体で回す。断片をstageした回だけ `changelog-fragments` も回す。名簿のSKILL本線は既存suiteの上限/名簿定義を読む軽量検査でindexのバイト数を測り、上限超過・判定不能ではcommitへ進まない。あわせて version claim の再生成漏れと、公開対象を変えたのに `changelog.d/` 断片が無い状態を見る
+2. staged ファイルの**種別**（配布 Markdown / 公開同期対象 / shell / docs 仕様文書）から**固定表**で決まる静的 suite のプリフライト。通常の局所変更は `/pre-commit-check` 手順 8 の軽量手順を優先し、staged 固有の確認と変更したシェルの構文・静的解析を行う。固定表を実行する場合、本テンプレートのソースリポジトリでは `docs-gates` / `plugin-root-contract` / `skill-references-existence` / `sync-forbidden-patterns` / `skill-count-consistency` / `run-all` / `shellcheck` / `docs-version-changelog` / `docs-frontmatter-repo` を単体で回す。断片をstageした回だけ `changelog-fragments` も回す。名簿のSKILL本線は既存suiteの上限/名簿定義を読む軽量検査でindexのバイト数を測り、上限超過・判定不能ではcommitへ進まない。あわせて version claim の再生成漏れと、公開対象を変えたのに `changelog.d/` 断片が無い状態を見る
 
 3. staged の `tests/<名>/verify.sh` に対する `<名>-selftest/verify.sh` の単体実行（手順 8 の判定器 `precommit_suites_scan` があわせて導出・実行する）。高速モードと同じ接尾辞・consumer の実在から導出し、名簿や `tests/lib` の依存推測は持たない。selftest 名・単体コマンド・緑/赤の結果を報告に残すまで違反なしとしない。対が無い回は対象なし、未実行・SKIP・取得失敗・内容不一致は未検査として commit へ進まない。詳細は `/pre-commit-check` の「変更 suite の対の selftest」を参照する。
 
-これを飛ばすと、同じ違反が全件ゲート（`run-all.sh` の 1 周、約 10 分）まで到達して初めて赤になる。**プリフライトは全件ゲートを置き換えない** — 全件ゲートは従来どおり全件で回し、プリフライトはその手前へ追加で置く安い先行検査である（回す suite を絞り込む仕組みではない）。なお、定期全件の安全網を持つプロジェクトで Tier 1 局所変更の全件ゲートを代替するのはプリフライトではなく、変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）と定期全件の組である（[workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
+**プリフライトは全件ゲートを置き換えない**。公開前の全件検証を運用する場合、通常 PR の完了条件には変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）を指定し、公開前・安全境界の変更に全件検証を残す（[workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
 
 ```bash
 # AIツール（Claude Code等）で実装後、コミット
@@ -1253,7 +1253,7 @@ gh issue view "${ISSUE_NUM}" --json state
 /merge-cleanup 1234
 ```
 
-`/merge-cleanup` の実体は同梱の `scripts/finish.sh cleanup <PR番号>` で、PR の実在と `gh` の到達を確かめてから `scripts/merge-cleanup.sh` へ委譲する（`--dry-run` で削除対象の一覧だけを見られる。未コミット変更ガードの除外指定 `FF_MERGE_CLEANUP_IGNORE_PATHS` はそのまま届く）。
+`/merge-cleanup` の実体は同梱の `scripts/finish.sh cleanup <PR番号>` で、PR の実在と `gh` の到達を確かめてから `scripts/merge-cleanup.sh` へ委譲する（`--dry-run` で削除対象の一覧だけを見られる。未コミット変更ガードの除外指定 `FF_MERGE_CLEANUP_IGNORE_PATHS` はそのまま届く）。base を別の clean な worktree が保持しているときは、どこから起動してもその worktree の HEAD を動かさない。PR のブランチか detached HEAD にあるメインのチェックアウトから起動した回は、自分を `origin/<base>` の detached HEAD へ切り替えて続ける。保持側を退避するのは `--detach-base-worktree` を付けた回だけ。
 
 **PR 番号は必須**。`delete_branch_on_merge = false` のリポジトリでは `--delete-branch` を付けてもリモートブランチが残るため、PR 番号から head ref を引いて明示削除する。
 
@@ -1286,7 +1286,7 @@ git branch -r --list "origin/feature/${ISSUE_NUM}-user-auth"
 
 **目的**: 開発プロセスで得た知見のうち、原則から推論で導けない固有の事実や取り返しのつかない罠を体系的に整理し、チーム全体で共有可能な資産として蓄積する
 
-**実行タイミング**: マージ後・cleanup 後（`<default-branch>` で実行）。**既定チェーン（`/merge-cleanup` → `/retrospective`）では毎 PR 回さず、原則から推論で導けない知見（A〜D で B / C の候補）がある PR だけ**実行する（判定基準の正本は [ace-cycle.md](./ace-cycle.md)）。
+**実行タイミング**: マージ後・cleanup 後（`<default-branch>`、または最新 `origin/<default-branch>` の detached HEAD で実行）。**既定チェーン（`/merge-cleanup` → `/retrospective`）では毎 PR 回さず、原則から推論で導けない知見（A〜D で B / C の候補）がある PR だけ**実行する（判定基準の正本は [ace-cycle.md](./ace-cycle.md)）。
 
 ナレッジとして記録する対象・分類体系・記録の書き方・GitHub Discussions への登録手順は [knowledge-management.md](./knowledge-management.md) が正本。あわせて ACE Playbook への構造化した記録を推奨する。手順（Generate → Reflect → Curate）は [ace-cycle.md](./ace-cycle.md) にある。GitHub Discussions は人間向けの物語的な記録、ACE Playbook は AI ツール向けの構造化した知見として使い分ける。
 
@@ -1298,7 +1298,7 @@ git branch -r --list "origin/feature/${ISSUE_NUM}-user-auth"
 
 **保護判定（必須・直 push を試す前に行う）**: `<default-branch>` に直 push を止める保護があるかを確認する（branch protection API → rulesets API → いずれも判定不能なら既定を試して拒否メッセージで PR 経路へ切替。`/ace-curate` は手順1で最初の編集より前に判定し、保護時は知見ブランチ・判定不能時は detached HEAD へ移ってから書く。判定の規則は `/ace-curate` の references/curate.md の「コミット（手順 5）の規則」）。直 push を止める保護の中身 — classic の PR 必須・必須チェック・push 制限・署名必須・読み取り専用、または rulesets の `pull_request` type — があるときだけ下の既定（直 push）を試みず、chore PR 経路（必須）を使う。force push の禁止だけの classic 保護は `finish.sh knowledge-commit probe` が `classic=protected-no-pr` と出し、rulesets にも `pull_request` type が無ければ `protection=unprotected`（直 push）になる。
 
-**既定（推奨）— `<default-branch>` 直マージ**: 直 push を止める保護の無い `<default-branch>` にのみ適用（force push の禁止だけの保護は対象に含む）。マージ・cleanup 後の `<default-branch>` で `/ace-curate <PR番号>` を実行し、PLAYBOOK.md 追記を **`<default-branch>` に直接 commit + push** する。PLAYBOOK.md は append-only で構造化されており、ID も PRスコープ式（[エントリID規則](../../08-knowledge/PLAYBOOK.md#エントリid規則)）で衝突しないため、ACE 1 サイクル分の小さな知見追加を毎回 PR 化するのは過剰なオーバーヘッド。
+**既定（推奨）— `<default-branch>` 直マージ**: 直 push を止める保護の無い `<default-branch>` にのみ適用（force push の禁止だけの保護は対象に含む）。マージ・cleanup 後の `<default-branch>`（または最新 `origin/<default-branch>` の detached HEAD）で `/ace-curate <PR番号>` を実行し、PLAYBOOK.md 追記を **`<default-branch>` に直接 commit + push** する。PLAYBOOK.md は append-only で構造化されており、ID も PRスコープ式（[エントリID規則](../../08-knowledge/PLAYBOOK.md#エントリid規則)）で衝突しないため、ACE 1 サイクル分の小さな知見追加を毎回 PR 化するのは過剰なオーバーヘッド。
 
 **knowledge コミットの書き込み口（共通）**: `/ace-curate` の PLAYBOOK 追記と `/retrospective` の観測台帳（`OBSERVATIONS.md`）追記は、同梱の `scripts/finish.sh knowledge-commit`（`add` → `commit` → `push`。実体は `scripts/knowledge-commit.sh` で、claim の再生成 `add --claim`・保護判定 `probe`・直 push・PR 経由 `pr` も同じ入口が持つ）で commit を作る。同じセッションで両方が書いた回は 1 コミット（`knowledge: ACE-… / OBS-…`）に畳み、片方だけなら従来どおりの件名の単独コミットになる。commit は記録したパス（PLAYBOOK・台帳と各 claim）へ固定し、コードの変更を含めない。commit の直前に検査用の合成 identity（`fixture` / `*@example.invalid`）を止める。`/ace-curate` は既定ではその場で commit し、同じターンで `/retrospective` へ合流したいときに `ACE_DEFER_TO_RETRO=1` を明示した回だけ `add` までで止める（事前注入 hook は毎 PR の `/ace-curate` や `ACE_DEFER_TO_RETRO=1` を前提にしない）。`/retrospective` はモード判定の直後に保留を確かめ、振り返りを実施しない回でも回収する。
 

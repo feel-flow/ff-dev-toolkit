@@ -179,7 +179,7 @@ append_plan_sections() {
           echo "\`$(delegate_dir_for "$cli_name")/${perspective_name}.response.md\`."
           echo "Wait until ALL pending delegated responses have been written, then re-run the"
           echo "original command below **WITHOUT \`--resume\`** to adopt them and regenerate this report."
-          echo "Every non-delegated task runs again; prior/continued evidence forbids cached resume."
+          continuation_external_advice
           echo "Keep the original model/config-selection environment; this command does not restore it."
           echo ""
           echo "Re-run command:"

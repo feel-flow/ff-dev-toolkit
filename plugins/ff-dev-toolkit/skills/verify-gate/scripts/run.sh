@@ -166,4 +166,27 @@ if [[ "$start_dirty" != unverified && -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" 
 fi
 printf 'GATE_RECORD_START_DIRTY=%s\n' "$start_dirty" >&2
 
+# 通常 PR の専用入口は導入先が scripts で選択する。明示引数はそのまま従来の入口へ渡す。
+for arg in "$@"; do
+  if [[ "$arg" == --toolkit-pr && "$#" != 1 ]]; then
+    echo "--toolkit-pr は単独で指定してください" >&2
+    exit 2
+  fi
+done
+if [[ "${1:-}" == --toolkit-pr ]]; then
+  shift
+  if [[ -f package.json ]]; then
+    gate="$(node -e '
+      const scripts = JSON.parse(require("fs").readFileSync("package.json", "utf8")).scripts
+      const pr = scripts?.["verify:gate:pr"]
+      if (pr !== undefined && (typeof pr !== "string" || !pr.trim())) process.exit(2)
+      process.stdout.write(pr ? "verify:gate:pr" : "verify:gate")
+    ')" || { echo "package.json の PR 用ゲートを判定できません" >&2; exit 2; }
+    case "$gate" in
+      verify:gate:pr) exec pnpm run verify:gate:pr ;;
+      verify:gate) ;;
+      *) exit 2 ;;
+    esac
+  fi
+fi
 exec pnpm verify:gate "$@"

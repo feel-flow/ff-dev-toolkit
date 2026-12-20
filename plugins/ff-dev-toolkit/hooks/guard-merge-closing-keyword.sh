@@ -12,7 +12,9 @@
 # is rounded up, and calls cut at their alarm count their alarm even if the wall clock steps back; a step
 # back during a call that completes is not corrected), plus about 6.5 s of parsing measured with full
 # inspection, about 14.5 s < 25 s. The shared window counts from the first gh call.
-# Local optional-inspection bounds: command/message 8 KiB, response 64 KiB, 32 Refs, 4 sanitize passes.
+# Bound raw shell input separately from the effective squash message: comments,
+# heredocs and unrelated commands do not consume the message budget.
+# Other limits: body-file 8 KiB, response 64 KiB, 32 Refs, 4 sanitize passes.
 # No eval, repo settings changes, issue writes, or MCP handling.
 input=""
 IFS= read -r -d '' input || true
@@ -257,9 +259,16 @@ mc_finish() {
 }
 tool="$(printf '%s' "$input" | jq -er '.tool_name | strings' 2>/dev/null)" || { mc_note '入力JSONを読めないため検査を省略しました。'; mc_finish; }
 [ "$tool" = Bash ] || exit 0
-cmd="$(printf '%s' "$input" | jq -er '.tool_input.command | strings' 2>/dev/null)" || { mc_note 'Bash commandを読めないため検査を省略しました。'; mc_finish; }
+# Keep trailing line feeds in the byte count despite shell command substitution.
+cmd="$(printf '%s' "$input" | jq -er '.tool_input.command | strings | . + "X"' 2>/dev/null)" || { mc_note 'Bash commandを読めないため検査を省略しました。'; mc_finish; }
+cmd="${cmd%X}"
 case "$cmd" in *gh*merge*) ;; *) exit 0 ;; esac
-[ "${#cmd}" -le 8192 ] || { mc_note 'commandが8KiB上限を超えるため未検査です。finish.sh precheckで確認してください。'; mc_finish; }
+MC_COMMAND_KIB=32
+MC_MESSAGE_KIB=16
+if [ "${#cmd}" -gt $((MC_COMMAND_KIB * 1024)) ]; then
+  mc_note "コマンドが ${MC_COMMAND_KIB} KiB を超えたため未検査です。マージする場合は finish.sh precheck で確認してください。"
+  mc_finish
+fi
 case "$cmd" in *$'\001'*) mc_note '内部区切りを含むshell値のため検査を省略しました。'; mc_finish ;; esac
 plugin_root="${BASH_SOURCE[0]%/*}/.."
 for helper in "$plugin_root/tests/lib/review-shell-lex.sh" "$plugin_root/scripts/lib/merge-message.sh" "$plugin_root/scripts/lib/abs-path.sh"; do
@@ -620,7 +629,10 @@ mc_inspect() {
     body="$(printf '%s' "$response" | jq -er '.data.node.viewerMergeBodyText | strings'; rc=$?; printf X; exit "$rc")" || { mc_note 'server既定本文を読めないため検査を省略しました。'; return; }
     body="${body%X}"; body="${body%$'\n'}"
   fi
-  [ $((${#subject}+${#body})) -le 8192 ] || { mc_note '実効messageが8KiB上限を超えるため未検査です。finish.sh precheckで確認してください。'; return; }
+  if [ $((${#subject} + ${#body})) -gt $((MC_MESSAGE_KIB * 1024)) ]; then
+    mc_note "マージの件名と本文が合計 ${MC_MESSAGE_KIB} KiB を超えたため未検査です。finish.sh precheck で確認してください。"
+    return
+  fi
   mc_check "$subject" "$body" || { mc_note 'keyword判定が成立しないため検査を省略しました。'; return; }
   [ "$CHECK_RC" -eq 1 ] || return
   local conflict="$CHECK_OUT" safe_subject safe_body recovery origin_sha
@@ -651,7 +663,10 @@ $recovery"
 }
 cwd="$(printf '%s' "$input" | jq -er '.cwd | strings | select(length>0)' 2>/dev/null)" || { mc_note 'cwdを取得できないため検査を省略しました。'; mc_finish; }
 [ -d "$cwd" ] && [ -r "$cwd" ] || { mc_note 'cwdを読めないため検査を省略しました。'; mc_finish; }
-code="$(ff_lex_code "$cmd")" || { mc_note 'shell構文を解析できないため検査を省略しました。'; mc_finish; }
+code="$(ff_lex_code "$cmd")" || { mc_note 'shell構文を解析できないため未検査です。マージする場合は finish.sh precheck で確認してください。'; mc_finish; }
+# Drop comments and heredoc data before spending time on segments and tokens.
+# Keep the complete code when a candidate remains: preceding commands can change cwd or GH_REPO.
+case "$code" in *gh*merge*) ;; *) exit 0 ;; esac
 segments="$(ff_lex_segments "$code")" || { mc_note 'shell区間を解析できないため検査を省略しました。'; mc_finish; }
 MC_DENY=""; MC_CWD_UNKNOWN=0; MC_ENV_UNKNOWN=0; prior=0
 while [ -n "$segments" ]; do

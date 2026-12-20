@@ -231,10 +231,12 @@ else
 fi
 clear_lanes
 
-# 正常完了の出口は「委譲結果の回収」。回収の到達が「委譲したレビューは終わった」の宣言で、
-# ここで消さないと 3 分のレビューのあと寿命上限（既定 1800 秒）まで凍結が残る。
-# 委譲レーンを 1 本置いた状態で回収関数を呼び、消えることを実測する。
+# 回収時はレーンより新しい応答が一致したときだけ解放する。
 clear_lanes
+H15_OUT="$REPO/.review-results/claude-code/code-review.md"
+printf 'output-file=%s\n' "$H15_OUT" > "$DELEG_DIR/code-review.request"
+printf 'review\n' > "$H15_OUT"
+touch -t 200001010000 "$H15_OUT"
 run_hook "$(generic_agent_json "$DELEG_MARK" tu-d10)"
 if [ "$(lane_count)" -eq 1 ]; then
   ( set -e
@@ -242,7 +244,13 @@ if [ "$(lane_count)" -eq 1 ]; then
     DELEGATE_TO_HOST=true
     # 回収本体は委譲状態を要求するので、レーン解放の関数だけを取り出して回す。
     eval "$(awk '/^release_delegated_review_lanes\(\) \{/{f=1} f{print} f && /^\}$/{exit}' "${MA_SOURCES[@]}")"
-    release_delegated_review_lanes )
+    release_delegated_review_lanes "$H15_OUT" "$H15_OUT"
+    [ "$(lane_count)" -eq 1 ] || exit 1
+    touch -t 200101010000 "$LANE_DIR"/*.lane
+    touch "$H15_OUT"
+    release_delegated_review_lanes "$H15_OUT.other" "$H15_OUT"
+    [ "$(lane_count)" -eq 1 ] || exit 1
+    release_delegated_review_lanes "$H15_OUT" "$H15_OUT" )
   if [ "$(lane_count)" -eq 0 ]; then
     ok "(h15) 委譲結果の回収で委譲レーンが解放される（正常完了の出口）"
   else
@@ -258,7 +266,8 @@ run_hook "$(agent_json 'pr-review-toolkit:code-reviewer' Agent tu-d11)"
 ( set -e
   OUTPUT_DIR="$REPO/.review-results"
   eval "$(awk '/^release_delegated_review_lanes\(\) \{/{f=1} f{print} f && /^\}$/{exit}' "${MA_SOURCES[@]}")"
-  release_delegated_review_lanes )
+  release_delegated_review_lanes "$H15_OUT" "$H15_OUT" )
+rm -f "$DELEG_DIR/code-review.request" "$H15_OUT"
 if [ "$(lane_count)" -eq 1 ]; then
   ok "(h15) 回収の解放は委譲レーンだけを消す（名簿の型のレーンは残る）"
 else

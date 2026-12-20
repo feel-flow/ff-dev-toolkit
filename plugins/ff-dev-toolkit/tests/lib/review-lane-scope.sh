@@ -43,9 +43,10 @@ ff_lane_body_field() { # 一度だけ安全に読んだsnapshotのフィール�
   printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1
 }
 
-ff_lane_record_limit() { # <public|claim> <agent_id> <max> <pending>
+ff_lane_record_limit() { # <public|claim> <agent_id> <max> <pending> <perspectives>
   local limit="$3"
-  if [ "$1" = public ] && [ -z "$2" ] && [ "$4" -lt "$3" ]; then limit="$4"; fi
+  # 汎用委譲の起動 ID は終了照合の補助。終了イベントが届かなくても寿命を延ばさない。
+  if [ "$1" = public ] && { [ -z "$2" ] || [ "${5:-}" = delegated-review ]; } && [ "$4" -lt "$3" ]; then limit="$4"; fi
   printf '%s\n' "$limit"
 }
 
@@ -135,7 +136,7 @@ EOF
   e="$(ff_lane_body_field "$body" started_epoch)"
   case "$e" in '' | *[!0-9]*) return 0 ;; esac
   a="$(ff_lane_body_field "$body" agent_id)"
-  limit="$(ff_lane_record_limit "$kind" "$a" "$max" "$pend")"
+  limit="$(ff_lane_record_limit "$kind" "$a" "$max" "$pend" "$(ff_lane_body_field "$body" perspectives)")"
   age=$((now - e))
   [ "$age" -le "$limit" ] && [ "$age" -ge -300 ] || return 0
   printf '%s\t%s\t%s\n' "$(ff_lane_body_field "$body" perspectives)" "$age" "$w"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 委譲応答の取り込みで外部 CLI を再起動する修正前の実装は、起動回数の検査で 2 回（期待 1 回）となり失敗。
 # 空振り検出（Issue `#3254`）: `cases_dismissal.py` の検査に対し、12 変異がすべて赤（無変異は緑。2026-12-15 macOS 実測）。
 #   review-evidence.py: 残った Critical を見ない / 空の理由・空の承認記録・別の証跡用・Critical 以外・重複を許す / 件数に出ない
 #   Critical を見ない / 集計表と finding の件数を照合しない / symlink のマニフェストを読む。shell: スコープ指示をプロンプトへ入れない /
@@ -101,6 +102,7 @@ for _dismiss_case in test_dismissal_resolves_only_the_approved_findings \
   }
 done
 for _mixin_case in test_continued_host_delegation_adopts_all_from_the_advertised_command \
+  test_continued_host_delegation_reruns_after_head_change \
   test_continued_host_delegation_preserves_fresh_boundary_prior \
   test_prior_only_host_delegation_uses_the_same_safe_batch_advice \
   test_continued_host_delegation_does_not_waive_missing_boundary_prior \
@@ -113,6 +115,10 @@ for _mixin_case in test_continued_host_delegation_adopts_all_from_the_advertised
     exit 1
   }
 done
+grep -F 'self.check_external_dispatch(context, tasks)' "$CASES_MIXIN" >/dev/null || {
+  echo "ERROR: missing external dispatch checks" >&2
+  exit 1
+}
 for _privacy_case in test_installed_fixture_ignores_precreated_shared_siblings test_shell_fixtures_ignore_precreated_shared_paths; do
   grep -F "    def ${_privacy_case}(self):" "$CASES" >/dev/null || {
     echo "ERROR: privacy regression case missing: $_privacy_case" >&2

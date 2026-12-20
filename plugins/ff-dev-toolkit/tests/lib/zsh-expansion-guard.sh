@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # zsh の equals 展開を deny、未引用 scalar を警告する。
 # 判定本体は既存 lexer を共有する。入力コマンドは評価しない。
+# Claude Code の Bash は noequals の zsh で動く（2026-12-19 実測。Issue `#3292`）ため、
+# Claude Code（CLAUDECODE=1・GROK_PLUGIN_ROOT 無し・FF_DEV_TOOLKIT_AGY_HOOK_EVENT 無し・
+# 入力に model 無し）では equals を検出・停止しない。素の zsh ホストでは従来どおり停止する。
 # 値不明の scalar は止めない（利用者の画面へは出さず、エージェントへ PostToolUse で知らせる）。
 # 同一呼び出しの直前代入が一覧を示す形だけ事前停止する。
 # 入力書き換えに対応した Claude Code 環境で permission_mode が bypassPermissions のときだけ、guard-zsh-glob.sh が scalar / scalar-list の呼び出しの先頭へ
@@ -33,6 +36,18 @@ command -v jq >/dev/null 2>&1 || exit 0
 cmd="$(printf '%s' "$input" | jq -r 'select(type == "object" and .tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)" || exit 0
 [ -n "$cmd" ] || exit 0
 hook_event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty | select(type == "string")' 2>/dev/null)" || hook_event=""
+# Claude Code の Bash は noequals の zsh で動く（2026-12-19 実測。Issue `#3292`）。
+# CLAUDECODE=1 だけでは決めない（Claude Code から起動した codex / grok / Antigravity を除外）。
+is_claude_code=0
+if [ "${CLAUDECODE:-}" = 1 ] && [ -z "${GROK_PLUGIN_ROOT:-}" ] && [ -z "${FF_DEV_TOOLKIT_AGY_HOOK_EVENT:-}" ]; then
+  if printf '%s' "$input" | jq -e 'type == "object" and (has("model") | not)' >/dev/null 2>&1; then
+    is_claude_code=1
+  fi
+fi
+# Claude Code では equals を対象外にするため、`$` を含まない呼び出し（scalar が在り得ない）は即終了する。
+if [ "$is_claude_code" -eq 1 ]; then
+  case "$cmd" in *'$'*) ;; *) exit 0 ;; esac
+fi
 ack="$cmd"
 while :; do
   case "$ack" in ' '* | $'\t'* | $'\n'*) ack="${ack#?}" ;; *) break ;; esac
@@ -63,11 +78,16 @@ unavailable() {
       *) exit 0 ;;
     esac
   fi
-  # 停止候補が生文字列にも無い scalar-only の入力は、解析失敗でも止めない。
+  # 停止候補が生文字列にも無い scalar-only の入力（および noequals の Claude Code）は、解析失敗でも止めない。
+  if [ "$is_claude_code" -eq 0 ]; then
+    case "$cmd" in
+      =?* | *' ='?* | *$'\t='?* | *$'\n='?*) deny "zsh 展開ガード: 判定不能（$1）。ヘルパを更新・復旧してください。" ;;
+    esac
+  fi
   case "$cmd" in
-    =?* | *' ='?* | *$'\t='?* | *$'\n='?*) deny "zsh 展開ガード: 判定不能（$1）。ヘルパを更新・復旧してください。" ;;
-    *) warn "zsh 展開ガード: 判定不能（$1）。未引用変数の検査を完了できませんでした。" ;;
+    *'$'*) warn "zsh 展開ガード: 判定不能（$1）。未引用変数の検査を完了できませんでした。" ;;
   esac
+  exit 0
 }
 if ! source "${BASH_SOURCE[0]%/*}/../../hooks/asdd-hook-gate.sh"; then
   unavailable 'ASDD helper 不在'
@@ -87,6 +107,18 @@ rc=0
 code="$(ff_heredoc_strip "$cmd")" || rc=$?
 case "$rc" in 0 | 3) ;; *) unavailable 'heredoc 走査未完了' ;; esac
 hits="$(ff_zsh_expansion_scan "$code")" || unavailable '引用・展開の走査未完了'
+if [ "$is_claude_code" -eq 1 ] && [ -n "$hits" ]; then
+  filtered_hits=""
+  while IFS= read -r hline; do
+    [ "$hline" = "equals" ] && continue
+    [ -n "$hline" ] || continue
+    filtered_hits="${filtered_hits:+${filtered_hits}
+}${hline}"
+  done <<EOF
+$hits
+EOF
+  hits="$filtered_hits"
+fi
 # 呼び出しの最初の文が setopt SH_WORD_SPLIT なら（guard-zsh-glob.sh の書き換え後の形。Issue `#2491`）、
 # 未引用の変数は bash と同じ規則で分割されるので scalar / scalar-list は警告・停止の対象でない。equals は残す。
 # 判定関数が無い（古いヘルパ）ときは前置を認めない側（従来どおり警告する側）に倒す。

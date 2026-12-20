@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 空振り検出: suite-pipe-grep.sh を欠いた隔離コピーで、読み込みの診断と rc=1 を確認（2026-11-29 macOS）。完了印と読み込み集合も照合し、走査器ごとの違反・未取得・空一覧は各 cases 内の対照で検査する。
 # run-all-required: yes — リポジトリ横断の静的検査と集約 hook の実登録を検査する
-# run-all-depends: /**.sh /**.bash /**SKILL.md docs-template/**.md
-# run-all-depends: tests/ hooks/ scripts/lib/
-# run-all-depends: /scripts/* /plugins/*/scripts/* /.claude/hooks/*
-# run-all-depends: /plugins/*/.claude-plugin/plugin.json /oss/ff-dev-toolkit/
+# run-all-depends: tests/run-all.sh tests/lib/ tests/*/verify.sh
+# run-all-indirect: /**.sh /**.bash /**SKILL.md docs-template/**.md
+# run-all-indirect: tests/ hooks/ scripts/lib/
+# run-all-indirect: /scripts/* /plugins/*/scripts/* /.claude/hooks/*
+# run-all-indirect: /plugins/*/.claude-plugin/plugin.json /oss/ff-dev-toolkit/
 # run-all-not-depends: /docs/04-quality/TESTING.md タグの正本への説明であり文書は読まない
 
 set -euo pipefail

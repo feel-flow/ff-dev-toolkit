@@ -1,6 +1,6 @@
 # ACE サイクル運用手順（Generate → Reflect → Curate ＋ 定期 Refine）
 
-> **Parent**: [DEPLOYMENT.md](../DEPLOYMENT.md) | **Workflow Step**: 10
+> **Parent**: `docs/05-operations/DEPLOYMENT.md`（コピー元は「関連リソース」を参照） | **Workflow Step**: 10
 > **関連**: [PLAYBOOK.md](../../08-knowledge/PLAYBOOK.md) | [ACE フレームワーク概念](https://github.com/feel-flow/ai-spec-driven-development/blob/HEAD/docs/ACE_FRAMEWORK.md)
 
 ## ドメイン知識と指定資料
@@ -69,7 +69,7 @@ ACE (Agentic Context Engineering) サイクルは、マージ後・cleanup 後�
 
 **目的**: 開発で得た知見のうち、原則から推論で導けない固有の事実や取り返しのつかない罠を構造化し、AIツールが次回タスクで自動参照できる Playbook エントリとして永続化する
 
-**実行タイミング**: マージ後・cleanup 後（`<default-branch>` で実行）、A〜D の B / C の候補がある PR だけ
+**実行タイミング**: マージ後・cleanup 後（`<default-branch>`、または最新 `origin/<default-branch>` の detached HEAD で実行）、A〜D の B / C の候補がある PR だけ
 
 ### 運用パターン
 
@@ -454,9 +454,9 @@ Generate → Reflect → Curate は「増やす」一方向のサイクルであ
 **対応**: 再利用計測レポートを実行し、Helpful カウンター（手動更新）と実際の参照実績（git log / 相互参照）の乖離を確認する。
 
 ```bash
-npm run ace:reuse-report
+FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/ace-reuse-report.ts" docs/08-knowledge/PLAYBOOK.md
 # 閾値の上書き（既定 30 日）
-ACE_REUSE_STALE_DAYS=120 npm run ace:reuse-report
+ACE_REUSE_STALE_DAYS=120 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/ace-reuse-report.ts" docs/08-knowledge/PLAYBOOK.md
 ```
 
 - **git参照**: `knowledge:` キュレーションコミットを除くコミットの件名・本文中の ACE ID 言及数
@@ -477,11 +477,17 @@ ACE_REUSE_STALE_DAYS=120 npm run ace:reuse-report
 - **ナレッジ管理**: knowledge-management.md - GitHub Discussions ベースの管理（`/ace-setup` の配置対象外・`${FF_DEV_TOOLKIT_ROOT}/docs-template/05-operations/deployment/knowledge-management.md` からコピー）
 - **autonomous 化**: ace-autonomous.md - subagent + worktree（任意。`/ace-setup` の配置対象外・`${FF_DEV_TOOLKIT_ROOT}/docs-template/05-operations/deployment/ace-autonomous.md` からコピー）
 - **Git ワークフロー**: git-workflow.md - ワークフロー全体の中での位置づけ（`/ace-setup` の配置対象外・`${FF_DEV_TOOLKIT_ROOT}/docs-template/05-operations/deployment/git-workflow.md` からコピー）
-- **親ドキュメント**: [DEPLOYMENT.md](../DEPLOYMENT.md) - 運用ガイド索引
+- **親ドキュメント**: `docs/05-operations/DEPLOYMENT.md` - 運用ガイド索引（未配置なら `${FF_DEV_TOOLKIT_ROOT}/docs-template/05-operations/DEPLOYMENT.md` からコピー）
 
 ---
 
 ## Changelog
+
+### [1.12.1] - 2026-12-18
+
+#### 修正
+
+- `/ace-setup` 単独での導入に合わせて、運用ガイド索引のコピー元と同梱スクリプトによる再利用計測の手順を示した
 
 ### [1.12.0] - 2026-11-23
 

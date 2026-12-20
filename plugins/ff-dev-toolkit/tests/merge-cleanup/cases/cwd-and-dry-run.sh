@@ -181,7 +181,8 @@ fi
 rm -f "$IGN_WT/local-secret.env"
 git -C "$AC1_MAIN" worktree remove "$IGN_WT"
 
-# 45.2 AC4: main tree からの起動は従来どおり完走し、対象 worktree ごと掃除する
+# 45.2 AC4: main tree からの起動は完走し、対象 worktree ごと掃除する。base を保持する別 worktree は
+# 動かさず、main tree 側を origin/<base> へ detach する（Issue `#3244`）
 OWN_MAIN_BRANCH='feature/#60b-own-main'
 OWN_MAIN_WT="$TMP/wt-60b"
 git -C "$BASE_OWNER" branch -q "$OWN_MAIN_BRANCH" develop
@@ -211,11 +212,12 @@ EXIT_OWN_MAIN=$?
 set -e
 if exit_is_complete "$EXIT_OWN_MAIN" \
   && grep -q "マージ後 Cleanup 結果" "$TMP/run-own-main.log" \
-  && ! grep -q "呼び出し元 worktree の detach:" "$TMP/run-own-main.log" \
+  && grep -q "呼び出し元 worktree の detach: origin/develop の detached HEAD へ切り替え済み" "$TMP/run-own-main.log" \
+  && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ] \
   && ! remote_has "$OWN_MAIN_BRANCH" \
   && ! git -C "$BASE_OWNER" show-ref -q "refs/heads/$OWN_MAIN_BRANCH" \
   && [ ! -d "$OWN_MAIN_WT" ]; then
-  ok "AC4: main tree からの起動は従来どおり完走し、対象 worktree とブランチを削除する"
+  ok "AC4: main tree からの起動は base 保持 worktree を動かさずに完走し、対象 worktree とブランチを削除する"
 else
   bad "AC4: main tree からの起動が期待どおりでない (exit=${EXIT_OWN_MAIN})"
   tail -25 "$TMP/run-own-main.log" >&2
@@ -264,13 +266,13 @@ fi
 
 # 45.3b --dry-run + --worktree-branch 付きで中断した案内は全 CLI オプションを保持し、--dry-run なしの本番コマンドを出さない
 set +e
-( cd "$DIRTY_OWN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" --dry-run --worktree-branch extra/wt-keep 61 ) > "$TMP/run-dirty-dry-flags.log" 2>&1
+( cd "$DIRTY_OWN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" --dry-run --detach-base-worktree --worktree-branch extra/wt-keep 61 ) > "$TMP/run-dirty-dry-flags.log" 2>&1
 EXIT_DIRTY_DRY=$?
 set -e
 if [ "$EXIT_DIRTY_DRY" -eq 1 ] \
-  && grep -qE '^  bash .+ --dry-run --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
+  && grep -qE '^  bash .+ --dry-run --detach-base-worktree --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
   && grep -qF "git fetch origin +refs/heads/develop:refs/remotes/origin/develop && git switch --no-overwrite-ignore --detach refs/remotes/origin/develop && bash " "$TMP/run-dirty-dry-flags.log" \
-  && grep -qE '&& bash .+ --dry-run --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
+  && grep -qE '&& bash .+ --dry-run --detach-base-worktree --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
   && ! grep -qE 'bash [^[:space:]]+ 61$' "$TMP/run-dirty-dry-flags.log"; then
   ok "dirty 中断時の再実行案内が --dry-run / --worktree-branch 等の元の CLI オプションを保持する"
 else
@@ -532,8 +534,8 @@ fi
 # が無い」で、--help は PR 番号として解釈されない。
 #
 # ここでは呼び出し元を detached、base (develop) を別 worktree が保持、という構成にする。
-# 通常実行はこの構成で「呼び出し元を develop へ switch し、base 保持 worktree を detach
-# する」ので、dry-run がそれを見送ったことを状態の差として観測できる。
+# 通常実行はこの構成で呼び出し元を origin/develop へ detach する（HEAD が進む）ので、
+# dry-run がそれを見送ったことを状態の差として観測できる。
 #
 # fixture は「dry-run の予告が実行時の削除より少なくなる」壊れ方を観測できる形にする:
 #   - 対象 PR の head をローカルブランチ + worktree として残す
@@ -841,8 +843,9 @@ if remote_has "$DRY_TARGET" \
   && [ -d "$TMP/wt-dry-gone" ] \
   && [ -d "$TMP/wt-dry-chain" ] \
   && [ -z "$(git branch --show-current)" ] \
+  && [ "$(git rev-parse HEAD)" = "$OID_DEVELOP_BEFORE" ] \
   && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ]; then
-  ok "--dry-run は削除対象に挙げたものを実際には消さず、base 復帰のための detach も行わない"
+  ok "--dry-run は削除対象に挙げたものを実際には消さず、呼び出し元の detach も base を保持する worktree の切り替えも行わない"
 else
   bad "--dry-run が削除・切り替えを実行している"
 fi

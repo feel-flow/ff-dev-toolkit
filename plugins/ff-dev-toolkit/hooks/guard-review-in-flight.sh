@@ -132,6 +132,8 @@
 #   - 対応づけ: `SubagentStart`（`agent_id` / `agent_type`。`tool_use_id` は無い）。
 #     ここで既存レーンへ `agent_id` を書き込み、以後の解放を**個体で**対応づける。
 #     レーンの新設はしない（isolation / subagent_type が載らないため）。
+#   - 汎用型への委譲は PostToolUse（Agent / Task）の非同期起動結果で tool_use_id と agentId を
+#     対応づける。終了時に同型の最古へフォールバックせず、対応した ID のみ解放する。
 #   - 解放 1: `SubagentStop`（`agent_id` / `agent_type` を持つ。`tool_name` は無い）。
 #     `agent_id` が一致するレーンを 1 本閉じる。**同じ `agent_id` の 2 回目以降は no-op**
 #     （`SubagentStop` はサブエージェントが 1 回応答を終えるたびに発火するので、
@@ -143,9 +145,8 @@
 #     **auto mode（分類器）による拒否のときだけ発火する**ので、利用者が手で断った起動は
 #     ここへ来ない。したがってこれは best-effort の追加経路であって、唯一の解放経路には
 #     しない（未対応づけレーンの短い寿命がその受け皿 = 下の LANE_PENDING_MAX_AGE）。
-#   `PostToolUse` は使わない — 背景実行のサブエージェントで「起動時に出るのか完了時に
-#   出るのか」がハーネス側で保証されておらず、起動時に出る版では 1 本目の完了を待たずに
-#   凍結が解けるため（部分完了で解けないという受け入れ条件に反する）。
+#   `PostToolUse` は ID の照合にだけ使う。背景実行では起動時に発火するため、
+#   このイベントだけでは解放しない。汎用委譲の寿命は ID 照合後も未対応と同じ。
 #
 # レーンを取らないケース（意図的な非適用。ここが「止まらない理由」の正本）:
 #   - `tool_input.isolation` が `worktree` の起動。隔離されたレビュアーは親と作業ツリーを
@@ -689,7 +690,7 @@ if [ "$LANE_DONE" -gt 0 ]; then
 fi
 if [ "$LANE_RECLAIMED" -gt 0 ]; then
   _reclaimed_lane_display="$(printf '%s\n' "${LANE_RECLAIMED_DIR_PATHS:-$LANE_DIR}" | awk 'NF' | paste -sd ' ' -)"
-  guard_notes="${guard_notes}ℹ️ ff-dev-toolkit guard（レビュー走行中レーン）: 寿命を過ぎた未終端のレーンを ${LANE_RECLAIMED} 本回収しました（対応づけ済み ${LANE_MAX_AGE} 秒 / 未対応づけ ${LANE_PENDING_MAX_AGE} 秒）。解放イベントを取りこぼしたレーンの自動回収で、この回収によって凍結が解けています。
+  guard_notes="${guard_notes}ℹ️ ff-dev-toolkit guard（レビュー走行中レーン）: 寿命を過ぎた未終端のレーンを ${LANE_RECLAIMED} 本回収しました（対応づけ済み ${LANE_MAX_AGE} 秒 / 未対応づけと汎用委譲 ${LANE_PENDING_MAX_AGE} 秒）。解放イベントを取りこぼしたレーンの自動回収で、この回収によって凍結が解けています。
 レーン置き場: ${_reclaimed_lane_display:-$LANE_DIR}
 "
 fi
@@ -803,7 +804,7 @@ emit_deny "⚠️ ff-dev-toolkit guard（レビュー走行中・作業ツリー
   1) ツール非依存の復旧: ロックを消す → rm -- $(shq "$LOCK")
      サブエージェントのレーンを消す → rm -rf -- ${_active_lane_rm_args}
      （どのツールからでも効きます。次のレビュー実行がロックを置き直します。レーンは
-     対応づけ済みで ${LANE_MAX_AGE} 秒・未対応づけで ${LANE_PENDING_MAX_AGE} 秒を過ぎると
+     対応づけ済みで ${LANE_MAX_AGE} 秒・未対応づけと汎用委譲で ${LANE_PENDING_MAX_AGE} 秒を過ぎると
      走査時に自動で回収されるので、放置しても凍結は永続しません）
   2) Bash ツールで実行するコマンドに限り、対象のコマンド（区間）の先頭に環境代入を付ける
      → FF_REVIEW_LOCK_ACK=1 git ... / FF_REVIEW_LOCK_ACK=1 tee ...

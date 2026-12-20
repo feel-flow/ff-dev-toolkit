@@ -222,7 +222,7 @@ _ff_finish_cross_model_reprobe_cases() {
   # API の commits[].committedDate に時刻がある場合はフォールバックして判定する
   jq --arg ts "2026-11-20T12:00:00Z" '.commits[0].committedDate = $ts' "$TMP/pr.json" >"$TMP/pr-cm-api.json"
   cp "$TMP/pr-cm-api.json" "$TMP/pr.json"
-  run_finish "$cm_work" precheck 7
+  MULTI_AGENT_SECURITY_REVIEW=off run_finish "$cm_work" precheck 7
   if has_line "$OUT" "CROSS_MODEL_REPROBE_GATE=fresh" && ! has_line "$OUT" "PRECHECK=blocked"; then
     ok "CM7b: 手元 git に無くても API commits[].committedDate で新しい記録を fresh と判定する"
   else

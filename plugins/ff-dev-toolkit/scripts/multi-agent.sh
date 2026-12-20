@@ -181,7 +181,9 @@
 #   Finishing the round trip: the host writes its result to
 #   generation-specific output-file named in the handoff and RE-RUNS THE SAME COMMAND. Normally add
 #   --resume to keep the other lanes' results. With prior/continued evidence, write ALL delegated
-#   responses first and re-run without --resume; other lanes run again. A result is adopted only when it answers THIS run's
+#   responses first and re-run without --resume. A continuation without a required prior reuses
+#   verified external results on identical inputs unless FF_REVIEW_RERUN_EXTERNAL=1 is set.
+#   A delegated result is adopted only when it answers THIS run's
 #   prompt — the request record holds the prompt digest and a response built from a different
 #   input is refused before handoff/report/cache changes on same-HEAD --resume. New HEADs use
 #   separate .delegated/generations/<generation>/ response paths, preserving old responses.
@@ -1137,18 +1139,17 @@ main() {
     echo "      runs. It requires the line anchor and an existing prompt file, so a mention of the" >&2
     echo "      marker inside prose does not freeze anything. Dropping the line only loses that" >&2
     echo "      guard; the review still works." >&2
-    echo "      The lane is released when the launch is denied, or by its own age limit — a" >&2
-    echo "      subagent-stop event carries no correlation id, so a generic type cannot be matched" >&2
-    echo "      back to this review without risking the release of someone else's lane." >&2
+    echo "      The guard releases a completed async review when it can match the launch and" >&2
+    echo "      subagent IDs. Otherwise, extracting the matching response releases its lane." >&2
     print_delegation_step2_guidance
     if [[ -n "$REVIEW_EVIDENCE_PRIOR" || -n "$REVIEW_EVIDENCE_PARENT" ]]; then
       echo "   3) Wait until ALL pending delegated responses have been written, then re-run the" >&2
-      echo "      original command below WITHOUT --resume. Prior/continued evidence forbids --resume" >&2
-      echo "      so that cached work cannot stand in for tasks run after the prior review." >&2
+      echo "      original command below WITHOUT --resume. The same command verifies the evidence again." >&2
       echo "   Re-run command:" >&2
       printf '      %s\n' "$INVOCATION_DISPLAY" >&2
       echo "      Keep the original model/config-selection environment; this command does not restore it." >&2
-      echo "      Every non-delegated task runs again. Do not re-run after only some responses:" >&2
+      continuation_external_advice >&2
+      echo "      Do not re-run after only some responses:" >&2
       echo "      without --resume, already adopted results are cleared and delegated again." >&2
       echo "      If only part of the batch was adopted, keep this output directory intact." >&2
       echo "      Choose an external or gitignored directory so the evidence worktree stays clean." >&2
@@ -1176,6 +1177,7 @@ main() {
     exit 1
   fi
   if [[ -n "$DELEGATED_TASKS" ]]; then
+    save_continuation_results || exit 1
     exit 3
   fi
 }

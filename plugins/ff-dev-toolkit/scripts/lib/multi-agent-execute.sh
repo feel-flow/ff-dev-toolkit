@@ -152,55 +152,38 @@ guard_outstanding_delegations() {
 # 成立しているか」の判定はアダプタ側（delegate_task）に 1 箇所だけ置く — 同じ判定を
 # 2 箇所に置くと、片方だけ緩めた回に受理条件が静かにずれる。
 # 委譲レビューのレーン（PreToolUse hook が置く凍結レーン）を解放する。
-# あの経路のレーンは、終端イベントに相関 ID が無いため agent 系イベントでは閉じられない。
-# **回収の到達そのものが「委譲したレビューは終わった」という宣言**なので、ここが唯一の
-# 確定的な解放点になる。ここで消さないと、3 分のレビューのあと未対応レーンの寿命
+# 非同期起動時に ID を照合できず、抽出による解放もなかったレーンをここで回収する。
+# ここで消さないと、3 分のレビューのあと未対応レーンの寿命
 # （既定 1800 秒）まで編集が凍結され、「正常完了」が「手で拒否された起動」と同じ扱いになる。
 # レーンの形式は hook 側の正本に合わせる（`perspectives=delegated-review` を持つ *.lane）。
-release_delegated_review_lanes() {
-  local lane_dir lane out_phys sibling_out sibling_lane_dir lane_of
-  lane_dir="${OUTPUT_DIR}/.review-in-flight.d"
-  if [[ ! -L "$lane_dir" && -d "$lane_dir" ]]; then
+release_delegated_review_lanes() { # <起動時の出力先> <回収したファイル>
+  local lane_dir lane out_phys sibling_out="" lane_of base
+  [[ ! -L "$2" && -f "$2" ]] || return 0
+  out_phys="$(cd -P -- "$OUTPUT_DIR" 2>/dev/null && pwd -P)" || return 0
+  # 先行段のレーンは既定の .review-results 側にも記帳される。どちらでも
+  # 同じ出力先で、かつ再起動より新しい応答があるレーンだけを解放する。
+  case "${out_phys##*/}" in
+    .review-results-precheck) sibling_out="${out_phys%/*}/.review-results" ;;
+    .review-results) sibling_out="${out_phys%/*}/.review-results-precheck" ;;
+  esac
+  for base in "$out_phys" "$sibling_out"; do
+    [[ -n "$base" && ! -L "$base" && -d "$base" ]] || continue
+    lane_dir="$base/.review-in-flight.d"
+    [[ ! -L "$lane_dir" && -d "$lane_dir" ]] || continue
     for lane in "$lane_dir"/*.lane; do
-      [[ ! -L "$lane" && -f "$lane" ]] || continue
+      [[ ! -L "$lane" && -f "$lane" && "$2" -nt "$lane" ]] || continue
       grep -qx 'perspectives=delegated-review' "$lane" 2>/dev/null || continue
+      lane_of="$(sed -n 's/^output_file=//p' "$lane" 2>/dev/null)" || continue
+      [[ "$lane_of" = "$1" ]] || continue
       rm -f "$lane" 2>/dev/null || true
     done
-  fi
-  # 先行段出力先（.review-results-precheck）の委譲レーンは既定の .review-results/.review-in-flight.d
-  # 側へ記帳されるため、兄弟ディレクトリも探索し、output_file が今回の OUTPUT_DIR 配下を指す
-  # レーンだけを解放する（同時走行中の別出力先レーンは誤って消さない）。
-  out_phys="$(cd -P -- "$OUTPUT_DIR" 2>/dev/null && pwd -P)" || out_phys=""
-  if [[ -n "$out_phys" ]]; then
-    case "${out_phys##*/}" in
-      .review-results-precheck) sibling_out="${out_phys%/*}/.review-results" ;;
-      .review-results) sibling_out="${out_phys%/*}/.review-results-precheck" ;;
-      *) sibling_out="" ;;
-    esac
-    if [[ -n "$sibling_out" && ! -L "$sibling_out" && -d "$sibling_out" ]]; then
-      sibling_lane_dir="${sibling_out}/.review-in-flight.d"
-      if [[ ! -L "$sibling_lane_dir" && -d "$sibling_lane_dir" ]]; then
-        for lane in "$sibling_lane_dir"/*.lane; do
-          [[ ! -L "$lane" && -f "$lane" ]] || continue
-          grep -qx 'perspectives=delegated-review' "$lane" 2>/dev/null || continue
-          lane_of="$(sed -n 's/^output_file=//p' "$lane" 2>/dev/null | head -n 1)"
-          case "$lane_of" in
-            "${out_phys}/"* | "${OUTPUT_DIR}/"*) rm -f "$lane" 2>/dev/null || true ;;
-          esac
-        done
-      fi
-    fi
-  fi
+  done
   return 0
 }
 
 collect_delegated_responses() {
   [[ "$DELEGATE_TO_HOST" == "true" ]] || return 0
   local entry cli persp dir src dst collected=0 names=""
-  release_delegated_review_lanes
-  # New handoffs advertise the generation response slot directly. A late legacy/final
-  # path write must never be relabelled as a response to the current generation.
-  [[ -z "$DELEGATION_GENERATION" ]] || return 0
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     cli="${entry%%:*}"
@@ -210,7 +193,14 @@ collect_delegated_responses() {
     # 受理した時点で消える。これを見ないと、**前の巡で受理済みの成果物**まで応答として
     # 回収してしまい、request が無いので digest 照合に落ちて stale 退避 → 再委譲となる。
     # 複数観点のレーンでは 1 観点ずつ答える通常の進み方が収束しなくなる（実測）。
-    [[ -f "$(delegate_dir_for "$cli")/${persp}.request" ]] || continue
+    dir="$(delegate_dir_for "$cli")"
+    [[ -f "${dir}/${persp}.request" ]] || continue
+    dst="${dir}/${persp}.response.md"
+    # 世代つきの委譲は応答欄へ直接書く。旧世代の最終出力を取り込まない。
+    if [[ -n "$DELEGATION_GENERATION" ]]; then
+      release_delegated_review_lanes "$dst" "$dst"
+      continue
+    fi
     src="${OUTPUT_DIR}/${cli}/${persp}.md"
     # symlink は運ばない（指し先は出力先の外でもありうる）。動かさないと
     # clear_planned_outputs が**リンクだけ**を消す（指し先は残る）ので、握り潰さず名指しする。
@@ -219,18 +209,17 @@ collect_delegated_responses() {
       continue
     fi
     [[ -f "$src" ]] || continue
-    dir="$(delegate_dir_for "$cli")"
     if ! (umask 077; mkdir -p "$dir"); then
       echo "ERROR: cannot create the delegation dir: ${dir}" >&2
       return 1
     fi
-    dst="${dir}/${persp}.response.md"
     if ! mv "$src" "$dst"; then
       echo "ERROR: cannot collect the host-written result: ${src}" >&2
       echo "       It sits where this run clears its own targets, so leaving it there would" >&2
       echo "       delete the host's work a moment later." >&2
       return 1
     fi
+    release_delegated_review_lanes "$src" "$dst"
     collected=$((collected + 1))
     names="${names:+${names}, }${cli}/${persp}"
   done <<< "$EXECUTION_PLAN"

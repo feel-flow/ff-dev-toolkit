@@ -304,11 +304,14 @@ acquire_lane() { # <subagent_type>
 # `SubagentStart` で agent_id をレーンへ書き込む（対応づけ）。ここでレーンを**新設はしない** —
 # レーンを取るかどうかの判定材料（`isolation` / `subagent_type`）は `PreToolUse` にしか無く、
 # `SubagentStart` のペイロードには載らないため（claude 2.1.267 の同梱実装で確認）。
-adopt_lane() { # <agent_id（sanitize 済み）> <agent_type>
+adopt_lane() { # <agent_id（sanitize 済み）> <agent_type> [委譲元の tool_use_id]
   local f t a e best best_e body tmp claimed tries work
   [ "$LANE_SAFE" -eq 1 ] || return 0
   [ -n "$1" ] || return 0
   [ -n "$2" ] || return 0
+  if [ "$2" = delegated-review ]; then
+    [ -n "${3:-}" ] || return 0
+  fi
   [ -d "$LANE_DIR" ] || return 0
   tries=0
   while [ "$tries" -lt 5 ]; do
@@ -317,6 +320,9 @@ adopt_lane() { # <agent_id（sanitize 済み）> <agent_type>
     best_e=""
     for f in "$LANE_DIR"/*.lane; do
       lane_file_is_safe "$f" || continue
+      if [ -n "${3:-}" ]; then
+        [ "$(lane_filename_key "$f")" = "$3" ] || continue
+      fi
       t="$(lane_field "$f" perspectives)"
       [ "$t" = "$2" ] || continue
       a="$(lane_field "$f" agent_id)"
@@ -420,6 +426,12 @@ release_lane_by_agent() { # <agent_id> <agent_type>
         lane_file_is_safe "$f" || continue
         a="$(lane_field "$f" agent_id)"
         [ "$a" = "$id" ] || continue
+        if [ "$type" = delegated-review ]; then
+          [ "$(lane_field "$f" perspectives)" = delegated-review ] || continue
+        elif [ "$(lane_field "$f" perspectives)" = delegated-review ]; then
+          # 名簿型の終了通知は、整形後の ID が一致しても汎用委譲を解放しない。
+          continue
+        fi
         best="$f"
         break
       done
@@ -427,7 +439,7 @@ release_lane_by_agent() { # <agent_id> <agent_type>
     # 2) 対応づいていないレーンだけを、同型の最も古い 1 本として引き受ける
     #    （`SubagentStart` を出さない版・対応づけの取りこぼし用のフォールバック）。
     #    対応づけ済みのレーンは**決して奪わない** — 走行中の別レビュアーのぶんだから。
-    if [ -z "$best" ]; then
+    if [ -z "$best" ] && [ "$type" != delegated-review ]; then
       for f in "$LANE_DIR"/*.lane; do
         lane_file_is_safe "$f" || continue
         t="$(lane_field "$f" perspectives)"
@@ -585,7 +597,8 @@ lane_scan_record() { # ff_lane_visit_recordsのローカルcallback。2はbody�
       return 0 ;;
   esac
   a="$(ff_lane_body_field "$body" agent_id)"
-  limit="$(ff_lane_record_limit "$kind" "$a" "$LANE_MAX_AGE" "$LANE_PENDING_MAX_AGE")"
+  t="$(ff_lane_body_field "$body" perspectives)"
+  limit="$(ff_lane_record_limit "$kind" "$a" "$LANE_MAX_AGE" "$LANE_PENDING_MAX_AGE" "$t")"
   age=$((lane_scan_now - e))
   if [ "$age" -gt "$limit" ] || [ "$age" -lt -300 ]; then
     if [ "$kind" = public ]; then
@@ -602,7 +615,6 @@ lane_scan_record() { # ff_lane_visit_recordsのローカルcallback。2はbody�
     fi
     return 0
   fi
-  t="$(ff_lane_body_field "$body" perspectives)"
   lt="$(printf '%s\n' "$body" | sed -n 's/^tree=//p')"
   [ -n "$lt" ] || lt="$(phys_dir "$ROOT")"
   LANE_TREES="${LANE_TREES}${lt}
@@ -696,10 +708,10 @@ scan_lanes() {
 
 # ── C の対応づけ / 解放イベント（ここで終わる入口。permissionDecision は出さない） ──
 # 対応づけ・解放の経路ごとに、何で絞るかが違う。
-#   - `SubagentStart` / `SubagentStop`: 名簿で絞る（従来どおり）。これらは相関 ID を持たず、
+#   - `SubagentStart` / `SubagentStop`: 型による対応は名簿で絞る。これらは起動の鍵を持たず、
 #     対応づけは「agent_id 一致」か「同型で対応づいていない最古のレーン」なので、絞りを
 #     外すと無関係なサブエージェントの終端が別レーンを閉じうる。委譲レビューのレーンは
-#     専用の型名で記帳してあり、どの agent_type とも一致しないので、ここを通らない。
+#     PostToolUse の非同期起動結果で鍵と agentId が対応したときだけ、ID 一致で解放する。
 #   - `PermissionDenied`: 名簿で絞らない。委譲レビューは汎用の subagent_type で起動される
 #     ため名簿に載らず、絞ると**起動が拒否された委譲レビューのレーンだけが解放されない**。
 #     この経路は `tool_use_id`（無ければ tool_input のハッシュ）で対応づくので、型で
@@ -709,6 +721,16 @@ scan_lanes() {
 #     対応づけ済みでも閉じる。一致しなければ何も閉じない（型名では閉じない。別レビュアーを
 #     巻き込まれて解かない）。TaskStop 自体は止めない。外側のシェルを止めても子プロセスは
 #     残るので、プロセス木はここでは殺さない。
+if [ "$EVENT" = "PostToolUse" ]; then
+  # SubagentStart は起動の鍵を持たない。結果に両方の ID が揃った非同期起動だけを結ぶ。
+  case "$tool" in Agent | Task) ;; *) exit 0 ;; esac
+  launch_key="$(printf '%s' "$input" | jq -er '.tool_use_id | strings | select(test("^[A-Za-z0-9_-]+\\z"))' 2>/dev/null)" || exit 0
+  launch_id="$(printf '%s' "$input" | jq -er '.tool_response | select(.status == "async_launched" and .isAsync == true)
+    | .agentId | strings | select(test("^[A-Za-z0-9_-]+\\z"))' 2>/dev/null)" || exit 0
+  adopt_lane "${launch_id%$'\r'}" delegated-review "${launch_key%$'\r'}"
+  exit 0
+fi
+
 if [ "$EVENT" = "SubagentStart" ]; then
   agent_type="$(printf '%s' "$input" | jq -r '.agent_type // ""' 2>/dev/null)"
   agent_id="$(printf '%s' "$input" | jq -r '.agent_id // ""' 2>/dev/null)"
@@ -718,8 +740,13 @@ fi
 
 if [ "$EVENT" = "SubagentStop" ]; then
   agent_type="$(printf '%s' "$input" | jq -r '.agent_type // ""' 2>/dev/null)"
-  agent_id="$(printf '%s' "$input" | jq -r '.agent_id // ""' 2>/dev/null)"
-  is_review_lock_type "$agent_type" && release_lane_by_agent "$agent_id" "$agent_type"
+  if is_review_lock_type "$agent_type"; then
+    agent_id="$(printf '%s' "$input" | jq -r '.agent_id // ""' 2>/dev/null)"
+    release_lane_by_agent "$agent_id" "$agent_type"
+  else
+    agent_id="$(printf '%s' "$input" | jq -er '.agent_id | strings | select(test("^[A-Za-z0-9_-]+\\z"))' 2>/dev/null)" || exit 0
+    release_lane_by_agent "${agent_id%$'\r'}" delegated-review
+  fi
   exit 0
 fi
 
@@ -887,11 +914,9 @@ if [ "$tool" = "Agent" ] || [ "$tool" = "Task" ]; then
       # 「同型で対応づいていない最古のレーン」フォールバックでこのレーンを奪い、
       # レビューが走っている最中に凍結が解ける（実測）。この型名はどの agent_type とも
       # 一致しないので、フォールバックの対象にならない。
-      # その結果このレーンは agent 系イベントでは解放されない（`SubagentStop` に相関 ID が
-      # 無く、汎用型では正しい委譲先を識別できないので、早く解ける側へ倒さない）。
-      # 出口は 3 つ: 起動が拒否された回は `PermissionDenied` の同一鍵、正常に終わった回は
-      # **委譲結果の回収**（multi-agent.sh の collect_delegated_responses。scripts/lib/multi-agent-execute.sh。回収の到達が
-      # 「委譲したレビューは終わった」の宣言）、どちらも来なければ未対応レーンの寿命上限。
+      # 非同期起動結果があれば SubagentStop で ID 一致だけを解放する。
+      # ほかの出口は起動が拒否された回の `PermissionDenied` の同一鍵、正常に終わった回の
+      # 応答抽出・回収時の出力先と時刻の照合、どちらも来なければ未対応レーンと同じ寿命上限。
       lane_type="delegated-review"
     fi
   fi

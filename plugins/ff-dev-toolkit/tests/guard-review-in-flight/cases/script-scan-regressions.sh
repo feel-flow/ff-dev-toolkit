@@ -320,6 +320,83 @@ if FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" --extract-subagent-res
 else
   bad "(o6c) 1 観点目の --extract-subagent-response 実行に失敗した（python3 不在等を含む）"
 fi
+# (o6d) 非同期の起動結果で tool_use_id と agentId を結び、完了した観点だけを解放する。
+clear_lanes
+rm -f "$O2948_R1" "$O2948_R2"
+if jq -e '.hooks.PostToolUse[] | select(.matcher | test("Agent")) |
+  .hooks[] | select(.command | contains("guard-review-in-flight.sh"))' "$HOOKS_JSON" >/dev/null; then
+  ok "(o6d) Agent の PostToolUse で起動結果を受け取る"
+else
+  bad "(o6d) Agent の PostToolUse が未登録"
+fi
+o_async_launch() {
+  generic_agent_json "FF-REVIEW-DELEGATED: $1" "$2" |
+    jq --arg id "$3" '.hook_event_name = "PostToolUse" |
+      .tool_response = {status:"async_launched", agentId:$id, isAsync:true}'
+}
+run_hook "$(generic_agent_json "FF-REVIEW-DELEGATED: $O2948_P1" toolu_first)"
+run_hook "$(generic_agent_json "FF-REVIEW-DELEGATED: $O2948_P2" toolu_second)"
+run_hook "$(subagent_start_json general-purpose first)"
+run_hook "$(subagent_start_json general-purpose second)"
+run_hook "$(o_async_launch "$O2948_P1" toolu_other other)"
+run_hook "$(subagent_stop_json general-purpose other)"
+run_hook "$(o_async_launch "$O2948_P2" toolu_second second)"
+run_hook "$(o_async_launch "$O2948_P1" toolu_first first)"
+run_hook "$(subagent_stop_json general-purpose first | jq '.agent_id="first\n"')"
+run_hook "$(subagent_stop_json 'pr-review-toolkit:code-reviewer' first | jq '.agent_id="first\n"')"
+run_hook "$(subagent_stop_json general-purpose unrelated)"
+if [ "$(lane_count)" -eq 2 ]; then ok "(o6d) 無関係な終了で解放しない"; else bad "(o6d) 起動中に解放"; fi
+run_hook "$(subagent_stop_json general-purpose second)"
+run_hook "$(subagent_stop_json general-purpose second)"
+if [ "$(lane_count_for_key toolu_first)" -eq 1 ] && [ "$(lane_count)" -eq 1 ]; then
+  ok "(o6d) 逆順の起動結果と重複終了でも後発の完了レーンだけを解放"
+else
+  bad "(o6d) 完了した後発のレーンだけを解放できなかった"
+fi
+run_hook "$(edit_json)"
+assert_deny "(o6d) 1 本だけ完了しても Edit を拒否"
+# 1 観点だけ取り込んで再開しても、応答が無い兄弟のレーンは閉じない。
+run_hook "$(bash_json "bash '$MULTI_AGENT' --extract-subagent-response '$O2948_TR' --output-file '$O2948_R2'")"
+if [ -z "$DECISION" ] && [ "$RC" -eq 0 ] &&
+   FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" --extract-subagent-response "$O2948_TR" --output-file "$O2948_R2" >/dev/null 2>&1 &&
+   grep -F 'verdict: none' "$O2948_R2" >/dev/null; then
+  ok "(o6d) 他の観点が走行中でも完了分の取り出しは成功"
+else
+  bad "(o6d) 完了分の取り出しが失敗"
+fi
+(
+  set -e
+  OUTPUT_DIR="$REPO/.review-results"
+  DELEGATE_TO_HOST=true
+  DELEGATION_GENERATION="${O2948_DELEG##*/}"
+  EXECUTION_PLAN=$'claude-code:code-review\nclaude-code:test-analysis'
+  task_is_delegated() { [ "$1" = claude-code ]; }
+  eval "$(awk '/^(delegate_dir_for|collect_delegated_responses|release_delegated_review_lanes)\(\) \{/{f=1} f{print} f && /^\}$/{f=0}' "${MA_SOURCES[@]}")"
+  collect_delegated_responses
+)
+run_hook "$(edit_json)"
+assert_deny "(o6d) 部分回収の後も未完了の 1 観点が Edit を止める"
+run_hook "$(subagent_stop_json general-purpose first)"
+if [ "$(lane_count)" -eq 0 ]; then ok "(o6d) 手動削除なしで全レーン完了"; else bad "(o6d) 終了後もレーンが残存"; fi
+run_hook "$(bash_json "bash '$MULTI_AGENT' --extract-subagent-response '$O2948_TR' --output-file '$O2948_R1'")"
+if [ -z "$DECISION" ] && [ "$RC" -eq 0 ] &&
+   FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" --extract-subagent-response "$O2948_TR" --output-file "$O2948_R1" >/dev/null 2>&1 &&
+   grep -F 'verdict: none' "$O2948_R1" >/dev/null; then
+  ok "(o6d) 完了後の取り出しはガードを通り応答を書き込む"
+else
+  bad "(o6d) 完了後の取り出しに失敗"
+fi
+rm -f "$O2948_R1"
+run_hook "$(generic_agent_json "FF-REVIEW-DELEGATED: $O2948_P1" toolu_expire)"
+run_hook "$(o_async_launch "$O2948_P1" toolu_expire expire)"
+age_lanes 1900
+run_hook "$(edit_json)"
+if [ "$(lane_count)" -eq 0 ] && [ -z "$DECISION" ]; then
+  ok "(o6d) 終了通知が無くても委譲レーンの寿命は延びない"
+else
+  bad "(o6d) 委譲レーンが従来の寿命を超えて残存"
+fi
+clear_lanes
 rm -rf "$O2948_DELEG" "$TEST_TMP/multi-agent.sh" "$O2948_TR"
 clear_lanes
 

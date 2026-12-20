@@ -365,7 +365,7 @@ kc_push() {
     *) die_env "書き込み先の記録（$(ff_kd_state_path "$repo_root")）を読めません" "finish.sh knowledge-commit discard で記録を消し、元のブランチへ戻ってから target をやり直す" ;;
   esac
   default_branch="$(kc_default_branch)" || exit 2
-  # コミット先ブランチの実測ガード: merge-cleanup の退避などで detached HEAD のまま
+  # コミット先ブランチの実測ガード: merge-cleanup が呼び出し元を detach した回などに detached HEAD のまま
   # `git push origin <branch>` を打つと、ローカル branch ref が送られ「Everything up-to-date」で
   # 成功に見えたまま手元の knowledge コミットが届かない
   current_branch="$(git symbolic-ref -q --short HEAD)" || current_branch=""

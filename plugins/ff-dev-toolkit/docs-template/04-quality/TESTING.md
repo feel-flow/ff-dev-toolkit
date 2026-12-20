@@ -1,10 +1,10 @@
 ---
 title: "TESTING"
-version: "1.9.0"
+version: "1.10.0"
 status: "draft"
 owner: "@your-github-handle"
 created: "YYYY-MM-DD"
-updated: "2026-12-14"
+updated: "2026-12-18"
 changeImpact: "medium"
 ---
 
@@ -785,6 +785,8 @@ echo "変異適用: OK"       # 報告には検査結果と並べてこの成否
 `05-operations/deployment/workflow-principles.md` の「検証強度のリスク層別化（3 層モデル）」にある
 Tier 2a（文書契約面）/ Tier 2b（実行基盤の契約面）で、本節は検証スイートへの組み込み方を示す。
 
+通常 PR では、変更対象のテストと最低限の整合性確認を実行する。たとえば pnpm を使うプロジェクトでは、`package.json` に `verify:gate:pr` を定義すると、`/verify-gate` の実行スクリプトで `--toolkit-pr` を指定したときに利用できる。専用コマンドにはプロジェクトの必須検査を含める。リリース前は全件を実行し、権限・データ消失・公開処理の変更や影響範囲が不明な場合にも全件手順を使う。部分実行は対象の差分を照合し、未実行や失敗を合格に含めない。
+
 検証スイート（`npm run ci:local` / `pnpm verify:gate` など）が持つものは 3 つである。
 
 1. **2 種類の契約面の名簿**: 全件へ倒す実行基盤の契約面（ランナー自身・共有ライブラリ・hook 登録・
@@ -872,6 +874,10 @@ npm run ci:local > log 2>&1; rc=$?; tail log; exit $rc
 導入先の実セッションでの発火を証明しない。配布版の更新後は導入先でも上の危険な起動形が停止するか確認する。
 
 ## Changelog
+
+### [1.10.0] - 2026-12-18
+
+- 通常 PR 用の検証コマンドと公開前の全件検証を分ける例を追加した。
 
 ### [1.9.0] - 2026-12-14
 

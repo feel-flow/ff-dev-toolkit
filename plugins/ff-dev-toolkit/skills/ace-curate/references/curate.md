@@ -253,9 +253,9 @@ MCP: 取得値: MCP で明示した PR の number / title / body。形式: pr vi
 
 それ以外のリポジトリ（導入先・suite だけを同期で受け取る公開リポジトリ）では検査せず、振る舞いも出力も変わらない。
 
-**直 push の実測ガード**（`finish.sh knowledge-commit push` が行う）: コミット先ブランチを `git symbolic-ref -q --short HEAD` で実測し、detached HEAD なら refspec を `HEAD:<default-branch>` にする（merge-cleanup の退避などで detached のまま `git push origin <branch>` を打つと、ローカル branch ref が送られ「Everything up-to-date」で成功に見えたまま届かない）。push 出力はファイルへ落として `-> <default-branch>` を照合する（パイプで tee へ流すと終了コードが失われ、rejected 出力を成功と誤読する）。push 後は `gh run list --branch <default-branch> --limit 5 --json status,conclusion,workflowName,headSha` で今 push した SHA の run を見る（直 push は PR 画面に出ないため）。`in_progress` / `queued` は完了を待って再確認し、`failure` なら revert ではなく ACE コミットを前進で直して push し直す。一覧が空の CI 無しリポジトリはそのまま進んでよい。
+**直 push の実測ガード**（`finish.sh knowledge-commit push` が行う）: コミット先ブランチを `git symbolic-ref -q --short HEAD` で実測し、detached HEAD なら refspec を `HEAD:<default-branch>` にする（merge-cleanup が呼び出し元を detach した回などに detached のまま `git push origin <branch>` を打つと、ローカル branch ref が送られ「Everything up-to-date」で成功に見えたまま届かない）。push 出力はファイルへ落として `-> <default-branch>` を照合する（パイプで tee へ流すと終了コードが失われ、rejected 出力を成功と誤読する）。push 後は `gh run list --branch <default-branch> --limit 5 --json status,conclusion,workflowName,headSha` で今 push した SHA の run を見る（直 push は PR 画面に出ないため）。`in_progress` / `queued` は完了を待って再確認し、`failure` なら revert ではなく ACE コミットを前進で直して push し直す。一覧が空の CI 無しリポジトリはそのまま進んでよい。
 
-<!--866666a04b981ccc-->
+<!--c00f2745fb222d9f-->
 MCP: 取得値: MCP でpush した SHA の run status / conclusion / workflowName / headSha を取得。形式: knowledge の post-push CI raw を同じ index に保存。渡し先: knowledge-commit push の --github-input へ渡し同じ SHA の完了を判断する。不足時: 任意 CI 不足は unavailable を報告して続行し、成功と読み替えない。
 
 **non-fast-forward で拒否された場合**（保護ルールによる拒否は rc 3 で PR 経由へ自動的に切り替わるため対象外）は、別セッションの更新を検出した正常な競合経路として次を**最大 3 回**繰り返す:

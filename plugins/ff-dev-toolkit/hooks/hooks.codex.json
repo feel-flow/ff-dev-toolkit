@@ -110,6 +110,17 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-review-in-flight.sh\"",
+            "timeout": 30,
+            "statusMessage": "委譲したレビューの起動 ID を照合"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

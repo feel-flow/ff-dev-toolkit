@@ -534,6 +534,7 @@ merge-cleanup/cases/cwd-and-dry-run.sh
 merge-cleanup/cases/fixtures.sh
 merge-cleanup/cases/uncommitted-guard.sh
 merge-cleanup/detached-caller.sh
+merge-cleanup/main-caller.sh
 merge-cleanup/gone-ancestor.sh
 merge-cleanup/long-paths.sh
 merge-cleanup/verify.sh
