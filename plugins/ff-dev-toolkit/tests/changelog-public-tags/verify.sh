@@ -24,20 +24,21 @@
 #
 # GitHub Actions（GITHUB_ACTIONS=true）では照合対象を「checkout 時点の footer が知る版まで」に
 # 閉じる（Issue #1336）:
-#   公開同期の手順は「タグ push → footer 追従 PR → 収束 sync」の順なので、タグ push から
-#   footer マージまでの窓に走った CI run（週次 run-all と同期サイクルの重なり）は、live の
-#   タグ列と checkout 時点の footer を突き合わせる限り構造的に赤になる。これはリポジトリの
-#   実害ではなく走行中の並行操作との競合なので、CI では footer のリンク行ラベルの最大値
-#   （FOOTER_MAX）より新しい公開タグ 1 つを「checkout より新しい公開タグ」としてインデント
-#   付き部分 skip で報告し、検査 A の期待起点と検査 C の対象から外す。footer が知る版までの
-#   整合（起点不一致・リンク行の不整合・欠落）は従来どおり赤にする。
+#   公開同期の手順は「タグ push → Release → footer 追従の release: コミットを develop へ直 push →
+#   公開側へ footer の差分を反映」の順なので（PR は作らない。ADR-063 / ADR-081）、タグ push から
+#   checkout したブランチへ footer の追従が入るまでの窓に走った CI run（公開側の週次や手動起動の
+#   全件と同期サイクルの重なり）は、live のタグ列と checkout 時点の footer を突き合わせる限り
+#   構造的に赤になる。これはリポジトリの実害ではなく走行中の並行操作との競合なので、CI では
+#   footer のリンク行ラベルの最大値（FOOTER_MAX）より新しい公開タグ 1 つを「checkout より新しい
+#   公開タグ」としてインデント付き部分 skip で報告し、検査 A の期待起点と検査 C の対象から外す。
+#   footer が知る版までの整合（起点不一致・リンク行の不整合・欠落）は従来どおり赤にする。
 #   2 つ以上新しいタグがあれば CI でも赤にする — 同期手順は 1 サイクルにタグ 1 つを push し
 #   次のサイクル前に footer を追従させるので、2 版以上の遅れは窓ではなく drift（旧 Issue #161
 #   の形）である。
-#   ローカル（GITHUB_ACTIONS 未設定）ではこの skip を入れない。同期手順 8 はタグ push 直後に
-#   本 suite を走らせ、赤の内容で footer 追従を判定する（消費側: sync-dev-toolkit SKILL.md）。
-#   ローカルで skip にすると「✓ を含む = 追従済み」の分岐が誤って成立し footer 追従が永久に
-#   走らない。切替条件を check-version-claims.sh と同じ GITHUB_ACTIONS=true に揃えている。
+#   ローカル（GITHUB_ACTIONS 未設定）ではこの skip を入れない。リリースの check 段と dry-run は
+#   本 suite を走らせ、出力の行で footer 追従の要否を読む（消費側: sync-dev-toolkit SKILL.md 手順 8）。
+#   ローカルで skip にすると「✓ を含む = 追従済み」の分岐が誤って成立し、check 段が「リリース不要」で
+#   終わって footer が追従しないまま残る。切替条件を check-version-claims.sh と同じ GITHUB_ACTIONS=true に揃えている。
 #
 # バージョン表記は changelog-contract/verify.sh と同じ受理範囲
 # （[0-9]+.[0-9]+.[0-9]+ + 任意の接尾辞）を見出し・ラベル側で使う。ここを

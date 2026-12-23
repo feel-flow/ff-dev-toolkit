@@ -8,7 +8,7 @@
 #   - GitHub Actions（GITHUB_ACTIONS=true）: fetch せず、job 開始時点で fetch 済みの remote-tracking
 #     ref をそのまま基準にする。CI の checkout は特定 SHA に固定されており rebase という対処が
 #     存在しないので、走行中に origin/<default> が先へ進んだ（並行セッションの knowledge 直 push・
-#     リリース準備 PR のマージ）ことを理由に赤にしても実害と対応しない。検査入力を checkout SHA と
+#     リリース準備コミットの直 push）ことを理由に赤にしても実害と対応しない。検査入力を checkout SHA と
 #     job 開始時点の ref に閉じ、走行中の外向き操作に左右されないようにする（週次 run-all の
 #     shared-version-convergence suite が本スクリプトを呼ぶ）。先行ガード自体は残す — checkout が
 #     job 開始時点の origin/<default> より古い場合（既定ブランチ以外からの dispatch）は従来どおり

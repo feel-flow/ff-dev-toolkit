@@ -1,0 +1,9 @@
+{
+  "plugin": "ff-dev-hooks",
+  "version": "1.0.0",
+  "hooksSchemaVersion": 1,
+  "toolkitName": "ff-dev-toolkit",
+  "compatibleToolkitMin": "4.2.1",
+  "compatibleToolkitMaxExclusive": "5.0.0",
+  "notes": "開発版 4.2.1（空 hooks.codex.json）および正式分離リリース（4.3.0 以降・5.0.0 未満）向け。分離前 4.2.1 との併用は非空 hooks 検出により double-registered として拒否。"
+}

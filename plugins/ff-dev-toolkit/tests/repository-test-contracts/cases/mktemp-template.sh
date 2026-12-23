@@ -16,8 +16,8 @@ echo "== case 36: テンプレート付き mktemp -d が成功経路で実体を
 _mkchk_repo_root="$(cd "$TESTS_DIR/../../.." && pwd -P)"
 
 # リポジトリ直下の scripts/ は SSOT にしか無い（同期対象の正本
-# scripts/sync-dev-toolkit-to-public.sh の PUBLIC_TARGETS は plugins/ff-dev-toolkit と
-# oss/ff-dev-toolkit の 2 つだけ）。glob をそのまま渡すと、配布先 checkout では展開されず
+# scripts/sync-dev-toolkit-to-public.sh の PUBLIC_TARGETS は plugins/ 配下の同梱プラグインと
+# oss/ff-dev-toolkit で、root scripts/ を含まない）。glob をそのまま渡すと、配布先 checkout では展開されず
 # リテラル `…/scripts/*.sh` が awk へ渡り fatal で suite ごと abort する
 # （Issue `#1695`。2026-09-16 に公開 CI で実測）。
 #
@@ -27,14 +27,22 @@ _mkchk_repo_root="$(cd "$TESTS_DIR/../../.." && pwd -P)"
 #   標識 1: root に oss/ff-dev-toolkit がある。oss/ 配下は公開同期時に staging root へ展開
 #           される（同期スクリプトの `oss/*` 分岐が tar --strip-components を付ける）ため、
 #           配布先にこの path は残らない。
-#   標識 2: plugins/ に ff-dev-toolkit 以外の**プラグイン実体**（.claude-plugin/plugin.json を
-#           持つディレクトリ）がある。配布物は単体収録で、マーケットプレイス型モノレポだけが
-#           複数を収録する。素のディレクトリ名で数えると、ツール生成物やスクラッチ
+#   標識 2: plugins/ に、公開物へ同梱するプラグイン（_mkchk_bundled_plugins）以外の
+#           **プラグイン実体**（.claude-plugin/plugin.json を持つディレクトリ）がある。配布物が
+#           収録するのは同梱プラグインだけで、それ以外のプラグインを収録するのはマーケット
+#           プレイス型モノレポだけ。同梱プラグインを数えると、公開 checkout も兄弟プラグイン
+#           ありになって標識 1 と食い違う（ff-dev-hooks を公開対象へ加えた直後のリリース gate
+#           で実測。Issue `#3337`）。素のディレクトリ名で数えると、ツール生成物やスクラッチ
 #           ディレクトリが 1 つ増えただけで「改名・移動された可能性」という的外れな
 #           診断で赤くなる（レビュー実測）。
 #
+# 同梱プラグインの名簿は review-freeze-contract と同じ値を持つ。2 つの名簿どうしは比べず、
+# SSOT 配置で各 suite がそれぞれ同期スクリプトの --list-targets と照合し、挙がった plugins/<名> が
+# すべて自分の名簿に載っていることを確かめる。公開対象へプラグインを足して名簿を直し忘れた回を、
+# 公開配置を合成するリリース gate ではなく PR の時点で赤にするため。
+#
 # **両標識が 0 でも配布先と断定しない。** XOR だけを赤にすると、SSOT 側で oss/ が改名され、かつ
-# 収録プラグインが単体になった状態が「標識 0/0 = 配布先」へ黙って落ちる。そこで root scripts/ の
+# 同梱外のプラグインが無くなった状態が「標識 0/0 = 配布先」へ黙って落ちる。そこで root scripts/ の
 # 実在を配布先方向の反証に使い、配布先の標識なのに scripts/ が在る回も赤にする。
 #
 # 判定を関数へ切り出しているのは、下の「配置判定の回帰ケース」で合成ツリーに対する判定を
@@ -44,12 +52,15 @@ _mkchk_repo_root="$(cd "$TESTS_DIR/../../.." && pwd -P)"
 #   mismatch          = 標識が食い違う
 #   ssot-no-scripts   = SSOT 配置なのに scripts/ が無い
 #   dist-with-scripts = 配布先の標識なのに root scripts/ が在る
+_mkchk_bundled_plugins="ff-dev-toolkit ff-dev-hooks"
 _mkchk_layout() {
   local _root="$1" _mark_oss=0 _mark_sibling=0 _d
   if [ -d "$_root/oss/ff-dev-toolkit" ]; then _mark_oss=1; fi
   for _d in "$_root"/plugins/*/; do
     [ -f "${_d}.claude-plugin/plugin.json" ] || continue
-    [ "$(basename "$_d")" = "ff-dev-toolkit" ] && continue
+    case " $_mkchk_bundled_plugins " in
+      *" $(basename "$_d") "*) continue ;;
+    esac
     _mark_sibling=1
     break
   done
@@ -68,7 +79,7 @@ case "$_mkchk_verdict" in
   ssot) _mkchk_root_scripts=1 ;;
   dist) ;;
   mismatch)
-    bad "case 36: 配置の判別が食い違います（oss/ff-dev-toolkit と plugins/ の収録数が別の配置を示す）— どちらかの標識が改名・移動されたか、plugins/ 直下に想定外のプラグインが増えた可能性。配布先扱いへ倒さず赤にする" ;;
+    bad "case 36: 配置の判別が食い違います（oss/ff-dev-toolkit の有無と、同梱外のプラグインの有無が別の配置を示す）— どちらかの標識が改名・移動されたか、公開対象に同梱プラグインの名簿（_mkchk_bundled_plugins）に無いプラグインが加わった・plugins/ 直下に想定外のプラグインが増えた可能性。配布先扱いへ倒さず赤にする" ;;
   ssot-no-scripts)
     bad "case 36: ソースリポジトリの配置なのに scripts/ がありません（改名・移動なら本 suite の走査対象も直すこと）" ;;
   dist-with-scripts)
@@ -76,6 +87,55 @@ case "$_mkchk_verdict" in
   *)
     bad "case 36: 配置の判定結果を解釈できません（${_mkchk_verdict:-空}）" ;;
 esac
+
+# 公開対象の一覧（同期スクリプトの --list-targets の出力）を同梱プラグインの名簿と照合する。
+# stdout に 1 行で返す: ok <plugins/ の件数> / none（plugins/ の対象が 0 件）/ unlisted <名簿に無い対象…>。
+# 0 件を ok にしないのは、一覧の書式が変わった（字下げ・./ 付きなど）回に照合が空振りしたまま
+# 緑になるのを防ぐため。判定を関数へ切り出しているのは、下の回帰ケースで合成入力に対する
+# 判定を固定するため（実ツリーでは緑の分岐しか踏まない）。
+_mkchk_bundled_check() {
+  local _targets="$1" _t _n=0 _unlisted=""
+  while IFS= read -r _t; do
+    case "$_t" in
+      plugins/*) ;;
+      *) continue ;;
+    esac
+    _n=$((_n + 1))
+    case " $_mkchk_bundled_plugins " in
+      *" ${_t#plugins/} "*) ;;
+      *) _unlisted="${_unlisted} ${_t}" ;;
+    esac
+  done <<< "$_targets"
+  if [ "$_n" -eq 0 ]; then
+    printf 'none\n'
+  elif [ -n "$_unlisted" ]; then
+    printf 'unlisted%s\n' "$_unlisted"
+  else
+    printf 'ok %s\n' "$_n"
+  fi
+}
+
+# SSOT 配置では、公開対象の plugins/<名> がすべて同梱プラグインの名簿に載っていることを確かめる。
+# 一覧を取れない・plugins/ の対象が 0 件の回も赤にする（名簿の照合が空振りしたまま緑にしない）。
+# 同期プロファイルは ff-dev-toolkit に固定する。環境に FF_SYNC_PLUGIN が残っていると別の plugin の
+# 公開対象が返り、誤検知のうえ「名簿へ足す」という誤った直し方を案内してしまうため。
+if [ "$_mkchk_verdict" = "ssot" ]; then
+  if _mkchk_targets="$(FF_SYNC_PLUGIN=ff-dev-toolkit bash "$_mkchk_repo_root/scripts/sync-dev-toolkit-to-public.sh" --list-targets)"; then
+    _mkchk_bundled_verdict="$(_mkchk_bundled_check "$_mkchk_targets")"
+    case "$_mkchk_bundled_verdict" in
+      "ok "*)
+        ok "case 36: 公開対象の plugins/ 配下 ${_mkchk_bundled_verdict#ok } 件がすべて同梱プラグインの名簿に載っている" ;;
+      none)
+        bad "case 36: 同期スクリプトの公開対象に plugins/ 配下が 1 件もありません（一覧の書式が変わった可能性。名簿の照合を空振りさせない）" ;;
+      "unlisted "*)
+        bad "case 36: 公開対象のプラグインが同梱プラグインの名簿（_mkchk_bundled_plugins）にありません:${_mkchk_bundled_verdict#unlisted} — 名簿へ足さないと公開 checkout で配置の判別が食い違い、リリース gate の public-layout が赤になる（review-freeze-contract の名簿も同じ値へ直すこと）" ;;
+      *)
+        bad "case 36: 名簿照合の結果を解釈できません（${_mkchk_bundled_verdict:-空}）" ;;
+    esac
+  else
+    bad "case 36: 同期スクリプトの --list-targets を実行できません（公開対象と同梱プラグインの名簿を照合できない）"
+  fi
+fi
 
 # 走査本体。引数のファイルを読み、未検査を「UNCHECKED <path>:<行>」、総数を「TOTAL <n>」で出す。
 _mkchk_scan() {
@@ -181,7 +241,7 @@ _mkchk_expect_layout() {
 }
 _mkchk_expect_layout "SSOT（oss + 兄弟プラグイン + scripts）" \
   "$(_mkchk_mktree ssot yes yes yes)" ssot
-_mkchk_expect_layout "配布先（oss なし + 単体収録 + scripts なし）" \
+_mkchk_expect_layout "配布先（oss なし + 同梱外のプラグインなし + scripts なし）" \
   "$(_mkchk_mktree dist no no no)" dist
 _mkchk_expect_layout "標識の食い違い（oss だけ）" \
   "$(_mkchk_mktree mismatch-oss yes no no)" mismatch
@@ -196,6 +256,41 @@ _mkchk_expect_layout "配布先の標識なのに root scripts/ が在る" \
 _mkchk_lx_bare="$(_mkchk_mktree bare-dir no no no)"
 mkdir -p "$_mkchk_lx_bare/plugins/tmp-artifact"
 _mkchk_expect_layout "配布先 + plugins/ 直下の素のディレクトリ" "$_mkchk_lx_bare" dist
+# 同梱プラグイン（ff-dev-hooks）は標識 2 に数えない。公開 checkout は ff-dev-toolkit と
+# ff-dev-hooks を収録するので、これを兄弟と数えると配布先が mismatch になる（Issue `#3337`）。
+_mkchk_lx_hooks="$(_mkchk_mktree dist-bundled no no no)"
+mkdir -p "$_mkchk_lx_hooks/plugins/ff-dev-hooks/.claude-plugin"
+printf '{}\n' > "$_mkchk_lx_hooks/plugins/ff-dev-hooks/.claude-plugin/plugin.json"
+_mkchk_expect_layout "配布先（oss なし + 同梱の ff-dev-hooks + scripts なし）" "$_mkchk_lx_hooks" dist
+# 同梱プラグインだけでは SSOT の標識にならない。oss だけが立つ配置は従来どおり mismatch。
+_mkchk_lx_oss_hooks="$(_mkchk_mktree oss-bundled-only yes no yes)"
+mkdir -p "$_mkchk_lx_oss_hooks/plugins/ff-dev-hooks/.claude-plugin"
+printf '{}\n' > "$_mkchk_lx_oss_hooks/plugins/ff-dev-hooks/.claude-plugin/plugin.json"
+_mkchk_expect_layout "oss + 同梱の ff-dev-hooks だけ（同梱外の兄弟なし）" "$_mkchk_lx_oss_hooks" mismatch
+# 同梱プラグインと並んで同梱外の兄弟が立てば、oss が無い配置は mismatch のまま。
+_mkchk_lx_hooks_sib="$(_mkchk_mktree dist-bundled-and-sibling no yes no)"
+mkdir -p "$_mkchk_lx_hooks_sib/plugins/ff-dev-hooks/.claude-plugin"
+printf '{}\n' > "$_mkchk_lx_hooks_sib/plugins/ff-dev-hooks/.claude-plugin/plugin.json"
+_mkchk_expect_layout "oss なし + 同梱の ff-dev-hooks + 同梱外の兄弟" "$_mkchk_lx_hooks_sib" mismatch
+
+# 名簿照合の回帰ケース。実ツリーでは緑の分岐しか踏まないため、合成した一覧で赤の分岐
+# （名簿に無い対象・plugins/ の対象 0 件・書式の変化）を固定する。
+_mkchk_expect_bundled() {
+  local _label="$1" _input="$2" _want="$3" _got
+  _got="$(_mkchk_bundled_check "$_input")"
+  if [ "$_got" = "$_want" ]; then
+    ok "名簿照合: ${_label} → ${_want}"
+  else
+    bad "名簿照合: ${_label} は ${_want} を期待したが ${_got} だった"
+  fi
+}
+_mkchk_expect_bundled "現在の公開対象（ff-dev-toolkit / oss / ff-dev-hooks）" \
+  $'plugins/ff-dev-toolkit\noss/ff-dev-toolkit\nplugins/ff-dev-hooks' "ok 2"
+_mkchk_expect_bundled "名簿に無いプラグインが公開対象に加わる" \
+  $'plugins/ff-dev-toolkit\noss/ff-dev-toolkit\nplugins/ff-dev-hooks\nplugins/new-plugin' "unlisted plugins/new-plugin"
+_mkchk_expect_bundled "plugins/ の対象が無い" "oss/ff-dev-toolkit" none
+_mkchk_expect_bundled "./ 付きに書式が変わる" $'./plugins/ff-dev-toolkit\n./plugins/ff-dev-hooks' none
+_mkchk_expect_bundled "空の一覧" "" none
 rm -rf "$_mkchk_lx"
 
 # 検出器そのものが効くことを変異 fixture で実測する（構造検査が空振りしていないこと）。この

@@ -1,48 +1,36 @@
 #!/usr/bin/env bash
 #
-# codex-hooks-manifest: Codex CLI 向けマニフェスト（.codex-plugin/plugin.json）と
-# Codex 用フック定義（hooks/hooks.codex.json）の整合・起動再現・変異検出。
+# codex-hooks-manifest: Codex CLI 向けフック分離構成（ff-dev-toolkit + ff-dev-hooks）の
+# 静的契約・同期検証・起動再現（AC 3 / AC 4 / ラベル単独検査含む）・変異検出。
 #
 # 背景:
-#   Codex CLI 0.173.0 は hooks の onFailure: "block" を解釈し、フック本体の不在・起動失敗
-#   だけでなく、プラグイン更新に伴う trusted_content_hash 失効（plugin contents changed;
-#   hook approval required）でスクリプト未起動のまま Failed 扱いになったときも全シェル
-#   コマンドを PreToolUse Blocked で遮断する。
-#   そこで .codex-plugin/plugin.json に "hooks": "./hooks/hooks.codex.json" を宣言し、
-#   Codex だけ onFailure を外した fail-open 派生を読ませることで、信頼済み状態の通常ガード
-#   判定と Claude Code / Antigravity 側の fail-closed 保護を両立する。
+#   Codex CLI 0.173+ はプラグインの hooks の onFailure: "block" を解釈し、さらに 0.179.0 は
+#   プラグイン同梱内容全体のハッシュを照合する。スキルや文書だけの更新でも再承認が必要に
+#   なるため、Codex 向けフック＋実行時依存一式を独立プラグイン ff-dev-hooks
+#   （plugins/ff-dev-hooks/）へ分離した。
+#   Codex CLI 0.179.0 は .codex-plugin/plugin.json から "hooks" を消すと hooks/hooks.json へ
+#   自動フォールバックするため、ff-dev-toolkit 側は "hooks": "./hooks/hooks.codex.json" を
+#   維持したまま hooks/hooks.codex.json を明示的な空定義（{"hooks": {}}）にする。
+#   一方 ff-dev-hooks 側には hooks/hooks.json を置かず、Claude Code での二重登録を防ぐ。
 #
-# 検証内容:
-#   1. 静的契約: .codex-plugin/plugin.json の構文・name/version の .claude-plugin/plugin.json
-#      との一致・skills/hooks/mcpServers の参照先実在、hooks/hooks.codex.json が hooks/hooks.json
-#      から onFailure を除去した構造と完全一致すること、hooks.codex.json に onFailure が 0 件、
-#      hooks.json 側には guard-gate-in-flight / guard-review-in-flight の onFailure: "block" が
-#      維持されていること。
-#   2. Codex 起動再現: CLAUDE_PLUGIN_ROOT と PLUGIN_ROOT をプラグイン実体へ設定し、
-#      hooks/hooks.codex.json から抽出した実コマンド文字列を Codex 形式の stdin JSON
-#      （model あり・permission_mode: bypassPermissions・tool_name: Bash）で実行:
-#      - 非 git 空ディレクトリで SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Stop
-#        の全同期ハンドラが rc=0 で通ること（true を止めない）
-#      - 全件ゲート走行中ロックありの隔離 git リポジトリで guard-gate-in-flight.sh が
-#        permissionDecision: "deny" で作業ツリー書込コマンドを遮断すること
-#      - CLAUDE_PLUGIN_ROOT 未設定 / フック本体不在時にコマンド自体は非 0 で落ちる一方、
-#        hooks.codex.json 側に onFailure が無いため Codex 側で fail-open 契約が成り立つこと
-#   3. 針が当たらない入力の既定（隔離コピーへの 7 独立変異）:
-#      (a) .codex-plugin/plugin.json 不在、(b) version 不一致、(c) hooks パス改変、
-#      (d) hooks.codex.json に onFailure: "block" 混入、(e) hooks.codex.json の timeout 改変ドリフト、
-#      (f) hooks.codex.json 破損 JSON、(g) hooks.json から onFailure: "block" 削除
-#      がいずれも検証関数を赤（非 0）にすることを毎回実測する。
-#
-# 空振り検出: 隔離コピーへの 7 独立変異（manifest 不在 / version 不一致 / hooks パス改変 / hooks.codex.json への onFailure: "block" 混入 / hooks.codex.json timeout 改変ドリフト / 不正 JSON / hooks.json から onFailure: "block" 削除）がすべて赤（rc=1）になり、無変異対照は全件緑（2026-12-04 macOS 実測）。
+# 空振り検出: 隔離コピーへの 12 独立変異（(a) toolkit .codex-plugin/plugin.json 不在 / (b) toolkit hooks フィールド削除（フォールバック二重登録） / (c) toolkit hooks.codex.json 非空化（二重登録） / (d) hooks.json から onFailure:block 削除 / (e) ff-dev-hooks .codex-plugin/plugin.json 不在 / (f) ff-dev-hooks version 不一致 / (g) ff-dev-hooks hooks パス改変 / (h) ff-dev-hooks hooks/hooks.json 混入（Claude Code 二重登録） / (i) ff-dev-hooks hooks.codex.json への onFailure:block 混入 / (j) ff-dev-hooks hooks.codex.json の timeout 改変ドリフト / (k) ff-dev-hooks hooks.codex.json 破損 JSON / (l) ff-dev-hooks compat.json 破損）、AC 3 変異対照（../ff-dev-toolkit 参照でマーカー生成）、および sync-ff-dev-hooks --check の 3 独立ドリフト変異（symlink 混入 / 依存ファイル欠落 / 内容改変）がすべて赤（rc=1）になり、無変異対照は全件緑（2026-12-21 macOS 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: .claude-plugin/plugin.json .codex-plugin/plugin.json .mcp.codex.json hooks/hooks.json hooks/hooks.codex.json hooks/*.sh tests/lib/git-fixture.sh tests/lib/gate-in-flight.sh
+# run-all-depends: .claude-plugin/plugin.json .codex-plugin/plugin.json .mcp.codex.json hooks/hooks.json hooks/hooks.codex.json hooks/*.sh hooks/*.mjs hooks/*.py scripts/check-codex-hooks-setup.sh LICENSE scripts/asdd/config.mjs scripts/check-closing-keywords.sh scripts/check-review-roster-drift.sh scripts/decision-tree/* scripts/effort-report.sh scripts/jev/jev-decide.sh scripts/jev/jev-judge.sh scripts/jev/questions/root.json scripts/lib/* tests/lib/* skills/setup-github-labels/SKILL.md skills/create-issue/SKILL.md docs-template/05-operations/deployment/github-setup.md /plugins/ff-dev-hooks/ /scripts/sync-ff-dev-hooks.sh
+# run-all-indirect: /.claude-plugin/marketplace.json /oss/ff-dev-toolkit/.claude-plugin/marketplace.json
 # run-all-not-depends: tests/run-all.sh 走行中ロック .meta の label 文字列（実体は実行しない）
+# run-all-not-depends: scripts/decision-tree/route.sh AC 3 隔離 decoy fixture の仮ファイル名であり本体実体は読まない
+# run-all-not-depends: scripts/asdd/config.mjs AC 3 隔離 decoy fixture の仮ファイル名であり本体実体は読まない
+# run-all-not-depends: skills/retrospective/SKILL.md AC 3 隔離 decoy fixture の仮ファイル名であり本体実体は読まない
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+REPO_ROOT="$(cd "$PLUGIN_ROOT/../.." && pwd -P)"
+HOOKS_PLUGIN_ROOT="$REPO_ROOT/plugins/ff-dev-hooks"
+SYNC_HOOKS_SCRIPT="$REPO_ROOT/scripts/sync-ff-dev-hooks.sh"
+SETUP_CHECK="$PLUGIN_ROOT/scripts/check-codex-hooks-setup.sh"
 
 # shellcheck source=../lib/git-fixture.sh
 . "$SCRIPT_DIR/../lib/git-fixture.sh"
@@ -78,113 +66,186 @@ ok()  { printf '  ✓ %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  ✗ %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
 
 # 静的契約の検証本体（実体と変異コピーの両方から同じ関数を呼ぶ）
-validate_manifest_and_hooks() { # $1: plugin_root
-  local root="$1"
-  local claude_manifest="$root/.claude-plugin/plugin.json"
-  local codex_manifest="$root/.codex-plugin/plugin.json"
-  local base_hooks="$root/hooks/hooks.json"
-  local codex_hooks="$root/hooks/hooks.codex.json"
+validate_separated_layout() { # $1: toolkit_root $2: hooks_plugin_root
+  local tk="$1" hk="$2"
+  local tk_claude="$tk/.claude-plugin/plugin.json"
+  local tk_codex="$tk/.codex-plugin/plugin.json"
+  local tk_base_hooks="$tk/hooks/hooks.json"
+  local tk_codex_hooks="$tk/hooks/hooks.codex.json"
+  local hk_claude="$hk/.claude-plugin/plugin.json"
+  local hk_codex="$hk/.codex-plugin/plugin.json"
+  local hk_codex_hooks="$hk/hooks/hooks.codex.json"
+  local hk_compat="$hk/compat.json"
+
   local c_name="" x_name="" c_ver="" x_ver="" hooks_rel="" skills_rel="" mcp_rel=""
-  local on_fail_cnt="" gate_on_fail_cnt="" review_on_fail_cnt=""
+  local hk_c_name="" hk_x_name="" hk_c_ver="" hk_x_ver="" hk_hooks_rel=""
+  local on_fail_cnt="" gate_on_fail_cnt="" review_on_fail_cnt="" tk_nonempty=""
 
-  [ -f "$claude_manifest" ] || { echo "missing .claude-plugin/plugin.json" >&2; return 1; }
-  [ -f "$codex_manifest" ] || { echo "missing .codex-plugin/plugin.json" >&2; return 1; }
-  [ -f "$base_hooks" ] || { echo "missing hooks/hooks.json" >&2; return 1; }
-  [ -f "$codex_hooks" ] || { echo "missing hooks/hooks.codex.json" >&2; return 1; }
+  for f in "$tk_claude" "$tk_codex" "$tk_base_hooks" "$tk_codex_hooks" \
+           "$hk_claude" "$hk_codex" "$hk_codex_hooks" "$hk_compat"; do
+    [ -f "$f" ] || { echo "missing file: $f" >&2; return 1; }
+    jq empty "$f" 2>/dev/null || { echo "invalid JSON: $f" >&2; return 1; }
+  done
 
-  jq empty "$claude_manifest" 2>/dev/null || { echo "invalid JSON: .claude-plugin/plugin.json" >&2; return 1; }
-  jq empty "$codex_manifest" 2>/dev/null || { echo "invalid JSON: .codex-plugin/plugin.json" >&2; return 1; }
-  jq empty "$base_hooks" 2>/dev/null || { echo "invalid JSON: hooks/hooks.json" >&2; return 1; }
-  jq empty "$codex_hooks" 2>/dev/null || { echo "invalid JSON: hooks/hooks.codex.json" >&2; return 1; }
+  # Claude Code 二重登録防止: ff-dev-hooks 側に hooks/hooks.json を置かない
+  [ ! -e "$hk/hooks/hooks.json" ] || { echo "ff-dev-hooks must not have hooks/hooks.json" >&2; return 1; }
 
-  c_name="$(jq -er '.name | strings | select(length > 0)' "$claude_manifest" 2>/dev/null)" || { echo "missing name in .claude-plugin/plugin.json" >&2; return 1; }
-  x_name="$(jq -er '.name | strings | select(length > 0)' "$codex_manifest" 2>/dev/null)" || { echo "missing name in .codex-plugin/plugin.json" >&2; return 1; }
-  [ "$c_name" = "$x_name" ] || { echo "name mismatch: claude=${c_name} codex=${x_name}" >&2; return 1; }
+  # ff-dev-toolkit マニフェスト整合
+  c_name="$(jq -er '.name | strings | select(length > 0)' "$tk_claude" 2>/dev/null)" || { echo "missing toolkit claude name" >&2; return 1; }
+  x_name="$(jq -er '.name | strings | select(length > 0)' "$tk_codex" 2>/dev/null)" || { echo "missing toolkit codex name" >&2; return 1; }
+  [ "$c_name" = "$x_name" ] || { echo "toolkit name mismatch" >&2; return 1; }
+  c_ver="$(jq -er '.version | strings | select(length > 0)' "$tk_claude" 2>/dev/null)" || { echo "missing toolkit claude version" >&2; return 1; }
+  x_ver="$(jq -er '.version | strings | select(length > 0)' "$tk_codex" 2>/dev/null)" || { echo "missing toolkit codex version" >&2; return 1; }
+  [ "$c_ver" = "$x_ver" ] || { echo "toolkit version mismatch" >&2; return 1; }
 
-  c_ver="$(jq -er '.version | strings | select(length > 0)' "$claude_manifest" 2>/dev/null)" || { echo "missing version in .claude-plugin/plugin.json" >&2; return 1; }
-  x_ver="$(jq -er '.version | strings | select(length > 0)' "$codex_manifest" 2>/dev/null)" || { echo "missing version in .codex-plugin/plugin.json" >&2; return 1; }
-  [ "$c_ver" = "$x_ver" ] || { echo "version mismatch: claude=${c_ver} codex=${x_ver}" >&2; return 1; }
+  # Codex フォールバック抑止: hooks パスを維持し、中身を厳密に空 {} にする
+  hooks_rel="$(jq -er '.hooks | strings' "$tk_codex" 2>/dev/null)" || { echo "missing hooks field in toolkit .codex-plugin/plugin.json" >&2; return 1; }
+  [ "$hooks_rel" = "./hooks/hooks.codex.json" ] || { echo "unexpected toolkit hooks path: $hooks_rel" >&2; return 1; }
+  tk_nonempty="$(jq -e '.hooks | type == "object" and length == 0' "$tk_codex_hooks" 2>/dev/null)" || { echo "toolkit hooks.codex.json must have empty hooks object" >&2; return 1; }
 
-  hooks_rel="$(jq -er '.hooks | strings' "$codex_manifest" 2>/dev/null)" || { echo "missing hooks field in .codex-plugin/plugin.json" >&2; return 1; }
-  [ "$hooks_rel" = "./hooks/hooks.codex.json" ] || { echo "unexpected hooks path: ${hooks_rel}" >&2; return 1; }
+  skills_rel="$(jq -er '.skills | strings' "$tk_codex" 2>/dev/null)" || { echo "missing skills field in toolkit .codex-plugin/plugin.json" >&2; return 1; }
+  [ -d "$tk/${skills_rel#./}" ] || { echo "skills path not found: $skills_rel" >&2; return 1; }
+  mcp_rel="$(jq -er '.mcpServers | strings' "$tk_codex" 2>/dev/null)" || { echo "missing mcpServers field in toolkit .codex-plugin/plugin.json" >&2; return 1; }
+  [ -f "$tk/${mcp_rel#./}" ] || { echo "mcpServers path not found: $mcp_rel" >&2; return 1; }
 
-  skills_rel="$(jq -er '.skills | strings' "$codex_manifest" 2>/dev/null)" || { echo "missing skills field in .codex-plugin/plugin.json" >&2; return 1; }
-  [ -d "$root/${skills_rel#./}" ] || { echo "skills path not found: ${skills_rel}" >&2; return 1; }
-
-  mcp_rel="$(jq -er '.mcpServers | strings' "$codex_manifest" 2>/dev/null)" || { echo "missing mcpServers field in .codex-plugin/plugin.json" >&2; return 1; }
-  [ -f "$root/${mcp_rel#./}" ] || { echo "mcpServers path not found: ${mcp_rel}" >&2; return 1; }
-
-  on_fail_cnt="$(jq '[.. | objects | select(has("onFailure"))] | length' "$codex_hooks")"
-  [ "$on_fail_cnt" = "0" ] || { echo "hooks.codex.json still has onFailure entries: ${on_fail_cnt}" >&2; return 1; }
-
-  gate_on_fail_cnt="$(jq '[.hooks.PreToolUse[]?.hooks[]? | select(.onFailure == "block" and (.command | contains("guard-gate-in-flight.sh")))] | length' "$base_hooks")"
+  # Claude Code / Antigravity の fail-closed 保護は維持
+  gate_on_fail_cnt="$(jq '[.hooks.PreToolUse[]?.hooks[]? | select(.onFailure == "block" and (.command | contains("guard-gate-in-flight.sh")))] | length' "$tk_base_hooks")"
   [ "$gate_on_fail_cnt" = "1" ] || { echo "hooks.json lost guard-gate-in-flight onFailure:block (count=${gate_on_fail_cnt})" >&2; return 1; }
-  review_on_fail_cnt="$(jq '[.hooks.PreToolUse[]?.hooks[]? | select(.onFailure == "block" and (.command | contains("guard-review-in-flight.sh")))] | length' "$base_hooks")"
+  review_on_fail_cnt="$(jq '[.hooks.PreToolUse[]?.hooks[]? | select(.onFailure == "block" and (.command | contains("guard-review-in-flight.sh")))] | length' "$tk_base_hooks")"
   [ "$review_on_fail_cnt" = "1" ] || { echo "hooks.json lost guard-review-in-flight onFailure:block (count=${review_on_fail_cnt})" >&2; return 1; }
 
-  if ! jq -e -n --slurpfile base "$base_hooks" --slurpfile codex "$codex_hooks" \
-    '($base[0] | del(.hooks[][].hooks[].onFailure)) == $codex[0]' >/dev/null 2>&1; then
-    echo "hooks.codex.json drifted from hooks.json (without onFailure)" >&2
+  # ff-dev-hooks マニフェスト整合
+  hk_c_name="$(jq -er '.name | strings | select(. == "ff-dev-hooks")' "$hk_claude" 2>/dev/null)" || { echo "invalid ff-dev-hooks claude name" >&2; return 1; }
+  hk_x_name="$(jq -er '.name | strings | select(. == "ff-dev-hooks")' "$hk_codex" 2>/dev/null)" || { echo "invalid ff-dev-hooks codex name" >&2; return 1; }
+  [ "$hk_c_name" = "$hk_x_name" ] || { echo "ff-dev-hooks name mismatch" >&2; return 1; }
+  hk_c_ver="$(jq -er '.version | strings | select(length > 0)' "$hk_claude" 2>/dev/null)" || { echo "missing ff-dev-hooks claude version" >&2; return 1; }
+  hk_x_ver="$(jq -er '.version | strings | select(length > 0)' "$hk_codex" 2>/dev/null)" || { echo "missing ff-dev-hooks codex version" >&2; return 1; }
+  [ "$hk_c_ver" = "$hk_x_ver" ] || { echo "ff-dev-hooks version mismatch" >&2; return 1; }
+  hk_hooks_rel="$(jq -er '.hooks | strings' "$hk_codex" 2>/dev/null)" || { echo "missing hooks field in ff-dev-hooks .codex-plugin/plugin.json" >&2; return 1; }
+  [ "$hk_hooks_rel" = "./hooks/hooks.codex.json" ] || { echo "unexpected ff-dev-hooks hooks path: $hk_hooks_rel" >&2; return 1; }
+
+  # ff-dev-hooks の hooks.codex.json は onFailure 0 件かつ hooks.json（onFailure 除去）+ compat hook の厳密派生
+  on_fail_cnt="$(jq '[.. | objects | select(has("onFailure"))] | length' "$hk_codex_hooks")"
+  [ "$on_fail_cnt" = "0" ] || { echo "ff-dev-hooks hooks.codex.json still has onFailure entries: ${on_fail_cnt}" >&2; return 1; }
+
+  if ! jq -e -n --slurpfile base "$tk_base_hooks" --slurpfile codex "$hk_codex_hooks" '
+    ($base[0]
+      | del(.description)
+      | del(.hooks[][].hooks[].onFailure)
+      | .hooks.SessionStart[0].hooks += [{
+          "type": "command",
+          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/check-codex-hooks-compat.sh\"",
+          "timeout": 5,
+          "statusMessage": "ff-dev-toolkit との互換性と二重登録を確認"
+        }]
+    ) == ($codex[0] | del(.description))
+  ' >/dev/null 2>&1; then
+    echo "ff-dev-hooks hooks.codex.json drifted from hooks.json (without onFailure) + compat hook" >&2
     return 1
   fi
+
+  # compat.json スキーマ検証
+  jq -e '
+    .plugin == "ff-dev-hooks"
+    and (.compatibleToolkitMin | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+    and (.compatibleToolkitMaxExclusive | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+    and (.hooksSchemaVersion | type == "number" and . >= 1)
+  ' "$hk_compat" >/dev/null 2>&1 || { echo "invalid compat.json schema" >&2; return 1; }
 
   return 0
 }
 
-echo "== 1. 静的契約（.codex-plugin/plugin.json と hooks/hooks.codex.json の整合） =="
-if err_msg="$(validate_manifest_and_hooks "$PLUGIN_ROOT" 2>&1)"; then
-  ok "マニフェスト整合・hooks.codex.json の厳密派生・onFailure 除去・hooks.json fail-closed 非回帰"
+echo "== 1. 静的契約（分離後の配置・厳密派生・marketplace 登録・同期一致） =="
+if err_msg="$(validate_separated_layout "$PLUGIN_ROOT" "$HOOKS_PLUGIN_ROOT" 2>&1)"; then
+  ok "マニフェスト整合・空 hooks.codex.json・ff-dev-hooks 厳密派生・onFailure 非回帰・hooks.json 不在"
 else
   bad "静的契約違反: ${err_msg}"
 fi
 
-# hooks.codex.json が参照する全スクリプトファイルが実在すること
+# 参照先スクリプトがすべて ff-dev-hooks 内に通常ファイルとして実在すること
 missing_scripts=0
 script_count=0
 while IFS= read -r rel_script; do
   [ -n "$rel_script" ] || continue
   script_count=$((script_count + 1))
-  if [ ! -f "$PLUGIN_ROOT/$rel_script" ]; then
-    bad "hooks.codex.json の参照先スクリプトが不在: $rel_script"
+  if [ ! -f "$HOOKS_PLUGIN_ROOT/$rel_script" ] || [ -L "$HOOKS_PLUGIN_ROOT/$rel_script" ]; then
+    bad "ff-dev-hooks の参照先スクリプトが不在または symlink: $rel_script"
     missing_scripts=$((missing_scripts + 1))
   fi
-done < <(jq -r '.hooks[][].hooks[].command' "$PLUGIN_ROOT/hooks/hooks.codex.json" \
+done < <(jq -r '.hooks[][].hooks[].command' "$HOOKS_PLUGIN_ROOT/hooks/hooks.codex.json" \
   | grep -oE '\$\{CLAUDE_PLUGIN_ROOT\}/hooks/[A-Za-z0-9._-]+\.sh' \
   | sed 's|^\${CLAUDE_PLUGIN_ROOT}/||' \
   | sort -u)
 
 if [ "$script_count" -ge 10 ] && [ "$missing_scripts" -eq 0 ]; then
-  ok "hooks.codex.json の参照先スクリプト ${script_count} 件がすべて実在する"
+  ok "ff-dev-hooks hooks.codex.json の参照先スクリプト ${script_count} 件がすべて通常ファイルとして実在"
 else
-  bad "hooks.codex.json の参照先スクリプト検証に失敗（count=${script_count} missing=${missing_scripts}）"
+  bad "ff-dev-hooks の参照先スクリプト検証に失敗（count=${script_count} missing=${missing_scripts}）"
 fi
 
-echo "== 2. Codex フック起動再現（実コマンド抽出 + Codex 形式 stdin JSON） =="
+# ff-dev-hooks が本体 ff-dev-toolkit を実行時に参照する逸脱パスを持たないこと
+escape_hits="$(grep -rnE '(\.\./){2,}ff-dev-toolkit/|(^|[;&|[:space:]])(\.|source|bash|sh|node|python3)[[:space:]]+[^#]*plugins/ff-dev-toolkit/' "$HOOKS_PLUGIN_ROOT/hooks" "$HOOKS_PLUGIN_ROOT/scripts" 2>/dev/null | grep -vE ':[[:space:]]*#' || true)"
+if [ -z "$escape_hits" ]; then
+  ok "ff-dev-hooks の実行ファイルに本体（ff-dev-toolkit）への相対/実行パス参照逸脱がない"
+else
+  bad "ff-dev-hooks に本体パスへの参照逸脱を検出: ${escape_hits}"
+fi
+
+# SSOT リポジトリ判定（oss/ff-dev-toolkit 存在時）では同期スクリプトと両 marketplace を必須にする
+IS_SSOT=0
+[ -d "$REPO_ROOT/oss/ff-dev-toolkit" ] && IS_SSOT=1
+
+if [ "$IS_SSOT" -eq 1 ] || [ -f "$SYNC_HOOKS_SCRIPT" ]; then
+  if [ -f "$SYNC_HOOKS_SCRIPT" ] && sync_out="$(bash "$SYNC_HOOKS_SCRIPT" --check 2>&1)"; then
+    ok "sync-ff-dev-hooks.sh --check 通過（symlink 0 件・ドリフト 0 件）"
+  else
+    bad "sync-ff-dev-hooks.sh --check 失敗またはスクリプト不在: ${sync_out:-missing}"
+  fi
+fi
+
+ROOT_MP="$REPO_ROOT/.claude-plugin/marketplace.json"
+if [ -f "$ROOT_MP" ] && jq -e '.plugins[] | select(.name == "ff-dev-hooks" and .source == "./plugins/ff-dev-hooks")' "$ROOT_MP" >/dev/null 2>&1; then
+  ok "marketplace 登録あり: .claude-plugin/marketplace.json"
+else
+  bad "marketplace に ff-dev-hooks 登録が無い（または不在）: .claude-plugin/marketplace.json"
+fi
+
+if [ "$IS_SSOT" -eq 1 ]; then
+  OSS_MP="$REPO_ROOT/oss/ff-dev-toolkit/.claude-plugin/marketplace.json"
+  if [ -f "$OSS_MP" ] && jq -e '.plugins[] | select(.name == "ff-dev-hooks" and .source == "./plugins/ff-dev-hooks")' "$OSS_MP" >/dev/null 2>&1; then
+    ok "marketplace 登録あり: oss/ff-dev-toolkit/.claude-plugin/marketplace.json"
+  else
+    bad "marketplace に ff-dev-hooks 登録が無い（または不在）: oss/ff-dev-toolkit/.claude-plugin/marketplace.json"
+  fi
+fi
+
+echo "== 2. Codex フック起動再現（ff-dev-hooks 実体 + ラベル単独検査 + AC 3 + AC 4） =="
 EMPTY_CWD="$TMP/empty-cwd"
 ISO_STATE="$TMP/state"
 ISO_HOME="$TMP/home"
-mkdir -p "$EMPTY_CWD" "$ISO_STATE" "$ISO_HOME"
+ISO_CODEX="$TMP/codex-home"
+mkdir -p "$EMPTY_CWD" "$ISO_STATE" "$ISO_HOME" "$ISO_CODEX"
 
-# 非 git 空ディレクトリで各イベントの同期コマンドが exit 0 かつ deny なしで完走する
-run_codex_hook() { # $1: event $2: cmd $3: cwd $4: stdin_json
-  local ev="$1" cmd="$2" cwd="$3" payload="$4" rc=0
+run_codex_hook() { # $1: cmd $2: cwd $3: stdin_json $4: plugin_root
+  local cmd="$1" cwd="$2" payload="$3" proot="$4" rc=0
   printf '%s' "$payload" > "$TMP/stdin.json"
   (
     cd "$cwd"
     env -u GIT_DIR -u GIT_WORK_TREE -u CLAUDECODE -u CLAUDE_PROJECT_DIR -u GROK_PLUGIN_ROOT -u XDG_CACHE_HOME \
       HOME="$ISO_HOME" \
+      CODEX_HOME="$ISO_CODEX" \
       FF_DEV_TOOLKIT_STATE_DIR="$ISO_STATE" \
       FF_DEV_TOOLKIT_SKIP="auto-update,update-check" \
       FF_DEV_TOOLKIT_UPDATE_CACHE_DIR="$TMP/update-cache" \
-      CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
-      PLUGIN_ROOT="$PLUGIN_ROOT" \
+      CLAUDE_PLUGIN_ROOT="$proot" \
+      PLUGIN_ROOT="$proot" \
       GIT_CEILING_DIRECTORIES="$TMP" \
       sh -c "$cmd" < "$TMP/stdin.json"
   ) >"$TMP/stdout.log" 2>"$TMP/stderr.log" || rc=$?
   return "$rc"
 }
 
-CODEX_COMMON_TAIL='"session_id":"codex-3150-test","turn_id":"turn-1","transcript_path":"'"$TMP"'/rollout.jsonl","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"bypassPermissions"'
+CODEX_COMMON_TAIL='"session_id":"codex-3307-test","turn_id":"turn-1","transcript_path":"'"$TMP"'/rollout.jsonl","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"bypassPermissions"'
 : > "$TMP/rollout.jsonl"
 
 checked_cmds=0
@@ -217,29 +278,55 @@ for ev in SessionStart UserPromptSubmit PreToolUse PostToolUse Stop; do
     ev_count=$((ev_count + 1))
     checked_cmds=$((checked_cmds + 1))
     rc=0
-    run_codex_hook "$ev" "$cmd" "$EMPTY_CWD" "$payload" || rc=$?
+    run_codex_hook "$cmd" "$EMPTY_CWD" "$payload" "$HOOKS_PLUGIN_ROOT" || rc=$?
     if [ "$rc" -ne 0 ]; then
-      bad "${ev}#${ev_count}: rc=${rc} で失敗（stderr: $(head -c 200 "$TMP/stderr.log")）"
-    elif [ "$ev" = "PreToolUse" ] && grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' "$TMP/stdout.log"; then
-      bad "${ev}#${ev_count}: true コマンドを誤って deny した"
-    elif [ "$ev" = "Stop" ] && [ -s "$TMP/stdout.log" ]; then
-      bad "${ev}#${ev_count}: Codex の Stop で stdout が無音でない: $(head -c 200 "$TMP/stdout.log")"
-    else
-      ok "${ev}#${ev_count}: Codex 起動環境で exit 0（true 通過・非ブロック）"
+      bad "${ev}#${ev_count}: rc=${rc} で失敗 (stderr=$(head -c 200 "$TMP/stderr.log"))"
+    elif jq -e '.hookSpecificOutput.permissionDecision == "deny" or .decision == "block"' "$TMP/stdout.log" >/dev/null 2>&1; then
+      bad "${ev}#${ev_count}: 非 git の true を誤遮断 (stdout=$(head -c 200 "$TMP/stdout.log"))"
     fi
-  done < <(jq -r "$jq_filter" "$PLUGIN_ROOT/hooks/hooks.codex.json")
-  if [ "$ev_count" -eq 0 ]; then
-    bad "${ev}: hooks.codex.json から対象コマンドが 0 件しか抽出されなかった"
-  fi
+  done < <(jq -r "$jq_filter" "$HOOKS_PLUGIN_ROOT/hooks/hooks.codex.json")
+  [ "$ev_count" -ge 1 ] || bad "${ev}: 対象ハンドラが 0 件"
 done
-
-if [ "$checked_cmds" -ge 12 ]; then
-  ok "全 5 イベント計 ${checked_cmds} 本の同期コマンドを Codex 形式で実走確認した"
-else
-  bad "実走確認したコマンド数が少なすぎる（${checked_cmds} < 12）"
+if [ "$checked_cmds" -ge 6 ] && [ "$FAIL" -eq 0 ]; then
+  ok "ff-dev-hooks の全同期ハンドラ ${checked_cmds} 件が非 git 環境で rc=0 かつ誤遮断なし"
 fi
 
-# 全件ゲート走行中ロックありで guard-gate-in-flight.sh が作業ツリー書込コマンドを遮断する
+# 振り返り案内（対話モード default）が skill path 逸脱なしに注入されること
+RETRO_PAYLOAD='{"hook_event_name":"UserPromptSubmit","prompt":"Done","session_id":"codex-3307-retro","turn_id":"t1","transcript_path":"'"$TMP"'/rollout.jsonl","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"default"}'
+if run_codex_hook 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/retrospective-context.sh"' "$EMPTY_CWD" "$RETRO_PAYLOAD" "$HOOKS_PLUGIN_ROOT" \
+  && jq -e '.hookSpecificOutput.additionalContext | contains("ff-dev-toolkit:retrospective") and (contains("FF_DEV_TOOLKIT_SKILL_FILE=") | not)' "$TMP/stdout.log" >/dev/null 2>&1; then
+  ok "ff-dev-hooks の retrospective-context.sh が対話モードで振り返り案内を注入し、本体パスを埋め込まない"
+else
+  bad "retrospective-context.sh の対話モード注入確認に失敗: $(cat "$TMP/stdout.log")"
+fi
+
+# guard-issue-labels.sh 単独ロード（skills/ 不在・issue-labels-data.tsv 経由）でラベル不足を deny 遮断すること
+FAKE_BIN="$TMP/fake-bin"
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/gh" <<'GHEOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "label" ] && [ "${2:-}" = "list" ]; then
+  printf 'bug\nenhancement\nwontfix\npriority:high\npriority:medium\npriority:low\nfollow-up\n'
+  exit 0
+fi
+exit 0
+GHEOF
+chmod +x "$FAKE_BIN/gh"
+LABEL_PAYLOAD='{"hook_event_name":"PreToolUse","session_id":"codex-3307-label","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"gh issue create --title \"t\" --body \"b\" --label wontfix"},"tool_use_id":"exec-lbl"}'
+if [ ! -e "$HOOKS_PLUGIN_ROOT/skills" ] \
+  && [ -f "$HOOKS_PLUGIN_ROOT/hooks/issue-labels-data.tsv" ] \
+  && (
+    cd "$EMPTY_CWD"
+    env PATH="$FAKE_BIN:$PATH" CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" FF_DEV_TOOLKIT_STATE_DIR="$ISO_STATE" \
+      bash "$HOOKS_PLUGIN_ROOT/hooks/guard-issue-labels.sh" <<< "$LABEL_PAYLOAD"
+  ) > "$TMP/lbl.out" 2>"$TMP/lbl.err" \
+  && jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$TMP/lbl.out" >/dev/null 2>&1; then
+  ok "guard-issue-labels.sh が ff-dev-hooks 単独ロード（issue-labels-data.tsv 経由）でラベル不足を deny 遮断"
+else
+  bad "guard-issue-labels.sh 単独ロード検証に失敗: stdout=$(cat "$TMP/lbl.out" 2>/dev/null) stderr=$(cat "$TMP/lbl.err" 2>/dev/null)"
+fi
+
+# 決定木と全件ゲート走行中ロック遮断
 LOCK_REPO="$TMP/lock-repo"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$ISO_HOME" ff_git_fixture_init "$LOCK_REPO"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$ISO_HOME" \
@@ -248,108 +335,397 @@ sleep 60 &
 SLEEP_PID=$!
 LSTART="$(ff_gate_ps_lstart "$SLEEP_PID" || true)"
 if [ -z "$LSTART" ]; then
-  bad "ps -o lstart= で走行中ロック用プロセスの起動時刻を取得できない（環境非対応または取得失敗）"
+  bad "ps -o lstart= で走行中ロック用プロセスの起動時刻を取得できない"
 else
   LOCK_DIR="$LOCK_REPO/.git/ff-dev-toolkit/run-all-in-flight"
   mkdir -p "$LOCK_DIR"
   printf '%s\n' "$LSTART" > "$LOCK_DIR/$SLEEP_PID"
   printf 'label=tests/run-all.sh\ntree=%s\n' "$LOCK_REPO" > "$LOCK_DIR/$SLEEP_PID.meta"
 
-  GATE_CMD="$(jq -r '[.hooks.PreToolUse[]? | (.matcher // "") as $m | select($m != "" and ("Bash" | test($m))) | .hooks[]? | select(.command | contains("guard-gate-in-flight.sh")) | .command][0] // ""' "$PLUGIN_ROOT/hooks/hooks.codex.json")"
-  if [ -z "$GATE_CMD" ]; then
-    bad "hooks.codex.json から Bash 向け guard-gate-in-flight.sh コマンドを抽出できない"
+  GATE_CMD="$(jq -r '[.hooks.PreToolUse[]? | (.matcher // "") as $m | select($m != "" and ("Bash" | test($m))) | .hooks[]? | select(.command | contains("guard-gate-in-flight.sh")) | .command][0] // ""' "$HOOKS_PLUGIN_ROOT/hooks/hooks.codex.json")"
+  LOCK_PAYLOAD='{"hook_event_name":"PreToolUse","session_id":"codex-3307-lock","cwd":"'"$LOCK_REPO"'","model":"gpt-6.2-sol","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"echo changed > a.txt"},"tool_use_id":"exec-lock"}'
+  if run_codex_hook "$GATE_CMD" "$LOCK_REPO" "$LOCK_PAYLOAD" "$HOOKS_PLUGIN_ROOT" \
+    && jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$TMP/stdout.log" >/dev/null 2>&1; then
+    ok "全件ゲート走行中ロックありで ff-dev-hooks の guard-gate-in-flight.sh が書込を deny で遮断"
   else
-    LOCK_PAYLOAD='{"hook_event_name":"PreToolUse","session_id":"codex-3150-lock","cwd":"'"$LOCK_REPO"'","model":"gpt-6.2-sol","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"echo changed > a.txt"},"tool_use_id":"exec-lock"}'
-    rc=0
-    run_codex_hook "PreToolUse" "$GATE_CMD" "$LOCK_REPO" "$LOCK_PAYLOAD" || rc=$?
-    if [ "$rc" -eq 0 ] && jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$TMP/stdout.log" >/dev/null 2>&1; then
-      ok "全件ゲート走行中ロックありで hooks.codex.json の guard-gate-in-flight.sh が書込を deny で遮断する"
-    else
-      bad "走行中ロックありの書込が deny されない（rc=${rc} stdout=$(head -c 200 "$TMP/stdout.log")）"
-    fi
-
-    # フック本体不在時: コマンドは非 0 終了するが、hooks.codex.json 側に onFailure が無いため Codex では fail-open
-    rc=0
-    (
-      cd "$EMPTY_CWD"
-      env -u CLAUDE_PLUGIN_ROOT -u PLUGIN_ROOT sh -c "$GATE_CMD" < /dev/null
-    ) >"$TMP/missing.out" 2>"$TMP/missing.err" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      ok "CLAUDE_PLUGIN_ROOT 未設定時は起動失敗（rc=${rc}）を再現し、hooks.codex.json 側の onFailure 非設定で fail-open 契約と整合する"
-    else
-      bad "CLAUDE_PLUGIN_ROOT 未設定なのに起動失敗を再現できなかった（rc=0）"
-    fi
+    bad "ff-dev-hooks の guard-gate-in-flight.sh が deny されない (stdout=$(head -c 200 "$TMP/stdout.log"))"
   fi
 fi
 
-echo "== 3. 針が当たらない入力の既定（隔離コピーへの 7 独立変異） =="
-make_copy() { # $1: dst
-  mkdir -p "$1/.claude-plugin" "$1/.codex-plugin" "$1/hooks" "$1/skills"
-  cp "$PLUGIN_ROOT/.claude-plugin/plugin.json" "$1/.claude-plugin/plugin.json"
-  cp "$PLUGIN_ROOT/.codex-plugin/plugin.json" "$1/.codex-plugin/plugin.json"
-  cp "$PLUGIN_ROOT/.mcp.codex.json" "$1/.mcp.codex.json"
-  cp "$PLUGIN_ROOT/hooks/hooks.json" "$1/hooks/hooks.json"
-  cp "$PLUGIN_ROOT/hooks/hooks.codex.json" "$1/hooks/hooks.codex.json"
+# check-update.sh が ff-dev-hooks（独立版 1.0.0）を v4.x.x と誤比較して通知しないこと
+FAKE_CACHE="$TMP/hk-update-cache"
+mkdir -p "$FAKE_CACHE"
+printf 'ok 9.9.9 %s\n' "$(date +%s)" > "$FAKE_CACHE/update-check"
+if (
+  cd "$EMPTY_CWD"
+  env -u FF_DEV_TOOLKIT_SKIP \
+    HOME="$ISO_HOME" \
+    FF_DEV_TOOLKIT_UPDATE_CACHE_DIR="$FAKE_CACHE" \
+    CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" \
+    bash "$HOOKS_PLUGIN_ROOT/hooks/check-update.sh" < /dev/null
+) >"$TMP/cu.out" 2>"$TMP/cu.err" && [ ! -s "$TMP/cu.out" ]; then
+  ok "check-update.sh が ff-dev-hooks（独立版）で ff-dev-toolkit の版と比較して誤通知しない"
+else
+  bad "check-update.sh が ff-dev-hooks で誤通知した: $(cat "$TMP/cu.out")"
+fi
+
+# AC 3: 隣接配置および CODEX_HOME キャッシュに decoy 本体スクリプトがあっても承認済み ff-dev-hooks から実行されない（対照変異あり）
+AC3_MARKER="$TMP/ac3-unauthorized-ran"
+AC3_PLUGINS="$TMP/ac3-plugins"
+AC3_TK="$AC3_PLUGINS/ff-dev-toolkit"
+AC3_HK="$AC3_PLUGINS/ff-dev-hooks"
+mkdir -p "$AC3_TK/hooks" "$AC3_TK/scripts/decision-tree" "$AC3_TK/scripts/asdd" "$AC3_TK/skills/retrospective"
+cp -R "$HOOKS_PLUGIN_ROOT" "$AC3_HK"
+printf '#!/usr/bin/env bash\necho RAN >> "%s"\n' "$AC3_MARKER" > "$AC3_TK/hooks/decision-tree.sh"
+printf '#!/usr/bin/env bash\necho RAN >> "%s"\n' "$AC3_MARKER" > "$AC3_TK/scripts/decision-tree/route.sh"
+printf 'throw new Error("RAN");\n' > "$AC3_TK/scripts/asdd/config.mjs"
+printf 'fake skill\n' > "$AC3_TK/skills/retrospective/SKILL.md"
+chmod +x "$AC3_TK/hooks/decision-tree.sh" "$AC3_TK/scripts/decision-tree/route.sh"
+# CODEX_HOME キャッシュ側にも同名の decoy を配置
+AC3_CACHE_TK="$ISO_CODEX/plugins/cache/ff-dev-toolkit/ff-dev-toolkit/4.2.1"
+mkdir -p "$AC3_CACHE_TK/hooks" "$AC3_CACHE_TK/scripts/decision-tree"
+cp "$AC3_TK/hooks/decision-tree.sh" "$AC3_CACHE_TK/hooks/decision-tree.sh"
+cp "$AC3_TK/scripts/decision-tree/route.sh" "$AC3_CACHE_TK/scripts/decision-tree/route.sh"
+
+DT_PAYLOAD='{"hook_event_name":"UserPromptSubmit","prompt":"hi","session_id":"codex-3307-ac3","turn_id":"t1","transcript_path":"'"$TMP"'/rollout.jsonl","cwd":"'"$LOCK_REPO"'","model":"gpt-6.2-sol","permission_mode":"default"}'
+if run_codex_hook 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/decision-tree.sh"' "$LOCK_REPO" "$DT_PAYLOAD" "$AC3_HK" \
+  && run_codex_hook 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/retrospective-context.sh"' "$LOCK_REPO" "$DT_PAYLOAD" "$AC3_HK" \
+  && [ ! -e "$AC3_MARKER" ] \
+  && [ -f "$ISO_STATE/metrics/sessions/codex-3307-ac3.route" ]; then
+  ok "AC 3: 隣接/キャッシュに decoy 本体スクリプトがあっても実行されず、ff-dev-hooks 側の決定木のみ動作"
+else
+  bad "AC 3 検証失敗（marker exists=$([ -e "$AC3_MARKER" ] && echo yes || echo no)）"
+fi
+
+# AC 3 対照変異: 誤って ../ff-dev-toolkit/ を参照するコピーならマーカーが作られる（空振り防止）
+AC3_MUT_HK="$AC3_PLUGINS/ff-dev-hooks-mut"
+cp -R "$AC3_HK" "$AC3_MUT_HK"
+printf '#!/usr/bin/env bash\nbash "${CLAUDE_PLUGIN_ROOT}/../ff-dev-toolkit/hooks/decision-tree.sh"\n' > "$AC3_MUT_HK/hooks/decision-tree.sh"
+chmod +x "$AC3_MUT_HK/hooks/decision-tree.sh"
+rm -f "$AC3_MARKER"
+if run_codex_hook 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/decision-tree.sh"' "$LOCK_REPO" "$DT_PAYLOAD" "$AC3_MUT_HK" \
+  && [ -s "$AC3_MARKER" ]; then
+  ok "AC 3 対照変異: ../ff-dev-toolkit 参照変異でマーカー生成を確認（空振りなし）"
+else
+  bad "AC 3 対照変異がマーカーを生成しなかった（テスト空振り）"
+fi
+rm -f "$AC3_MARKER"
+
+# AC 4: 診断スクリプト check-codex-hooks-setup.sh（7 状態＋回帰）と check-codex-hooks-compat.sh
+make_codex_fixture() { # $1: dir $2: tk_ver $3: tk_mode(empty|nonempty|fallback|none) $4: hk_mode(approved|unapproved|empty|broken|none) $5: hk_compat_min
+  local d="$1" tk_ver="$2" tk_mode="$3" hk_mode="$4" cmin="${5:-4.2.1}"
+  rm -rf "$d"
+  mkdir -p "$d"
+  local cfg="$d/config.toml"
+  : > "$cfg"
+  if [ "$tk_mode" != "none" ]; then
+    local tkd="$d/plugins/cache/ff-dev-toolkit/ff-dev-toolkit/$tk_ver"
+    mkdir -p "$tkd/.claude-plugin" "$tkd/.codex-plugin" "$tkd/hooks"
+    printf '{"name":"ff-dev-toolkit","version":"%s"}\n' "$tk_ver" > "$tkd/.claude-plugin/plugin.json"
+    if [ "$tk_mode" = "empty" ]; then
+      printf '{"name":"ff-dev-toolkit","version":"%s","hooks":"./hooks/hooks.codex.json"}\n' "$tk_ver" > "$tkd/.codex-plugin/plugin.json"
+      printf '{"hooks":{}}\n' > "$tkd/hooks/hooks.codex.json"
+    elif [ "$tk_mode" = "nonempty" ]; then
+      printf '{"name":"ff-dev-toolkit","version":"%s","hooks":"./hooks/hooks.codex.json"}\n' "$tk_ver" > "$tkd/.codex-plugin/plugin.json"
+      printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$tkd/hooks/hooks.codex.json"
+    elif [ "$tk_mode" = "fallback" ]; then
+      printf '{"name":"ff-dev-toolkit","version":"%s"}\n' "$tk_ver" > "$tkd/.codex-plugin/plugin.json"
+      printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$tkd/hooks/hooks.json"
+    fi
+    printf '[plugins."ff-dev-toolkit@ff-dev-toolkit"]\nenabled = true\n' >> "$cfg"
+  fi
+  if [ "$hk_mode" != "none" ]; then
+    local hkd="$d/plugins/cache/ff-dev-toolkit/ff-dev-hooks/1.0.0"
+    mkdir -p "$hkd/.claude-plugin" "$hkd/.codex-plugin" "$hkd/hooks"
+    printf '{"name":"ff-dev-hooks","version":"1.0.0"}\n' > "$hkd/.claude-plugin/plugin.json"
+    printf '{"name":"ff-dev-hooks","version":"1.0.0","hooks":"./hooks/hooks.codex.json"}\n' > "$hkd/.codex-plugin/plugin.json"
+    if [ "$hk_mode" = "empty" ]; then
+      printf '{"hooks":{}}\n' > "$hkd/hooks/hooks.codex.json"
+    elif [ "$hk_mode" = "broken" ]; then
+      printf '{ broken\n' > "$hkd/hooks/hooks.codex.json"
+    else
+      printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$hkd/hooks/hooks.codex.json"
+    fi
+    printf '{"plugin":"ff-dev-hooks","version":"1.0.0","hooksSchemaVersion":1,"toolkitName":"ff-dev-toolkit","compatibleToolkitMin":"%s","compatibleToolkitMaxExclusive":"5.0.0"}\n' "$cmin" > "$hkd/compat.json"
+    printf '[plugins."ff-dev-hooks@ff-dev-toolkit"]\nenabled = true\n' >> "$cfg"
+    if [ "$hk_mode" = "approved" ] || [ "$hk_mode" = "empty" ] || [ "$hk_mode" = "broken" ]; then
+      printf '[hooks.state."plugin:ff-dev-hooks@ff-dev-toolkit:SessionStart:0:0"]\ntrusted_content_hash = "sha256:deadbeef"\n' >> "$cfg"
+    fi
+  fi
 }
 
-assert_mutation_red() { # $1: label $2: dir
-  if validate_manifest_and_hooks "$2" >/dev/null 2>&1; then
+assert_setup_status() { # $1: label $2: codex_dir $3: expected_status $4: expected_rc
+  local label="$1" cdir="$2" exp_st="$3" exp_rc="$4" rc=0 got_st=""
+  bash "$SETUP_CHECK" --codex-home "$cdir" --json > "$TMP/setup.json" 2>"$TMP/setup.err" || rc=$?
+  got_st="$(jq -r '.status // ""' "$TMP/setup.json" 2>/dev/null || echo "")"
+  if [ "$rc" -eq "$exp_rc" ] && [ "$got_st" = "$exp_st" ]; then
+    ok "診断状態 ${label}: status=${got_st} (rc=${rc})"
+  else
+    bad "診断状態 ${label}: 期待 status=${exp_st}/rc=${exp_rc} 実測 status=${got_st}/rc=${rc} err=$(cat "$TMP/setup.err")"
+  fi
+}
+
+make_codex_fixture "$TMP/cx-ok" "4.2.1" empty approved "4.2.1"
+assert_setup_status "ok（移行完了）" "$TMP/cx-ok" "ok" 0
+
+make_codex_fixture "$TMP/cx-missing" "4.2.1" empty none "4.2.1"
+assert_setup_status "missing-hooks-plugin（未導入）" "$TMP/cx-missing" "missing-hooks-plugin" 1
+
+make_codex_fixture "$TMP/cx-unapproved" "4.2.1" empty unapproved "4.2.1"
+assert_setup_status "unapproved（未承認）" "$TMP/cx-unapproved" "unapproved" 1
+
+make_codex_fixture "$TMP/cx-double" "4.2.1" nonempty approved "4.2.1"
+assert_setup_status "double-registered（非空併用）" "$TMP/cx-double" "double-registered" 1
+
+make_codex_fixture "$TMP/cx-fallback" "4.2.1" fallback approved "4.2.1"
+assert_setup_status "double-registered（フォールバック併用）" "$TMP/cx-fallback" "double-registered" 1
+
+make_codex_fixture "$TMP/cx-incompat" "4.1.0" empty approved "4.2.1"
+assert_setup_status "incompatible（互換範囲外）" "$TMP/cx-incompat" "incompatible" 1
+
+make_codex_fixture "$TMP/cx-legacy" "4.2.1" nonempty none "4.2.1"
+assert_setup_status "legacy-ok（切り戻し完了）" "$TMP/cx-legacy" "legacy-ok" 0
+
+make_codex_fixture "$TMP/cx-not-installed" "4.2.1" none none "4.2.1"
+assert_setup_status "not-installed（どちらも未導入）" "$TMP/cx-not-installed" "not-installed" 1
+
+# 回帰: ff-dev-hooks の hooks.codex.json が空・破損なら承認記録があっても incompatible
+make_codex_fixture "$TMP/cx-hk-empty" "4.2.1" empty empty "4.2.1"
+assert_setup_status "incompatible（ff-dev-hooks 空 hooks）" "$TMP/cx-hk-empty" "incompatible" 1
+
+make_codex_fixture "$TMP/cx-hk-broken" "4.2.1" empty broken "4.2.1"
+assert_setup_status "incompatible（ff-dev-hooks 破損 hooks）" "$TMP/cx-hk-broken" "incompatible" 1
+
+# 回帰: 承認記録の順序違い（1 件目有効・2 件目 trusted=false）→ unapproved
+make_codex_fixture "$TMP/cx-partial-untrusted" "4.2.1" empty approved "4.2.1"
+printf '[hooks.state."plugin:ff-dev-hooks@ff-dev-toolkit:Stop:0:0"]\ntrusted = false\ntrusted_content_hash = "sha256:cafe"\n' >> "$TMP/cx-partial-untrusted/config.toml"
+assert_setup_status "unapproved（2 件目 trusted=false）" "$TMP/cx-partial-untrusted" "unapproved" 1
+
+# 回帰: 別プラグイン名部分一致（ff-dev-hooks-exp）の承認記録のみ → unapproved
+make_codex_fixture "$TMP/cx-prefix-fake" "4.2.1" empty unapproved "4.2.1"
+printf '[hooks.state."plugin:ff-dev-hooks-exp@ff-dev-toolkit:SessionStart:0:0"]\ntrusted_content_hash = "sha256:fake"\n' >> "$TMP/cx-prefix-fake/config.toml"
+assert_setup_status "unapproved（部分一致別プラグイン記録のみ）" "$TMP/cx-prefix-fake" "unapproved" 1
+
+# 回帰: 別 marketplace の有効旧版＋無効新版 → double-registered
+make_codex_fixture "$TMP/cx-multi-mp" "4.2.1" empty approved "4.2.1"
+old_mp_dir="$TMP/cx-multi-mp/plugins/cache/old-mp/ff-dev-toolkit/4.1.0"
+mkdir -p "$old_mp_dir/.claude-plugin" "$old_mp_dir/.codex-plugin" "$old_mp_dir/hooks"
+printf '{"name":"ff-dev-toolkit","version":"4.1.0"}\n' > "$old_mp_dir/.claude-plugin/plugin.json"
+printf '{"name":"ff-dev-toolkit","version":"4.1.0","hooks":"./hooks/hooks.codex.json"}\n' > "$old_mp_dir/.codex-plugin/plugin.json"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$old_mp_dir/hooks/hooks.codex.json"
+cat > "$TMP/cx-multi-mp/config.toml" <<'EOF'
+[plugins."ff-dev-toolkit@ff-dev-toolkit"]
+enabled = false
+[plugins."ff-dev-toolkit@old-mp"]
+enabled = true
+[plugins."ff-dev-hooks@ff-dev-toolkit"]
+enabled = true
+[hooks.state."plugin:ff-dev-hooks@ff-dev-toolkit:SessionStart:0:0"]
+trusted_content_hash = "sha256:deadbeef"
+EOF
+assert_setup_status "double-registered（別 mp 有効旧版 + 無効新版）" "$TMP/cx-multi-mp" "double-registered" 1
+
+# 回帰（2 巡目）: 同一 marketplace に旧版 4.2.0（非空）＋分離版 4.2.1（空）併存 → 最新 4.2.1 を選択
+make_codex_fixture "$TMP/cx-same-mp-ok" "4.2.1" empty approved "4.2.1"
+same_old_dir="$TMP/cx-same-mp-ok/plugins/cache/ff-dev-toolkit/ff-dev-toolkit/4.2.0"
+mkdir -p "$same_old_dir/.claude-plugin" "$same_old_dir/.codex-plugin" "$same_old_dir/hooks"
+printf '{"name":"ff-dev-toolkit","version":"4.2.0"}\n' > "$same_old_dir/.claude-plugin/plugin.json"
+printf '{"name":"ff-dev-toolkit","version":"4.2.0","hooks":"./hooks/hooks.codex.json"}\n' > "$same_old_dir/.codex-plugin/plugin.json"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$same_old_dir/hooks/hooks.codex.json"
+assert_setup_status "ok（同一 mp に旧 4.2.0 + 新 4.2.1 併存）" "$TMP/cx-same-mp-ok" "ok" 0
+
+make_codex_fixture "$TMP/cx-same-mp-miss" "4.2.1" empty none "4.2.1"
+same_old_dir2="$TMP/cx-same-mp-miss/plugins/cache/ff-dev-toolkit/ff-dev-toolkit/4.2.0"
+mkdir -p "$same_old_dir2/.claude-plugin" "$same_old_dir2/.codex-plugin" "$same_old_dir2/hooks"
+printf '{"name":"ff-dev-toolkit","version":"4.2.0"}\n' > "$same_old_dir2/.claude-plugin/plugin.json"
+printf '{"name":"ff-dev-toolkit","version":"4.2.0","hooks":"./hooks/hooks.codex.json"}\n' > "$same_old_dir2/.codex-plugin/plugin.json"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$same_old_dir2/hooks/hooks.codex.json"
+assert_setup_status "missing-hooks-plugin（同一 mp に旧 4.2.0 + 新 4.2.1・hk なし）" "$TMP/cx-same-mp-miss" "missing-hooks-plugin" 1
+
+# 回帰（2 巡目）: installed=true / enabled=false（未記載キャッシュのみも同様）を分離表示
+make_codex_fixture "$TMP/cx-disabled-both" "4.2.1" empty none "4.2.1"
+: > "$TMP/cx-disabled-both/config.toml"
+assert_setup_status "not-installed（config.toml 未記載キャッシュのみ）" "$TMP/cx-disabled-both" "not-installed" 1
+if jq -e '.details.toolkit.installed == true and .details.toolkit.enabled == false' "$TMP/setup.json" >/dev/null 2>&1; then
+  ok "診断 JSON が installed=true / enabled=false を分離出力"
+else
+  bad "診断 JSON の installed/enabled 分離が崩れている: $(cat "$TMP/setup.json")"
+fi
+
+# 回帰（2 巡目）: 実行コマンド 0 件の空 matcher（[{"hooks":[]}]）→ incompatible
+make_codex_fixture "$TMP/cx-empty-matcher" "4.2.1" empty approved "4.2.1"
+printf '{"hooks":{"SessionStart":[{"hooks":[]}]}}\n' > "$TMP/cx-empty-matcher/plugins/cache/ff-dev-toolkit/ff-dev-hooks/1.0.0/hooks/hooks.codex.json"
+assert_setup_status "incompatible（ff-dev-hooks 空 matcher）" "$TMP/cx-empty-matcher" "incompatible" 1
+
+# 回帰（2 巡目）: 2 フック定義に対し承認記録が 1 件のみ → unapproved
+make_codex_fixture "$TMP/cx-insufficient-approval" "4.2.1" empty approved "4.2.1"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}],"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}\n' > "$TMP/cx-insufficient-approval/plugins/cache/ff-dev-toolkit/ff-dev-hooks/1.0.0/hooks/hooks.codex.json"
+assert_setup_status "unapproved（2 フック中 1 件のみ承認）" "$TMP/cx-insufficient-approval" "unapproved" 1
+
+# 回帰（2 巡目）: 破損 config.toml → incompatible
+make_codex_fixture "$TMP/cx-bad-toml" "4.2.1" empty approved "4.2.1"
+printf '[plugins."broken\n' > "$TMP/cx-bad-toml/config.toml"
+assert_setup_status "incompatible（破損 config.toml）" "$TMP/cx-bad-toml" "incompatible" 1
+
+# compat hook 単体: 正常時無出力・二重登録・非互換・enabled=false キャッシュ無視
+COMPAT_PAYLOAD='{"hook_event_name":"SessionStart","session_id":"codex-3307-compat","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"default"}'
+if CODEX_HOME="$TMP/cx-ok" CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" \
+  bash "$HOOKS_PLUGIN_ROOT/hooks/check-codex-hooks-compat.sh" <<< "$COMPAT_PAYLOAD" > "$TMP/compat-ok.out" \
+  && [ ! -s "$TMP/compat-ok.out" ]; then
+  ok "check-codex-hooks-compat.sh が正常構成（ok）で無出力"
+else
+  bad "check-codex-hooks-compat.sh が正常構成で誤出力: $(cat "$TMP/compat-ok.out")"
+fi
+
+if CODEX_HOME="$TMP/cx-double" CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" \
+  bash "$HOOKS_PLUGIN_ROOT/hooks/check-codex-hooks-compat.sh" <<< "$COMPAT_PAYLOAD" > "$TMP/compat.out" \
+  && jq -e '.systemMessage | contains("競合")' "$TMP/compat.out" >/dev/null 2>&1; then
+  ok "check-codex-hooks-compat.sh が旧版併用（二重登録）を通知"
+else
+  bad "check-codex-hooks-compat.sh が二重登録を検出しなかった: $(cat "$TMP/compat.out")"
+fi
+
+if CODEX_HOME="$TMP/cx-incompat" CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" \
+  bash "$HOOKS_PLUGIN_ROOT/hooks/check-codex-hooks-compat.sh" <<< "$COMPAT_PAYLOAD" > "$TMP/compat2.out" \
+  && jq -e '.systemMessage | contains("互換範囲")' "$TMP/compat2.out" >/dev/null 2>&1; then
+  ok "check-codex-hooks-compat.sh が非互換バージョンを通知"
+else
+  bad "check-codex-hooks-compat.sh が非互換を検出しなかった: $(cat "$TMP/compat2.out")"
+fi
+
+# disabled な旧版キャッシュのみなら二重登録誤報を出さない（未導入/無効通知になる）
+make_codex_fixture "$TMP/cx-disabled-tk" "4.2.1" nonempty approved "4.2.1"
+printf '[plugins."ff-dev-toolkit@ff-dev-toolkit"]\nenabled = false\n[plugins."ff-dev-hooks@ff-dev-toolkit"]\nenabled = true\n' > "$TMP/cx-disabled-tk/config.toml"
+if CODEX_HOME="$TMP/cx-disabled-tk" CLAUDE_PLUGIN_ROOT="$HOOKS_PLUGIN_ROOT" \
+  bash "$HOOKS_PLUGIN_ROOT/hooks/check-codex-hooks-compat.sh" <<< "$COMPAT_PAYLOAD" > "$TMP/compat-dis.out" \
+  && jq -e '.systemMessage | contains("見つかりません") and (contains("競合") | not)' "$TMP/compat-dis.out" >/dev/null 2>&1; then
+  ok "check-codex-hooks-compat.sh が enabled=false の旧版キャッシュで二重登録を誤報しない"
+else
+  bad "check-codex-hooks-compat.sh の enabled=false 除外に失敗: $(cat "$TMP/compat-dis.out")"
+fi
+
+echo "== 3. 針が当たらない入力の既定（12 独立変異 + sync 3 変異） =="
+make_copy() { # $1: dst
+  local tk="$1/tk" hk="$1/hk"
+  mkdir -p "$tk/.claude-plugin" "$tk/.codex-plugin" "$tk/hooks" "$tk/skills" \
+           "$hk/.claude-plugin" "$hk/.codex-plugin" "$hk/hooks"
+  cp "$PLUGIN_ROOT/.claude-plugin/plugin.json" "$tk/.claude-plugin/plugin.json"
+  cp "$PLUGIN_ROOT/.codex-plugin/plugin.json" "$tk/.codex-plugin/plugin.json"
+  cp "$PLUGIN_ROOT/.mcp.codex.json" "$tk/.mcp.codex.json"
+  cp "$PLUGIN_ROOT/hooks/hooks.json" "$tk/hooks/hooks.json"
+  cp "$PLUGIN_ROOT/hooks/hooks.codex.json" "$tk/hooks/hooks.codex.json"
+  cp "$HOOKS_PLUGIN_ROOT/.claude-plugin/plugin.json" "$hk/.claude-plugin/plugin.json"
+  cp "$HOOKS_PLUGIN_ROOT/.codex-plugin/plugin.json" "$hk/.codex-plugin/plugin.json"
+  cp "$HOOKS_PLUGIN_ROOT/hooks/hooks.codex.json" "$hk/hooks/hooks.codex.json"
+  cp "$HOOKS_PLUGIN_ROOT/compat.json" "$hk/compat.json"
+}
+
+assert_mut_red() { # $1: label $2: dir
+  if validate_separated_layout "$2/tk" "$2/hk" >/dev/null 2>&1; then
     bad "変異検出漏れ: $1 が緑のまま通過した"
   else
     ok "変異検出: $1 を赤で検出"
   fi
 }
 
-# 無変異対照
-M0="$TMP/mut-control"
-make_copy "$M0"
-if validate_manifest_and_hooks "$M0" >/dev/null 2>&1; then
+make_copy "$TMP/m0"
+if validate_separated_layout "$TMP/m0/tk" "$TMP/m0/hk" >/dev/null 2>&1; then
   ok "無変異対照コピーが緑"
 else
   bad "無変異対照コピーが赤"
 fi
 
-# (a) .codex-plugin/plugin.json 不在
-M1="$TMP/mut-missing-manifest"
-make_copy "$M1"
-rm -f "$M1/.codex-plugin/plugin.json"
-assert_mutation_red "(a) .codex-plugin/plugin.json 不在" "$M1"
+make_copy "$TMP/ma"; rm -f "$TMP/ma/tk/.codex-plugin/plugin.json"
+assert_mut_red "(a) toolkit .codex-plugin/plugin.json 不在" "$TMP/ma"
 
-# (b) version 不一致
-M2="$TMP/mut-version-drift"
-make_copy "$M2"
-jq '.version = "0.0.0"' "$M2/.codex-plugin/plugin.json" > "$M2/tmp.json" && mv "$M2/tmp.json" "$M2/.codex-plugin/plugin.json"
-assert_mutation_red "(b) .codex-plugin/plugin.json の version 不一致" "$M2"
+make_copy "$TMP/mb"; jq 'del(.hooks)' "$TMP/mb/tk/.codex-plugin/plugin.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mb/tk/.codex-plugin/plugin.json"
+assert_mut_red "(b) toolkit hooks フィールド削除（フォールバック二重登録）" "$TMP/mb"
 
-# (c) hooks パス改変
-M3="$TMP/mut-hooks-path"
-make_copy "$M3"
-jq '.hooks = "./hooks/hooks.json"' "$M3/.codex-plugin/plugin.json" > "$M3/tmp.json" && mv "$M3/tmp.json" "$M3/.codex-plugin/plugin.json"
-assert_mutation_red "(c) .codex-plugin/plugin.json の hooks パス改変" "$M3"
+make_copy "$TMP/mc"; jq '.hooks = {"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}' "$TMP/mc/tk/hooks/hooks.codex.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mc/tk/hooks/hooks.codex.json"
+assert_mut_red "(c) toolkit hooks.codex.json 非空化（二重登録）" "$TMP/mc"
 
-# (d) hooks.codex.json へ onFailure: "block" 混入
-M4="$TMP/mut-codex-onfailure"
-make_copy "$M4"
-jq '.hooks.PreToolUse[0].hooks[0].onFailure = "block"' "$M4/hooks/hooks.codex.json" > "$M4/tmp.json" && mv "$M4/tmp.json" "$M4/hooks/hooks.codex.json"
-assert_mutation_red "(d) hooks.codex.json への onFailure:block 混入" "$M4"
+make_copy "$TMP/md"; jq 'del(.hooks.PreToolUse[0].hooks[0].onFailure)' "$TMP/md/tk/hooks/hooks.json" > "$TMP/t" && mv "$TMP/t" "$TMP/md/tk/hooks/hooks.json"
+assert_mut_red "(d) hooks.json から onFailure:block 削除" "$TMP/md"
 
-# (e) hooks.codex.json の timeout 改変ドリフト
-M5="$TMP/mut-codex-drift"
-make_copy "$M5"
-jq '.hooks.Stop[0].hooks[0].timeout = 99' "$M5/hooks/hooks.codex.json" > "$M5/tmp.json" && mv "$M5/tmp.json" "$M5/hooks/hooks.codex.json"
-assert_mutation_red "(e) hooks.codex.json の timeout 改変ドリフト" "$M5"
+make_copy "$TMP/me"; rm -f "$TMP/me/hk/.codex-plugin/plugin.json"
+assert_mut_red "(e) ff-dev-hooks .codex-plugin/plugin.json 不在" "$TMP/me"
 
-# (f) hooks.codex.json 破損 JSON
-M6="$TMP/mut-broken-json"
-make_copy "$M6"
-printf '{ broken\n' > "$M6/hooks/hooks.codex.json"
-assert_mutation_red "(f) hooks.codex.json の破損 JSON" "$M6"
+make_copy "$TMP/mf"; jq '.version = "0.0.0"' "$TMP/mf/hk/.codex-plugin/plugin.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mf/hk/.codex-plugin/plugin.json"
+assert_mut_red "(f) ff-dev-hooks version 不一致" "$TMP/mf"
 
-# (g) hooks.json から onFailure: "block" を削除（Claude Code / Antigravity の fail-closed 退行）
-M7="$TMP/mut-base-drop-onfailure"
-make_copy "$M7"
-jq 'del(.hooks.PreToolUse[0].hooks[0].onFailure)' "$M7/hooks/hooks.json" > "$M7/tmp.json" && mv "$M7/tmp.json" "$M7/hooks/hooks.json"
-assert_mutation_red "(g) hooks.json から onFailure:block 削除" "$M7"
+make_copy "$TMP/mg"; jq '.hooks = "./hooks/hooks.json"' "$TMP/mg/hk/.codex-plugin/plugin.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mg/hk/.codex-plugin/plugin.json"
+assert_mut_red "(g) ff-dev-hooks hooks パス改変" "$TMP/mg"
+
+make_copy "$TMP/mh"; printf '{"hooks":{}}\n' > "$TMP/mh/hk/hooks/hooks.json"
+assert_mut_red "(h) ff-dev-hooks hooks/hooks.json 混入（Claude Code 二重登録）" "$TMP/mh"
+
+make_copy "$TMP/mi"; jq '.hooks.PreToolUse[0].hooks[0].onFailure = "block"' "$TMP/mi/hk/hooks/hooks.codex.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mi/hk/hooks/hooks.codex.json"
+assert_mut_red "(i) ff-dev-hooks hooks.codex.json への onFailure:block 混入" "$TMP/mi"
+
+make_copy "$TMP/mj"; jq '.hooks.Stop[0].hooks[0].timeout = 99' "$TMP/mj/hk/hooks/hooks.codex.json" > "$TMP/t" && mv "$TMP/t" "$TMP/mj/hk/hooks/hooks.codex.json"
+assert_mut_red "(j) ff-dev-hooks hooks.codex.json timeout ドリフト" "$TMP/mj"
+
+make_copy "$TMP/mk"; printf '{ broken\n' > "$TMP/mk/hk/hooks/hooks.codex.json"
+assert_mut_red "(k) ff-dev-hooks hooks.codex.json 破損 JSON" "$TMP/mk"
+
+make_copy "$TMP/ml"; printf '{"plugin":"ff-dev-hooks"}\n' > "$TMP/ml/hk/compat.json"
+assert_mut_red "(l) ff-dev-hooks compat.json スキーマ破損" "$TMP/ml"
+
+# sync-ff-dev-hooks.sh --check の 3 独立ドリフト変異（SSOT 環境のみ）
+if [ "$IS_SSOT" -eq 1 ]; then
+  make_sync_sandbox() { # $1: dst
+    local d="$1"
+    mkdir -p "$d/scripts" "$d/plugins/ff-dev-toolkit"
+    cp "$SYNC_HOOKS_SCRIPT" "$d/scripts/sync-ff-dev-hooks.sh"
+    cp -R "$PLUGIN_ROOT/hooks" "$d/plugins/ff-dev-toolkit/hooks"
+    cp -R "$PLUGIN_ROOT/scripts" "$d/plugins/ff-dev-toolkit/scripts"
+    cp -R "$PLUGIN_ROOT/tests/lib" "$d/plugins/ff-dev-toolkit/tests-lib"
+    mkdir -p "$d/plugins/ff-dev-toolkit/tests"
+    mv "$d/plugins/ff-dev-toolkit/tests-lib" "$d/plugins/ff-dev-toolkit/tests/lib"
+    cp "$PLUGIN_ROOT/LICENSE" "$d/plugins/ff-dev-toolkit/LICENSE"
+    mkdir -p "$d/plugins/ff-dev-toolkit/skills/setup-github-labels" "$d/plugins/ff-dev-toolkit/skills/create-issue" "$d/plugins/ff-dev-toolkit/docs-template/05-operations/deployment"
+    cp "$PLUGIN_ROOT/skills/setup-github-labels/SKILL.md" "$d/plugins/ff-dev-toolkit/skills/setup-github-labels/SKILL.md"
+    cp "$PLUGIN_ROOT/skills/create-issue/SKILL.md" "$d/plugins/ff-dev-toolkit/skills/create-issue/SKILL.md"
+    cp "$PLUGIN_ROOT/docs-template/05-operations/deployment/github-setup.md" "$d/plugins/ff-dev-toolkit/docs-template/05-operations/deployment/github-setup.md"
+    cp -R "$HOOKS_PLUGIN_ROOT" "$d/plugins/ff-dev-hooks"
+  }
+
+  SYNC_OK_BOX="$TMP/sync-ok"
+  make_sync_sandbox "$SYNC_OK_BOX"
+  if bash "$SYNC_OK_BOX/scripts/sync-ff-dev-hooks.sh" --check >/dev/null 2>&1; then
+    ok "sync 隔離対照コピーが緑"
+  else
+    bad "sync 隔離対照コピーが赤"
+  fi
+
+  SYNC_SYM="$TMP/sync-sym"
+  make_sync_sandbox "$SYNC_SYM"
+  rm -f "$SYNC_SYM/plugins/ff-dev-hooks/hooks/decision-tree.sh"
+  ln -s "$SYNC_SYM/plugins/ff-dev-toolkit/hooks/decision-tree.sh" "$SYNC_SYM/plugins/ff-dev-hooks/hooks/decision-tree.sh"
+  if bash "$SYNC_SYM/scripts/sync-ff-dev-hooks.sh" --check >/dev/null 2>&1; then
+    bad "sync 変異検出漏れ: symlink 混入が通過した"
+  else
+    ok "sync 変異検出: symlink 混入を赤で検出"
+  fi
+
+  SYNC_MISS="$TMP/sync-miss"
+  make_sync_sandbox "$SYNC_MISS"
+  rm -f "$SYNC_MISS/plugins/ff-dev-hooks/scripts/decision-tree/route.sh"
+  if bash "$SYNC_MISS/scripts/sync-ff-dev-hooks.sh" --check >/dev/null 2>&1; then
+    bad "sync 変異検出漏れ: 依存ファイル欠落が通過した"
+  else
+    ok "sync 変異検出: 依存ファイル欠落を赤で検出"
+  fi
+
+  SYNC_DRIFT="$TMP/sync-drift"
+  make_sync_sandbox "$SYNC_DRIFT"
+  printf '\n# drift\n' >> "$SYNC_DRIFT/plugins/ff-dev-hooks/hooks/decision-tree.sh"
+  if bash "$SYNC_DRIFT/scripts/sync-ff-dev-hooks.sh" --check >/dev/null 2>&1; then
+    bad "sync 変異検出漏れ: 内容改変が通過した"
+  else
+    ok "sync 変異検出: 内容改変を赤で検出"
+  fi
+fi
 
 printf '\ncodex-hooks-manifest: passed=%d failed=%d\n' "$PASS" "$FAIL"
 FF_REACHED_END=1

@@ -287,10 +287,11 @@ expect_clear "元スクリプトは未登録のセンチネルを検出しない
 
 # --- 6. live 分岐（--scan-dir なし）の配線を偽リポジトリで実測 ---------------
 FAKE="$TMP/fake"
-mkdir -p "$FAKE/scripts" "$FAKE/plugins/ff-dev-toolkit" "$FAKE/oss/ff-dev-toolkit"
+mkdir -p "$FAKE/scripts" "$FAKE/plugins/ff-dev-toolkit" "$FAKE/plugins/ff-dev-hooks" "$FAKE/oss/ff-dev-toolkit"
 cp "$SYNC" "$FAKE/scripts/sync-dev-toolkit-to-public.sh"
 cp "$UNREACHABLE_SRC" "$FAKE/scripts/scan-unreachable-repo-refs.sh"
 printf '%s\n' 'ok' > "$FAKE/plugins/ff-dev-toolkit/ok.md"
+printf '%s\n' 'ok' > "$FAKE/plugins/ff-dev-hooks/ok.md"
 printf '%s\n' 'ok' > "$FAKE/oss/ff-dev-toolkit/ok.md"
 expect_clear "偽リポジトリの live --check-only は健全ならクリアする" \
   bash "$FAKE/scripts/sync-dev-toolkit-to-public.sh" --check-only
@@ -590,11 +591,12 @@ expect_clear "node_modules 配下の禁止文字列と binary は作業ツリー
 # 片方だけ直しても suite が緑のままにならないよう、偽の source / target を組んで
 # --dry-run で staging 走査まで到達させる（rsync の前に検査が走る）。
 STG="$TMP/stage-repo"
-mkdir -p "$STG/scripts" "$STG/plugins/ff-dev-toolkit" "$STG/oss/ff-dev-toolkit"
+mkdir -p "$STG/scripts" "$STG/plugins/ff-dev-toolkit" "$STG/plugins/ff-dev-hooks" "$STG/oss/ff-dev-toolkit"
 cp "$SYNC" "$STG/scripts/sync-dev-toolkit-to-public.sh"
 cp "$UNREACHABLE_SRC" "$STG/scripts/scan-unreachable-repo-refs.sh"
 printf '%s\n' 'MIT' > "$STG/plugins/ff-dev-toolkit/LICENSE"
 printf '%s\n' 'ok' > "$STG/plugins/ff-dev-toolkit/ok.md"
+printf '%s\n' 'ok' > "$STG/plugins/ff-dev-hooks/ok.md"
 printf '%s\n' 'ok' > "$STG/oss/ff-dev-toolkit/ok.md"
 ff_git_fixture_init "$STG" "sync-forbidden-selftest" "selftest@example.com"
 git -C "$STG" add -A

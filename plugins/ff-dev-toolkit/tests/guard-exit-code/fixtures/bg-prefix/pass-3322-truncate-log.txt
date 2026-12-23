@@ -1,0 +1,4 @@
+: > /tmp/other.log
+zorblax --stat
+npm test > /tmp/test.log 2>&1
+rc=$?; zorblax --stat; printf 'rc=%s\n' "$rc"; exit $rc

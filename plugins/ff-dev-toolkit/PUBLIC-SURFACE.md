@@ -366,6 +366,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_PLUGIN_DESC_EXTERNAL_GITHUB`
 - `FF_PLUGIN_DESC_GREP`
 - `FF_PLUGIN_DESC_NON_ENUM`
+- `FF_PLUGIN_DESC_NO_SKILL_HOOK_PLUGINS`
 - `FF_PLUGIN_DESC_ROOT`
 - `FF_POLL_INTERVAL`
 - `FF_PRECHECK_HEAD_WAIT_ATTEMPTS`（`finish.sh precheck` が push 直後の PR `headRefOid` と `origin` の食い違いを再読込して待つ上限回数。既定 `5`、上限 `30`）
@@ -458,6 +459,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_STUB_SUBJECT`
 - `FF_SUITE_OUTPUT`
 - `FF_SURFACE_BASE_REF`
+- `FF_SYNC_PLUGIN`（開発元の同期スクリプトの同期プロファイル。`repository-test-contracts` の case 36 と `review-freeze-contract` が、公開対象の一覧を ff-dev-toolkit のものに固定するために渡す。配布物は読まない）
 - `FF_SYNC_SHA_RELEASE_SCRIPT`
 - `FF_SYNC_SHA_SCRIPT`
 - `FF_SYNC_SHA_SKILL`

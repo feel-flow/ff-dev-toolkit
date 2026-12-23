@@ -581,6 +581,7 @@ sweep-merged-branches/verify.sh
 sync-forbidden-patterns/verify.sh
 sync-sha-contract/changelog-fragment-runtime.sh
 sync-sha-contract/footer-reuse-runtime.sh
+sync-sha-contract/in-flight-runtime.sh
 sync-sha-contract/release-runtime.sh
 sync-sha-contract/reuse-runtime.sh
 sync-sha-contract/src-sha-runtime.sh

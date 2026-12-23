@@ -12,7 +12,7 @@
 #   変異対照（AGENTS.md 不在通知と CLAUDE.local.md 検出を潰す変異で赤）を固定する。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: hooks/check-agents-md.sh hooks/asdd-hook-gate.sh hooks/asdd-feature.mjs hooks/hooks.json hooks/hooks.codex.json
+# run-all-depends: hooks/check-agents-md.sh hooks/asdd-hook-gate.sh hooks/asdd-feature.mjs hooks/hooks.json hooks/hooks.codex.json /plugins/ff-dev-hooks/hooks/hooks.codex.json
 # run-all-depends: scripts/lib/l4-declarations.*
 # run-all-depends: tests/lib/git-fixture.sh tests/lib/git-isolated.gitconfig
 # run-all-not-depends: /AGENTS.md fixture の一時ディレクトリに書くファイル名だけで実物は読まない
@@ -23,7 +23,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET="$PLUGIN_ROOT/hooks/check-agents-md.sh"
 HOOKS_JSON="$PLUGIN_ROOT/hooks/hooks.json"
-HOOKS_CODEX_JSON="$PLUGIN_ROOT/hooks/hooks.codex.json"
+HOOKS_CODEX_JSON="$PLUGIN_ROOT/../ff-dev-hooks/hooks/hooks.codex.json"
+[ -f "$HOOKS_CODEX_JSON" ] || HOOKS_CODEX_JSON="$PLUGIN_ROOT/hooks/hooks.codex.json"
 L4_TSV="$PLUGIN_ROOT/scripts/lib/l4-declarations.tsv"
 
 [ -f "$TARGET" ] || { echo "✗ hooks/check-agents-md.sh が見つかりません: $TARGET" >&2; exit 1; }

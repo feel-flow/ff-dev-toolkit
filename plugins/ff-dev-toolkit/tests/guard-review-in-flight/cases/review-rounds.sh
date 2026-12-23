@@ -839,4 +839,221 @@ else
 fi
 rm -rf "$N22_OUT" "$N22_PRE"
 n_reset
+
+# (n23) 読むだけのコマンドと巡を始めない単独操作は、巡として記録せず、上限に達したブランチでも止めない。
+# 引用符（単一・二重・$'…'）の中の `|` / `;` / `&&` と改行では区間を分けず、語頭の `#` から行末は
+# コメントとして読む（行頭のコメント行を含む）。heredoc の終端は行全体の一致（`<<-` は行頭のタブを除く）で
+# 見て、同じ行の `))` で閉じる算術の `<<` は heredoc として読まない（閉じ方が算術でない `$((cat <<EOF` …
+# `) )` は heredoc として数える側へ倒す）。`--extract-subagent-response`（委譲レビューの応答の取り出し）と
+# `bash -n`（構文検査）は起動から外す。引用符・コメントの中身は、最初の区切りより前（引数そのもの）を
+# 除いて別に判定する（直前のバックスラッシュがちょうど 1 つの `\|` では分けない）。中身の素の名前（検索語の
+# `multi-agent.sh`）は起動の形ではなく、中身だけにある起動の形は、旧実装（素朴な分割）も数える入力に
+# 限って数える。読むだけの形には、算術に見えて heredoc の `$((cat <<EOF` … `) )`・行継続・`\` で終わる
+# コメント行・字下げした `  EOF` を本文に含む heredoc の後の読み取り、複数行のコミットメッセージの中の
+# 素の名前、検索語の `\|` の後ろのパスと、`$(…)` / バッククォート / `${…}` の値が閉じた後ろの単独操作
+# （`--output-dir "$(mktemp -d)/output"` の後ろの `--task explore` など）、値の中の引用符の中の括弧の後の
+# 読み取り（`"$(echo "(")" --dry-run`）、引用符の外の `$(…)` の中の `--dry-run`（展開の結果が語に分かれて
+# 引数になる）、値の閉じ方を読み違えて最後まで閉じない形（`"$(echo ${x:-(})"` / `"$(echo $'it\'s')"`。
+# 旧実装の読み方で判定し直し、後ろの `--dry-run` を読む）を含む。
+# 本物の起動（multi-review.sh / 既定 task の multi-agent.sh）は従来どおり 3 巡目で止める（緩まないことの
+# 対照）。対照には、分割の読み違いの後ろの起動（二重引用符の中のバッククォート、アポストロフィを含む
+# コメント、括弧や `|` の直後の `#`、行継続、バッククォートの中の引用符、`$(…)` の中の `case`）と、
+# 引用符の中の文字列が実行される起動（`bash -c` / `eval` / `ssh` / シェルへのパイプ・here-string・
+# `<(…)`、書き出して実行する形）、引数の値の中のオプション名（`--description` の `"…"` / `$'…'` /
+# `$(…)` / `${…}` / `<(…)` / バッククォート）、二重引用符の中の `$(…)` とバッククォートでの PATH 上の
+# 素の名前の起動、行末の `\` で終わる起動（閉じない入力）、語頭でない `#` を含む環境代入の後の起動、
+# `$(…)#x` とサブシェルの `)#` の直後の起動、`<(…)` の中の入れ子の `$(…)` や `}` の後と、二重引用符へ戻る値や `"$(…)"` の中の
+# 引用符の中の `)` の後の `--dry-run`、引用符の中の `\\|`・二重引用符の中の `\\\|` / `\\\;`・
+# エスケープした `&` の後の `&` の後ろの起動、ACK の付いた中身の行の後ろにある ACK の無い起動、`\` で
+# 終わるコメント行の次の行の起動、値の中の区切りの後ろに閉じない値がある起動（入力全体を読み直す）、
+# 読み直しで ACK の付いた区間がオプションで起動でなくなる形の後ろの ACK の無い起動、正しく閉じた値
+# （`"$(mktemp -d)/o"` / `"${x:-a (b}"` / `<(echo {)` / `<(echo ')')` / 入れ子の引用符 / バッククォート）の
+# 後ろの値の中のオプション名（`--description "a --dry-run"`。閉じ方を読み違えると旧実装の読み方へ戻って
+# 数えなくなる）、中身の行が引用符で終わらない ACK の行の後ろの ACK の無い起動を含む。
+echo "guard-review-in-flight: (n23) 読むだけのコマンド・単独操作を巡に数えない"
+N23_BRANCH_BEFORE="$(git -C "$REPO" symbolic-ref --short HEAD)"
+git -C "$REPO" switch -q -c feature/n23-reads
+clear_lock
+n_reset
+N23_READS=(
+  'grep -n "EXTRACT_MODE=\|EXTRACT_SUBAGENT_RESPONSE=\"\"" "$P/scripts/multi-agent.sh" | head'
+  'grep -n "A\|B" "$P/scripts/multi-agent.sh"'
+  'grep -n "A=\|B=" "$P/scripts/multi-agent.sh"'
+  "grep -n 'x|Y=1' /x/scripts/multi-review.sh"
+  "$(printf '%s\n' 'cat <<EOF > /tmp/n23.txt' 'a | b' 'EOF' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' "cat > /tmp/n23.md <<'EOF'" "it's done" 'EOF' "grep -n \"A=\\|B=\" /x/scripts/multi-agent.sh; echo 'ok'")"
+  "$(printf '%s\n' 'cat <<-EOF > /tmp/n23.txt' $'\tit\'s' $'\tEOF' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  'echo $((1 << 2)); grep -n "A=\|B=" /x/scripts/multi-agent.sh'
+  'echo "$((1 << 2))"; grep -n "A=\|B=" /x/scripts/multi-agent.sh'
+  '(( n = 1 << 2 )); grep -n "A=\|B=" /x/scripts/multi-agent.sh'
+  'echo $(( (1 + 2) << 3 )); grep -n "A=\|B=" /x/scripts/multi-agent.sh'
+  "$(printf '%s\n' "# don't panic" 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  'bash /x/scripts/multi-review.sh --dry-run --description "a b"'
+  "$(printf '%s\n' 'bash -c "true"' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' '# eval is not used here' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  'grep -n "multi-review.sh\|multi-agent.sh" /x/docs/a.md'
+  'grep -n "A=\|B=" "$(pwd)/scripts/multi-agent.sh"'
+  'grep -rn "bash scripts/multi-review.sh" /x/docs'
+  'grep -n "a; bash /x/scripts/multi-review.sh" /x/notes.txt --dry-run'
+  "$(printf '%s\n' 'x=$((cat <<EOF' "it's" 'EOF' ') )' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' 'grep -n "A=\|B=" \' '/x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' '# note \' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' 'cat > /tmp/n23.md <<EOF' '  EOF' "it's" 'EOF' 'grep -n "A=\|B=" /x/scripts/multi-agent.sh')"
+  "$(printf '%s\n' 'git commit -m "fix: x' 'multi-agent.sh is fixed"')"
+  'bash /x/scripts/multi-agent.sh --output-dir "$(mktemp -d)/output" --task explore'
+  'bash /x/scripts/multi-review.sh --output-dir "$(mktemp -d)/output" --dry-run'
+  'bash /x/scripts/multi-review.sh --base $(git merge-base HEAD develop) --print-reviewers'
+  'bash /x/scripts/multi-review.sh --description "`cat /tmp/d.md`" --print-reviewers'
+  'bash /x/scripts/multi-review.sh --description "${x:-"a b"}" --dry-run'
+  'grep -rn "scripts/multi-review.sh\|scripts/multi-agent.sh" plugins/'
+  'grep -n "A=\|B=" "`pwd`/scripts/multi-agent.sh"'
+  'bash /x/scripts/multi-review.sh --base main --description "$(echo "(")" --dry-run'
+  'bash /x/scripts/multi-review.sh --base "$(git merge-base HEAD "origin/develop")" --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo {) --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description "${x:-a (b}" --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo '\'')'\'') --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo "a\"b)" ) --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description $(echo a --dry-run)'
+  'bash /x/scripts/multi-review.sh --base main --description "$(echo ${x:-(})" --dry-run'
+  "bash /x/scripts/multi-review.sh --base main --description \"\$(echo \$'it\\'s')\" --dry-run"
+)
+N23_EXTRACTS=(
+  'bash "$P/scripts/multi-agent.sh" --extract-subagent-response --agent-id a1b2c3 --output-file /tmp/n23.md'
+  'bash /x/scripts/multi-agent.sh --extract-subagent-response=/tmp/n23.jsonl --output-file /tmp/n23.md'
+  'bash /x/scripts/multi-review.sh --extract-subagent-response --agent-id a1b2c3 --output-file /tmp/n23.md'
+)
+N23_SYNTAX=(
+  'bash -n "$P/scripts/multi-agent.sh"'
+  'bash -xn /x/scripts/multi-review.sh'
+  'sh -n /x/scripts/codex-review.sh && echo ok'
+)
+N23_RUN=0
+n23_not_round() { # <区分> <コマンド> — 無音で通し、記録の HEAD の数を変えない
+  local first="${2%%$'\n'*}"
+  run_hook "$(bash_json "$2")" "$N_DEF"
+  N23_RUN=$((N23_RUN + 1))
+  if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$(n_heads)" = "$N23_HEADS" ]; then
+    ok "(n23) ${N23_PHASE}: $1は巡ではない: ${first}"
+  else
+    bad "(n23) ${N23_PHASE}: $1を巡に数えた: heads ${N23_HEADS}→$(n_heads) decision=[$DECISION] out=[$OUT] cmd=[$2]"
+  fi
+}
+n23_all_not_round() {
+  local c
+  for c in "${N23_READS[@]}"; do n23_not_round "読むだけのコマンド" "$c"; done
+  for c in "${N23_EXTRACTS[@]}"; do n23_not_round "応答の取り出し" "$c"; done
+  for c in "${N23_SYNTAX[@]}"; do n23_not_round "構文検査" "$c"; done
+}
+# 記録が無いブランチ: 起動なら「記録がありません」の警告と 1 巡目の記録が出る。出ないことで「記録されない」を測る
+N23_PHASE="記録なし"
+N23_HEADS=0
+n23_all_not_round
+if [ -z "$(n_file)" ]; then
+  ok "(n23) 記録なし: 読むだけのコマンドと単独操作の後も巡の記録は作られない"
+else
+  bad "(n23) 記録なし: 巡の記録が作られた: $(n_file)"
+fi
+# 上限に達したブランチ（2 巡を記録し、3 つ目の HEAD にいる）
+n_commit "n23 r1"
+run_hook "$(n_agent pr-review-toolkit:code-reviewer)" "$N_DEF"
+n_commit "n23 r2"
+run_hook "$(n_agent pr-review-toolkit:code-reviewer)" "$N_DEF"
+n_commit "n23 r3"
+N23_PHASE="上限到達"
+N23_HEADS=2
+if [ "$(n_heads)" = "2" ]; then ok "(n23) 上限到達の前提（2 巡を記録済み）"; else bad "(n23) 上限到達の前提が崩れた: heads=[$(n_heads)]"; fi
+n23_all_not_round
+# 針の母集団の下限（配列が縮んで空振りしないこと）: 記録なし・上限到達の 2 回 × 44 件
+[ "$N23_RUN" -eq 92 ] && ok "(n23) 読むだけ・単独操作の針を 92 件当てた" || bad "(n23) 針の件数が違う: ${N23_RUN}（期待 92）"
+# 対照: 本物の起動は従来どおり 3 巡目で止める
+N23_LAUNCHES=(
+  'bash /x/scripts/multi-review.sh --base main'
+  'bash /x/scripts/multi-agent.sh --base main'
+  'bash -n /x/scripts/multi-agent.sh && bash /x/scripts/multi-agent.sh --base main'
+  'bash --norc /x/scripts/multi-agent.sh --base main'
+  'grep -n "A=\|B=" notes.txt; bash /x/scripts/multi-review.sh --base main'
+  'echo "a|b" | bash /x/scripts/multi-agent.sh --base main'
+  'if ! out=$(cd "$R" && bash /x/scripts/multi-review.sh --base main); then exit 1; fi'
+  'out="$(cd "$R" && bash /x/scripts/multi-review.sh --base main)"'
+  'echo "a | bash /x/scripts/multi-review.sh --base main'
+  'echo "a; bash /x/scripts/multi-review.sh --base main'
+  "$(printf '%s\n' 'git commit -m "l1' 'l2" && bash /x/scripts/multi-review.sh --base main')"
+  "$(printf '%s\n' "cat > /tmp/n23.md <<'EOF'" "it's done" 'EOF' 'cd /x && bash /x/scripts/multi-review.sh --base main')"
+  "$(printf '%s\n' "bash <<'EOF'" 'bash /x/scripts/multi-review.sh --base main' 'EOF')"
+  'out="`cd /x && bash /x/scripts/multi-review.sh --base main`"'
+  "$(printf '%s\n' "# don't skip" 'bash /x/scripts/multi-review.sh --base main' "# it's done")"
+  'echo a#b ${#x} $#; bash /x/scripts/multi-review.sh --base main'
+  "$(printf '%s\n' 'cat > /tmp/n23.md <<EOF' '  EOF' "don't" 'EOF' 'bash /x/scripts/multi-review.sh --base main' "# won't")"
+  "$(printf '%s\n' 'x=$((cat <<EOF' "it's" 'EOF' ') )' 'bash /x/scripts/multi-review.sh --base main' "# it's ) )")"
+  "$(printf '%s\n' '((cat <<EOF' "it's" 'EOF' ') )' 'bash /x/scripts/multi-review.sh --base main' "# it's ) )")"
+  'echo a\ #b; bash /x/scripts/multi-review.sh --base main'
+  'echo ${x/ #/}; bash /x/scripts/multi-review.sh --base main'
+  'echo $(printf x)#tag; bash /x/scripts/multi-review.sh --base main'
+  '[[ $x =~ ^(#|a) ]] && bash /x/scripts/multi-review.sh --base main'
+  "$(printf '%s\n' 'echo a\' '#b; bash /x/scripts/multi-review.sh --base main')"
+  "$(printf '%s\n' 'true # note;\' 'bash /x/scripts/multi-review.sh --base main')"
+  "bash -c 'true && bash /x/scripts/multi-review.sh --base main; echo done'"
+  'eval "cd /x && bash /x/scripts/multi-review.sh --base main"'
+  "printf '%s\\n' 'cd /x && bash /x/scripts/multi-review.sh --base main' | bash"
+  "bash <<<'cd /x && bash /x/scripts/multi-review.sh --base main'"
+  'bash /x/scripts/multi-review.sh --base main --description "a; --dry-run text"'
+  'bash /x/scripts/multi-review.sh --base main --description "x --extract-subagent-response y"'
+  "x=\`echo don't\`; bash /x/scripts/multi-review.sh --base main; y=\`echo 'a\`"
+  'x="$(case $y in a) echo "q"; bash /x/scripts/multi-review.sh --base main;; esac)"'
+  "bash <(echo 'cd /x && bash /x/scripts/multi-review.sh --base main')"
+  "echo 'cd /x && bash /x/scripts/multi-review.sh --base main' | sudo bash"
+  "echo 'cd /x && bash /x/scripts/multi-review.sh --base main' | env bash"
+  "$(printf '%s\n' "echo 'cd /x && bash /x/scripts/multi-review.sh --base main' |" '  bash')"
+  "<<<'cd /x && bash /x/scripts/multi-review.sh --base main' bash"
+  '"bash" -c "true && bash /x/scripts/multi-review.sh --base main"'
+  "ssh host 'cd /x && bash /x/scripts/multi-review.sh --base main'"
+  "printf '%s\\n' 'cd /x && bash /x/scripts/multi-review.sh --base main' > /tmp/r.sh && bash /tmp/r.sh"
+  "bash -c 'cd /x/scripts && bash multi-review.sh --base main'"
+  '[[ $x =~ a|#b ]] && bash /x/scripts/multi-review.sh --base main'
+  "bash /x/scripts/multi-review.sh --base main --description \$'it\\'s; --dry-run'"
+  'bash /x/scripts/multi-review.sh --base main --description "$(echo "; --dry-run")"'
+  'bash /x/scripts/multi-review.sh --base main --description "${x:-"a; --dry-run"}"'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo "; --dry-run")'
+  'bash /x/scripts/multi-review.sh --base main --description "`echo "; --dry-run"`"'
+  'out="$(bash /x/scripts/multi-review.sh --base main)"'
+  'out="`bash /x/scripts/multi-review.sh --base main`"'
+  'x="$(cd /x/scripts && multi-review.sh --base main)"'
+  'x="`cd /x/scripts && multi-review.sh --base main`"'
+  'bash /x/scripts/multi-review.sh --base main \'
+  'x=a#b bash /x/scripts/multi-review.sh --base main'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo "a" --dry-run)'
+  'bash /x/scripts/multi-review.sh --base main --description "${x:-"a --dry-run"}"'
+  'x=$(date)#b bash /x/scripts/multi-review.sh --base main'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo $(echo a) --dry-run)'
+  'bash /x/scripts/multi-review.sh --base main --description "$(echo ")" --dry-run)"'
+  'bash /x/scripts/multi-review.sh --base main --description <(echo } --dry-run)'
+  'bash /x/scripts/multi-review.sh --base main --description "$(cat /tmp/d.md) --dry-run text"'
+  "bash -c 'echo a\\\\|bash /x/scripts/multi-review.sh --base main'"
+  "$(printf '%s\n' "bash -c 'true \\" "FF_REVIEW_ROUND_ACK=1 bash /x/scripts/multi-review.sh --base main; bash /x/scripts/multi-review.sh --base main'")"
+  "$(printf '%s\n' '# note \' 'bash /x/scripts/multi-review.sh --base main')"
+  'bash -c "echo a\\\|bash /x/scripts/multi-review.sh --base main"'
+  'bash -c "cd /x\\\;bash /x/scripts/multi-review.sh --base main"'
+  "bash -c 'sleep 0 \\&& bash /x/scripts/multi-review.sh --base main'"
+  "$(printf '%s\n' "(cd /x/scripts)# don't" 'multi-review.sh --base main' "# won't")"
+  "bash /x/scripts/multi-review.sh --base main --description \"a; \$(echo \$'it\\'s') --dry-run\""
+  'FF_REVIEW_ROUND_ACK=1 bash /x/scripts/multi-review.sh --base main --description "$(echo ${x:-(})" --dry-run; bash /x/scripts/multi-review.sh --base main'
+  'bash /x/scripts/multi-review.sh --base main --output-dir "$(mktemp -d)/o" --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base main --output-dir "${x:-a (b}" --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base main --output-dir <(echo {) --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base main --output-dir <(echo '\'')'\'') --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base "$(git merge-base HEAD "origin/develop")" --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base main --output-dir <(echo "a\"b)" ) --description "a --dry-run"'
+  'bash /x/scripts/multi-review.sh --base main --output-dir "`pwd`/o" --description "a --dry-run"'
+  "$(printf '%s\n' "bash -c 'true \\" "FF_REVIEW_ROUND_ACK=1 bash /x/scripts/multi-review.sh --base main; bash /x/scripts/multi-review.sh --base main; true'")"
+)
+N23_DENY_RUN=0
+for N23_C in "${N23_LAUNCHES[@]}"; do
+  run_hook "$(bash_json "$N23_C")" "$N_DEF"
+  N23_DENY_RUN=$((N23_DENY_RUN + 1))
+  assert_n_deny "(n23) 対照: 本物の起動は 3 巡目で止める: ${N23_C%%$'\n'*}"
+done
+[ "$N23_DENY_RUN" -eq 78 ] && ok "(n23) 対照の起動を 78 件当てた" || bad "(n23) 対照の件数が違う: ${N23_DENY_RUN}（期待 78）"
+if [ "$(n_heads)" = "2" ]; then ok "(n23) 止めた起動も読むだけのコマンドも巡を増やさない"; else bad "(n23) 巡の記録が増えた: heads=[$(n_heads)]"; fi
+n_reset
+git -C "$REPO" switch -q "$N23_BRANCH_BEFORE"
 # suite-cases-end: review-rounds.sh

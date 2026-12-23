@@ -1,0 +1,20 @@
+{
+  "name": "ff-dev-hooks",
+  "version": "1.0.0",
+  "description": "Codex CLI 向けの独立フックプラグイン。ff-dev-toolkit の全フックと実行時依存を自己完結で同梱し、本体更新時の再承認を抑える。hooks/hooks.codex.json のみを参照する。",
+  "author": {
+    "name": "FeelFlow Inc.",
+    "email": "futoshi@feelflow.co.jp"
+  },
+  "repository": "https://github.com/feel-flow/ff-dev-toolkit",
+  "license": "Apache-2.0",
+  "hooks": "./hooks/hooks.codex.json",
+  "keywords": [
+    "codex",
+    "hooks",
+    "guard",
+    "spec-driven",
+    "retrospective",
+    "decision-tree"
+  ]
+}

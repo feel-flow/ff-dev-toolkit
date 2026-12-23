@@ -1,0 +1,3 @@
+zorblax --stat
+npm test 2>&1 | grep -v noise > /tmp/test.log
+rc=$?; echo "EXIT=$rc"; exit $rc

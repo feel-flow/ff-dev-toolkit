@@ -1,0 +1,4 @@
+npm test > /tmp/test.log 2>&1
+rc=$?
+npm run e2e
+exit $rc

@@ -1,0 +1,6 @@
+zorblax --stat
+tee /tmp/step.sh <<'EOF'
+exit 3
+EOF
+bash /tmp/step.sh > /tmp/step.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

@@ -1,0 +1,7 @@
+TS=$(date +%s)
+cat > /tmp/step.sh <<'EOF'
+exit 3
+EOF
+node -v
+bash /tmp/step.sh > "/tmp/step-$TS.log" 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

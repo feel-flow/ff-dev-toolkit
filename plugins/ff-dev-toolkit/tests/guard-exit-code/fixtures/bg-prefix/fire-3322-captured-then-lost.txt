@@ -1,0 +1,4 @@
+npm run lint > /tmp/lint.log 2>&1; lint=$?
+zorblax --stat
+npm test > /tmp/test.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

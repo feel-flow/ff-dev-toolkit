@@ -6,7 +6,7 @@ AI仕様駆動開発（AI-SDD）の公式実装となる Claude Code / Codex プ
 
 ## AI仕様駆動開発2.0の入口
 
-`asdd-init` で目的・完成条件・市民開発／開発者向けの進め方を合意する。必要な文書だけを生成し、共通MASTERからCLAUDE.md・AGENTS.mdを薄く接続する。日常作業は `asdd-work`、再設定や整合確認は `asdd-init` を使う。
+`asdd-init` で目的・完成条件・市民開発／開発者向けの進め方を合意する。必要な文書だけを生成し、共通MASTERへの薄い入口としてAGENTS.mdを置く。日常作業は `asdd-work`、再設定や整合確認は `asdd-init` を使う。
 
 `.asdd/config.json` を正本とし、新規構成はACE・自動振り返りを初期無効にする。複数AIレビュー・Hook・CIも個別に選ぶ。設定のない既存プロジェクトは従来動作を維持する。ただし、`.asdd/config.json` がなく生成管理情報（`.asdd/managed.json` または `.asdd/apply.lock`）だけが残る状態は設定なしではない。v0.155.0 以降は移行の中断か取り消し漏れとして不正設定に扱い、`asdd-init --check` は非0で終了して復旧方法を示し、任意Hookは診断を出して停止する（旧版との違いと復旧は[移行ガイド §4](https://github.com/feel-flow/ai-spec-driven-development/blob/develop/docs/ASDD_2_0_MIGRATION.md#4-日常利用再設定復旧)）。
 
@@ -21,6 +21,24 @@ claude plugin marketplace add feel-flow/ff-dev-toolkit
 # プラグインをインストール
 claude plugin install ff-dev-toolkit@ff-dev-toolkit
 ```
+
+### Codex CLI での導入（`ff-dev-hooks` 分離構成）
+
+Codex CLI 0.179.0 はフック承認時にプラグイン同梱内容のハッシュを照合するため、本体（`ff-dev-toolkit`）のスキル・文書だけの更新で再承認が発生しないよう、Codex 向けフックと実行時依存一式は独立プラグイン `ff-dev-hooks` へ分離しています（本体側の `hooks/hooks.codex.json` は自動フォールバック防止の空定義です）。
+
+```bash
+# マーケットプレイスを登録
+codex plugin marketplace add feel-flow/ff-dev-toolkit
+
+# 本体とフックプラグインを導入（初回起動時に ff-dev-hooks を標準の承認手順で承認）
+codex plugin add ff-dev-toolkit@ff-dev-toolkit
+codex plugin add ff-dev-hooks@ff-dev-toolkit
+
+# 構成診断（read-only）
+bash <ff-dev-toolkit のパス>/scripts/check-codex-hooks-setup.sh
+```
+
+旧版からの移行・互換性の版組み合わせ（`ff-dev-hooks` 1.0.x ⇔ `ff-dev-toolkit` `>=4.2.0 <5.0.0`）・切り戻し手順は `plugins/ff-dev-hooks/README.md` を参照してください。
 
 ### Google Antigravity での導入
 
@@ -350,7 +368,7 @@ Codex の Bash 相当ツールでの実発火は未実測。
 - `pipe-and-chain`: `&&` の左辺が `tail` / `tee` で終わるパイプラインになっている（`check --strict 2>&1 | tail -4 && push` は tail の終了コードで短絡するので、検査が失敗しても push へ進む。`|&` の綴りも同じ）。同じ入力・スクリプト・フェンスの中で先に `set -o pipefail` を宣言した形は止めない。`head` / `less` / `more` / `cat` / `wc` で終わる読むだけの確認、`||`、grep / jq の終端は対象外。停止メッセージは検出した実コマンドへ `set -o pipefail; ` を前置した案を出す（同じ行に `head` / `less` / `more` / `grep -q` の段があるときは、SIGPIPE で落ちるのでファイルへ受ける形を出す）
 - なぜ hook が要るか: 静的検出器の入口は 3 つとも**ファイルを入力に取る**ため、エージェントがその場で組み立てた Bash ツール呼び出しには原理的に届かない。同じ形が実行時に再発するのはこの走査面の穴による
 - 通し方: 診断を出したうえで `rc=$?` → `exit $rc` まで書いて伝播させる。停止メッセージは、切り出しが一意に決まる形では**検出した実コマンドを書き換えた案**を出す（決まらない形では一般形だけを出し、誤った案内をしない）。どうしてもその形で実行する場合はコマンドの**先頭**に `FF_EXIT_CODE_ACK=1` を付ける
-- 背景実行では、名簿に無いコマンドが診断の echo で終わり、失敗が 0 として報告される形も止める。前景の同じ形は止めない。通し方は診断の後に終了コードを保存して `exit $rc` まで書く。1 行目が変数の代入・`cd`（`cd <dir> || exit 2` を含む）や heredoc でスクリプトを書く行・`mkdir` などの準備の行でも、末尾で `exit $rc` まで伝播していれば止めない（代入と `cd` は起動に数えず、heredoc で書く `cat` / `tee` と `mkdir` / `chmod` / `touch` / `cp` / `mv` / `ln` / `rm` の行の終了コードだけは次の行の起動が引き継ぐ）。検査などそれ以外のコマンドの終了コードを後続の行が上書きする形と、コマンド置換の代入（`result=$(npm test)`）の終了コードを落とす形は止める。`exit $rc` を欠いたときは、検出した形としてゲートの起動行を示す。`git checkout -- <file> || exit 1` / `[ -d "$ROOT" ] || exit 9` のような fail-fast の行（上の `gate-exit-swallowed` の例外）は終了コードを次の行へ持ち越さない。`git status` や出力整形（`tail` / `head` / `cat` / `wc` など。ファイルへ書く `cat a b > c` や heredoc、`tee` は除く。`2>/dev/null` / `2>&1` は書き込みに数えない）だけの表示の行と、`set` / `shopt` / `unset` / `umask` / `trap` も主体に数えない。`mkdir` などの準備の行と次の起動の間に `cd <dir> || exit 2` や `git status` のような起動の無い行を挟んでも引き継ぐ（その間に `$?` を読むと、準備ではない行の終了コードを読む形として止める）
+- 背景実行では、名簿に無いコマンドが診断の echo で終わり、失敗が 0 として報告される形も止める。前景の同じ形は止めない。通し方は診断の後に終了コードを保存して `exit $rc` まで書く。1 行目が変数の代入・`cd`（`cd <dir> || exit 2` を含む）や heredoc でスクリプトを書く行・`mkdir` などの準備の行でも、末尾で `exit $rc` まで伝播していれば止めない（代入と `cd` は起動に数えず、heredoc で書く `cat` / `tee` と `mkdir` / `chmod` / `touch` / `cp` / `mv` / `ln` / `rm` の行の終了コードだけは次の行の起動が引き継ぐ）。検査などそれ以外のコマンドの終了コードを後続の行が上書きする形と、コマンド置換の代入（`result=$(npm test)`）の終了コードを落とす形は止める。ただし、出力をファイルへ向けたゲートの終了コードを直後の `rc=$?` で受け、書き換えずに末尾の `exit $rc` で返している本文では、その前後にあるほかのコマンド（`date` / `node -v` など）を理由に止めない。検査も同じ扱いになるので、前後に並べた検査の失敗も止めたいときは、`|| exit 1` で終えるか、出力をファイルへ向けて終了コードを受けるか、`FF_EXIT_CODE_GUARD_GATES` で宣言する。`exit $rc` を欠いたときは、検出した形としてゲートの起動行を示す。`git checkout -- <file> || exit 1` / `[ -d "$ROOT" ] || exit 9` のような fail-fast の行（上の `gate-exit-swallowed` の例外）は終了コードを次の行へ持ち越さない。`git status` や出力整形（`tail` / `head` / `cat` / `wc` など。ファイルへ書く `cat a b > c` や heredoc、`tee` は除く。`2>/dev/null` / `2>&1` は書き込みに数えない）だけの表示の行と、`set` / `shopt` / `unset` / `umask` / `trap` も主体に数えない。`mkdir` などの準備の行と次の起動の間に `cd <dir> || exit 2` や `git status` のような起動の無い行を挟んでも引き継ぐ（その間に `$?` を読むと、準備ではない行の終了コードを読む形として止める）
 - 背景実行の `until` / `while true` / `while !` が `sleep` だけで終わる待ちは止める。回数で抜ける繰り返しへ案内する。`timeout` / `gtimeout` を上限として数えるのは `command -v` で見つかるときだけ。このコマンドに限って通すときは直前の文として `FF_UNBOUNDED_WAIT_ACK=1;` を置く（until / while の直前へ空白だけで付けると構文エラーになる）
 - `command -v` で見つからない `timeout` / `gtimeout` は実行前に止める。案内は perl の alarm。このコマンドに限って通すときは先頭に `FF_TIMEOUT_ACK=1` を付ける
 - パターンはあるのに検索パスの無い `rg`（`rg -n 'pat' -g '!node_modules'`）は実行前に止める（パターンの無い `rg` は使い方の誤りで即座に終わり、`command -v rg` は起動ではないので止めない）。ripgrep は検索パスを省くと、標準入力が端末でないとき cwd ではなく標準入力を検索するので、Bash ツール（標準入力が端末でなく EOF も来ない）では出力の無いまま timeout まで待ち続ける。案内は検索パスの明示（`rg … .`）か `</dev/null`。パイプの受け側（`cmd | rg …`）・標準入力のリダイレクト・`--files` / `--type-list` / `--version` は止めない。`$(…)` の中の `rg` も外の標準入力を受け継ぐので走査する。判定の正本は `tests/lib/rg-stdin-scan.sh`。このコマンドに限って通すときは先頭に並ぶ代入として `FF_RG_STDIN_ACK=1` を付ける。`rg` の起動語を含む呼び出しに限り、判定ヘルパの不在・走査の失敗は判定不能として止める

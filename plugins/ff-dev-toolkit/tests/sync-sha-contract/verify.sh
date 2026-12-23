@@ -49,12 +49,19 @@
 # 固定する。bash 3.2 互換。
 #
 # 変異検出（新設の (6) 群・15 変異すべて赤転、SURVIVED 0 件。2026-09-18 実測）:
-# 変異検出: 手順 0a の「準備 PR のゲート実行中は open PR が無くマージも止まる」を削除すると (6) が赤。
-# 変異検出: 手順 0a の in-flight 判定の内訳 2 材料（直近 sync commit / footer 追従 PR）の行を削除すると (6) が赤。
+# 変異検出: 手順 0a の「ゲートの実行中は open PR にもマージ間隔にも何も現れない」を削除すると (6) が赤。
+# 変異検出: 手順 0a の in-flight 判定の内訳 3 材料（直近 sync commit / 追従コミット / release Issue の担当）の行を削除すると (6) が赤。
 # 変異検出: 手順 0a の「偽陽性で毎回止まることはない」の行を削除すると (6) が赤。
-# 変異検出: 手順 0a の適用範囲（痕跡が残る前は検出できない）の行を削除すると (6) が赤。
+# 変異検出: 手順 0a の適用範囲（push 前の手動手順は検出できない）の行を削除すると (6) が赤。
 # 変異検出: 手順 0a の「材料が取れなければ値を出さず中断」の行を削除すると (6) が赤。
 # 変異検出: 手順 0a の「レビュー走行（25 分規模）の開始前にも行う」を削除すると (6) が赤。
+# 変異検出（in-flight-runtime。Issue `#3326`。2026-12-22 macOS / Bash 3.2.57 実測。無変異は 22/0、SKILL と書き手の写しへ当てた変異 22 件すべて赤、SURVIVED 0 件）:
+# 判定ブロックを Issue `#3326` より前の形（footer 追従 PR を探す）へ戻す・(a) / (b) / (c) の行を 1 つずつ外す・(b) の比較の向きを逆にする・
+# 窓を 45 分に広げる / 0 分にする・追従コミット 0 件の中断を外す・git log の失敗の伝播（pipefail）を外す・件名の照合を本文にも当てる・owner キーの検査を外す・全ページ取得を外す・
+# 公開側 / develop の fetch を 1 つずつ外す・取得先の明示を 1 つずつ外す・追従コミットの件名を SKILL だけ変える・release Issue の照会ラベルを
+# SKILL だけ変える・書き手の件名（リリーススクリプトの本体 / lib）と Issue 本文の印と照会先を 1 つずつ変える。最後の 4 件は書き手だけの変更で、
+# 判定が黙って成立しなくなる退行（Issue `#3326` の原因と同じ形）を赤にする。
+# 空振り検出: in-flight-runtime は、空の SKILL と見出し「0a.」の改名で判定ブロックを切り出せずに赤（同日実測 exit 1）。書き手から件名・照会先を取り出せない回も exit 1 で、既定値へ倒さない。
 # 変異検出: 手順 0a の IN_FLIGHT=no を含む 3 行のいずれかを削除すると出現数が 3 から外れて (6) が赤。
 # 変異検出: 手順 7 の「作成直後の一覧を判定に使わない」を削除すると (6) が赤。
 # 変異検出: 手順 7 の「手順 6 の一覧を再利用しない」を削除すると (6) が赤。
@@ -195,6 +202,7 @@
 # run-all-not-depends: mcp/.gitignore fixture に書くファイルの名前
 # run-all-not-depends: mcp/package-lock.json fixture に書くファイルの名前
 # run-all-not-depends: mcp/package.json fixture に書くファイルの名前
+# run-all-not-depends: /plugins/ff-dev-hooks/README.md fixture のリポジトリへ書くファイル
 
 # 変異検出: in-flight の固定時計18ケースは実runtimeのblock/helperを抜き出した単体で19 pass / 0 fail、実runtime全体は115 pass / 0 fail（2026-10-22）。
 # 変異検出: 負年齢の下限を0/-299/-301へ各単独変更すると4/2/2件、有効期限の上限削除/>=化で各2件、PID生存照合を除くと2件、異hostを同host扱いすると4件が赤（単体、全7変異 exit 1。構文検査は通過）。
@@ -822,19 +830,19 @@ contains 'push 出力に `-> main` が無く `Everything up-to-date` のみの�
   "手順 4 の Everything up-to-date 分岐が SHA 照合による不一致判定を明記している"
 
 # ── 6. 同期サイクルの in-flight 判定（OBS-044 / `#1707`）と Release 反映遅れ（OBS-104 / `#1723`）─
-# 手順 0a の静止確認は open PR と直近マージ間隔しか見ないため、別セッションが準備 PR の
+# 手順 0a の静止確認は open PR と直近マージ間隔しか見ないため、別セッションがリリースの
 # ゲートを回している「もっとも衝突しやすい時間帯」を静止と読む。手順 7 は逆に、手順 6 が
 # 作成した直後の Release 一覧を判定に使うと GitHub API の反映遅れで偽の取りこぼしを出す。
 # どちらも「手順はあるが前提にしている状態が書かれていない」型で、文言の消失を検出する針。
 echo "-- 手順 0a: 同期サイクル in-flight の判定 --"
-contains_exactly '準備 PR のゲート実行中は open PR が無くマージも止まる' 1 \
+contains_exactly '**ゲートの実行中は open PR にもマージ間隔にも何も現れない**' 1 \
   "手順 0a が open PR / マージ間隔だけでは検出できない時間帯を明記している"
-contains_exactly '(a) 公開側の直近 sync commit が `WINDOW_MIN` 以内、(b) footer 追従 PR（`chore/#163-*`）が直近 sync commit より後にマージされている（収束ラウンドが未実施）' 1 \
-  "手順 0a の in-flight 判定が直近 sync commit と footer 追従 PR の 2 材料を持つ"
-contains_exactly '誰も同期していない状態では直近 sync が `WINDOW_MIN` より古く footer も sync より前になるので、**偽陽性で毎回止まることはない**' 1 \
+contains_exactly '(a) 公開側の直近 sync commit が `WINDOW_MIN` 以内、(b) develop の比較リンク追従コミットが直近 sync commit より新しい（公開側への反映が未実施）、(c) open の release Issue に担当がいる（本実行が走行中）' 1 \
+  "手順 0a の in-flight 判定が直近 sync commit・追従コミット・release Issue の担当の 3 材料を持つ"
+contains_exactly '`WINDOW_MIN` を過ぎれば 3 つとも当たらないので、**偽陽性で毎回止まることはない**' 1 \
   "手順 0a の in-flight 判定が偽陽性で毎回止まらないことを明記している"
-contains_exactly '別セッションが初回の準備 PR ゲートを回している段階（sync commit も footer PR もまだ無い）は材料が存在せず検出できない' 1 \
-  "手順 0a が in-flight 判定の適用範囲（痕跡が残る前は検出できない）を明記している"
+contains_exactly '例外時の手動手順（手順 1〜4）は release Issue の担当を取らないので、公開側へ push するまでは検出できない' 1 \
+  "手順 0a が in-flight 判定の適用範囲（push 前の手動手順は検出できない）を明記している"
 contains_exactly '判定材料が 1 つでも取れなければ `NG` を出して中断する。**値を出さないことが契約の実装**' 1 \
   "手順 0a が材料欠落時に値を出さず中断すると明記している（fail-open の閉塞）"
 contains_exactly 'IN_FLIGHT=no' 3 \
@@ -1085,6 +1093,20 @@ else
   sed 's/^/    | /' "$_cf_rt_err" >&2
 fi
 rm -f "$_cf_rt_err"
+
+# 手順 0a の in-flight 判定。(6) の文面の針は「材料が今も実在するか」を見ない。footer 追従 PR が運用から
+# なくなった後も針は緑のまま、(b) は成立しなくなっていた（Issue `#3326`）。判定ブロックは書き手の出力を入力にして動かす。
+_in_flight_err="$(mktemp "${TMPDIR:-/tmp}/sync-sha-in-flight.XXXXXX")"
+_in_flight_rc=0
+bash "$SCRIPT_DIR/in-flight-runtime.sh" "$SKILL" "$RELEASE_SCRIPT" >"$_in_flight_err" 2>&1 || _in_flight_rc=$?
+if [[ "$_in_flight_rc" -eq 0 ]]; then
+  ff_relay_captured_skips "$_in_flight_err" || bad "skip 行を中継できない（in-flight-runtime）"
+  ok "手順 0a の in-flight 判定の振る舞い（成立する入力・成立しない入力・材料の取得失敗）: $(tail -n 1 "$_in_flight_err")"
+else
+  bad "手順 0a の in-flight 判定の振る舞いが壊れている (rc=${_in_flight_rc})"
+  sed 's/^/    | /' "$_in_flight_err" >&2
+fi
+rm -f "$_in_flight_err"
 
 echo
 if [[ "$FAIL" -gt 0 ]]; then

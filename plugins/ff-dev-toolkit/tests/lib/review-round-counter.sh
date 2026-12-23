@@ -79,12 +79,27 @@
 #     区間先頭の環境代入・ラッパー（`env` / `command` / `nohup` / `time` / `exec` / `nice` /
 #     `timeout` / `gtimeout`。数値・期間の引数は読み飛ばす）・制御の接頭辞（`if` / `!` / `while` /
 #     `until` / `then` / `do` / `else` / `elif`）・`bash` / `sh` / `zsh` 経由を剥がして判定する。
-#     行継続（行末の `\`）は 1 行へつなぐ
+#     行継続（行末の `\`）は 1 行へつなぐ（引用符を保つ分割は bash と同じく、コメントの中と `\\` で
+#     終わる行は続けず、空白を挟まずにつなぐ）。区間は `&&` / `||` / `;` / `|` と改行で分けるが、
+#     引用符（単一・二重・`$'…'`。二重引用符の中の `\"` / `\|` を含む）の中では分けない
+#     （二重引用符の中の `$(…)` とバッククォートはコードへ戻るので、その中は分ける）。コードの
+#     文脈で語頭にある `#` から行末まではコメントとして読む（コメントの `don't` が後続の
+#     コマンドを引用符の中へ飲み込まないため）。heredoc の本文は引用符の状態に入れず、行ごとに
+#     素朴に分ける（終端は bash と同じく行全体の一致。同じ行の `))` で閉じる算術の `<<` は heredoc
+#     ではない）。引用符とコメントの中身も捨てずに区切って別に判定し、そこに起動の形（パス付きか、
+#     `bash` などのシェル経由のスクリプト名）があって、引用符を見ない素朴な分割でも起動と読める入力は
+#     数える（`bash -c '…'` / `eval "…"` / `ssh host '…'` / シェルへのパイプのように引用符の中の文字列が
+#     実行される形を、実行する側の名前を列挙せずに数える）。終端で引用符・置換・heredoc が閉じていない
+#     入力は、引用符を見ない素朴な分割へ戻す（判定できない入力を「起動ではない」へ倒さない）。引数の
+#     うち引用符の中の語（`--description "a; --dry-run b"` の `--dry-run`）はオプションとして読まない
 #   - script（multi-agent.sh の review 本体）: 自分の引数で同じ判定をする
 #   数えない: `--dry-run` / `--print-reviewers` / `--set-reviewers` / `--help` / `--list-perspectives` /
 #   `--archive-only[=<previous-branch>]` / `--print-toolkit-root` / `--staged`（commit 前の index レビューで PR の巡ではない）、
+#   `--extract-subagent-response[=<path>]`（委譲レビューの応答の取り出し。単独操作で巡を始めない）、
 #   `--task` が review 以外（`multi-agent.sh` の既定の task は review なので、`--task` 無しは数える）、
-#   `grep … multi-review.sh` のようにコマンド位置に無い言及
+#   `bash -n` / `sh -n` / `zsh -n`（短いオプションの束に `n` を含む構文検査。実行しない）、
+#   `grep … multi-review.sh` のようにコマンド位置に無い言及（引用符の中の `|` / `;` / `&&` の後ろに
+#   置かれた言及を含む）
 #
 # 判定不能（fail-soft = 通す + 警告。0 巡と見なして黙って通さない）:
 #   - 記録ファイルが無い（初回の巡、または記録が消えた — 区別できない）: 通し、警告を出し、
@@ -177,11 +192,101 @@ rr_shq() { # <文字列> → シェルの単一引用語
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+# 語を読み終えた後に開いている状態を RR_QUOTE へ返す（空 / ' / " / $ = `$'…'` /
+# X<種類><深さ>:<戻り先>:<中の引用符> = `$(…)` などの中 / B<戻り先> = バッククォートの中）。第 1 引数は語の
+# 前で開いている状態。単一引用符の中は `\` を見ず、それ以外は `\` の次の 1 文字を読み飛ばす。`$(…)` の中は
+# 種類 S、`(…)`（`<(…)` を含む）の中は種類 P で `(` `)` の深さを、同じ語の中で閉じない `${` の中は種類 C で
+# `{` `}` の深さを、中の引用符（単一・二重）の外でだけ数え、0 に戻ったら入る前の状態（空か二重引用符）へ
+# 戻る。バッククォートの中は次のバッククォートで戻る。どの語をオプションとして読むかは rr_args_are_launch が
+# この状態から決める。中の二重引用符の中で入れ子にした置換の引用符（`"$(echo "$(echo ")")")"`）は数え違える
+rr_quote_after() { # <開いている状態> <語>
+  local q="$1" t="$2" k=0 n c nx rest d s kind iq
+  n=${#t}
+  while [ "$k" -lt "$n" ]; do
+    c="${t:$k:1}"
+    nx="${t:$((k + 1)):1}"
+    case "$q" in
+      X*)
+        # `$(…)` / `(…)` / 閉じない `${` の中: 中の引用符の外で、開いた側の括弧の深さだけを数える
+        rest="${q#X}"
+        kind="${rest:0:1}"
+        rest="${rest:1}"
+        d="${rest%%:*}"
+        rest="${rest#*:}"
+        s="${rest%%:*}"
+        iq="${rest#*:}"
+        case "$iq" in
+          "'")
+            if [ "$c" = "'" ]; then iq=""; fi
+            ;;
+          '"')
+            case "$c" in '\') k=$((k + 1)) ;; '"') iq="" ;; esac
+            ;;
+          *)
+            case "$c" in
+              '\') k=$((k + 1)) ;;
+              "'" | '"') iq="$c" ;;
+              '(') if [ "$kind" != C ]; then d=$((d + 1)); fi ;;
+              ')') if [ "$kind" != C ]; then d=$((d - 1)); fi ;;
+              '{') if [ "$kind" = C ]; then d=$((d + 1)); fi ;;
+              '}') if [ "$kind" = C ]; then d=$((d - 1)); fi ;;
+            esac
+            ;;
+        esac
+        if [ "$d" -le 0 ]; then q="$s"; else q="X$kind$d:$s:$iq"; fi
+        ;;
+      B*)
+        case "$c" in
+          '\') k=$((k + 1)) ;;
+          '`') q="${q#B}" ;;
+        esac
+        ;;
+      "'")
+        if [ "$c" = "'" ]; then q=""; fi
+        ;;
+      '$') case "$c" in '\') k=$((k + 1)) ;; "'") q="" ;; esac ;;
+      *)
+        # 引用符の外（空）と二重引用符の中
+        case "$c" in
+          '\') k=$((k + 1)) ;;
+          '`') q="B$q" ;;
+          '"')
+            if [ "$q" = '"' ]; then q=""; else q='"'; fi
+            ;;
+          "'")
+            if [ -z "$q" ]; then q="'"; fi
+            ;;
+          '(')
+            if [ -z "$q" ]; then q="XP1::"; fi
+            ;;
+          '$')
+            case "$nx" in
+              '(') q="XS1:$q:"; k=$((k + 1)) ;;
+              "'")
+                if [ -z "$q" ]; then q='$'; k=$((k + 1)); fi
+                ;;
+              '{')
+                rest="${t:$((k + 2))}"
+                case "$rest" in
+                  *'}'*) rest="${rest%%\}*}"; k=$((k + 2 + ${#rest})) ;;
+                  *) q="XC1:$q:"; k=$((k + 1)) ;;
+                esac
+                ;;
+            esac
+            ;;
+        esac
+        ;;
+    esac
+    k=$((k + 1))
+  done
+  RR_QUOTE="$q"
+}
+
 # 起動スクリプトより後ろの引数列が、巡に数える起動か（rc 0 = 数える）。
 # `--raw` を先頭に付けると argv の値を引用符・括弧剥がしせずにそのまま扱う（script 経路用）。
 # あわせて継続再レビュー判定用に RR_SEG_CONTINUE / RR_SEG_BASE / RR_SEG_PERSPS / RR_SEG_CONTINUE_ERR を設定する。
 rr_args_are_launch() { # [--raw] <引数...>
-  local raw=0 a prev="" task="" fresh_or_resume=0 override_plan=0 seen_continue=0 val=""
+  local raw=0 a prev="" task="" fresh_or_resume=0 override_plan=0 seen_continue=0 val="" q="" inq
   if [ "${1:-}" = "--raw" ]; then
     raw=1
     shift
@@ -190,8 +295,36 @@ rr_args_are_launch() { # [--raw] <引数...>
   RR_SEG_BASE=""
   RR_SEG_PERSPS=""
   RR_SEG_CONTINUE_ERR=""
+  # 最後の語まで読んでも値が閉じないなら、値の閉じ方を読み違えた印として RR_ARGS_LAST_UNCLOSED=1 を
+  # 立てる（rr_segments_have_launch が起動と読んだ区間で拾い、rr_bash_is_launch が旧実装の読み方へ戻す）
+  RR_ARGS_LAST_UNCLOSED=0
+  if [ "$raw" -eq 0 ] && [ "${RR_ARGS_STATELESS:-0}" -eq 0 ]; then
+    for a in "$@"; do
+      rr_quote_after "$q" "$a"
+      q="$RR_QUOTE"
+    done
+    [ -z "$q" ] || RR_ARGS_LAST_UNCLOSED=1
+    q=""
+  fi
   for a in "$@"; do
-    if [ "$raw" -eq 0 ]; then
+    if [ "$raw" -eq 0 ] && [ "${RR_ARGS_STATELESS:-0}" -eq 1 ]; then
+      # 旧実装の読み方: どの語もオプションとして読む
+      a="${a#[\"\']}"
+      a="${a%%[\)\"\']*}"
+    elif [ "$raw" -eq 0 ]; then
+      # 空白で分けた語のうち、引用符の中から始まる語（`--description "a; --dry-run b"` の 2 語目以降）と、
+      # 二重引用符の中の `$(…)` / `${…}` / バッククォートと `<(…)` の中から始まる語は、1 つの引数の値の
+      # 続きなので、オプションとして読まない（`--output-dir "$(mktemp -d)/output" --task explore` は、閉じた
+      # 後ろの `--task` を読む）。引用符の外の `$(…)` / `${…}` / バッククォートの中から始まる語は、展開の
+      # 結果が語に分かれて引数になりうるので、旧実装と同じくオプションとして読む（`$(echo a --dry-run)` は
+      # bash でも `--dry-run` を引数として渡す）
+      inq="$q"
+      rr_quote_after "$q" "$a"
+      q="$RR_QUOTE"
+      case "$inq" in
+        '' | XS*::* | XC*::* | B) : ;;
+        *) continue ;;
+      esac
       # 素朴なトークン化で付いてくる引用符・閉じ括弧を落とす（`"explore"` / `--print-toolkit-root)"` 等）
       a="${a#[\"\']}"
       a="${a%%[\)\"\']*}"
@@ -230,7 +363,8 @@ rr_args_are_launch() { # [--raw] <引数...>
     fi
     case "$a" in
       --archive-only | --archive-only=* | --dry-run | --print-reviewers | --set-reviewers | --set-reviewers=* | --help | -h | --staged \
-        | --list-perspectives | --print-toolkit-root | --print-toolkit-root=*) return 1 ;;
+        | --list-perspectives | --print-toolkit-root | --print-toolkit-root=* \
+        | --extract-subagent-response | --extract-subagent-response=*) return 1 ;;
       --task=*) task="${a#--task=}" ;;
       --fresh | --resume) fresh_or_resume=1 ;;
       --cli=*) override_plan=1 ;;
@@ -239,7 +373,7 @@ rr_args_are_launch() { # [--raw] <引数...>
       --task | --base | --perspective | --description | --output-dir | --config | --cli \
         | --exclude-cli | --exclude-perspective | --require-prior-review | --mode | --strategy \
         | --timeout | --github-input | --invocation-display | --wrapper-route | --route \
-        | --extract-subagent-response | --target-worktree)
+        | --target-worktree)
         prev="$a"
         ;;
     esac
@@ -264,20 +398,191 @@ rr_args_are_launch() { # [--raw] <引数...>
   return 1
 }
 
-# bash の起動コマンドがレビューの巡を始めるか。区間ごとに判定し、当たった区間の先頭に
-# `FF_REVIEW_ROUND_ACK=1` があれば RR_ACK=1。区切りは hook の git 走査と同じ素朴な分割。
-rr_bash_is_launch() { # <command>
-  local segments seg tok i n is_launch seg_ack
-  RR_ACK=0
-  RR_CONTINUE_MODE=""
-  RR_CONTINUE_CMD=""
-  is_launch=1
-  segments="$(printf '%s\n' "$1" | awk '
-    { if (sub(/\\$/, "")) { buf = buf $0 " "; next }
-      line = buf $0; buf = ""
-      gsub(/&&|\|\||;|\|/, "\n", line); print line }
-    END { if (buf != "") print buf }')"
+# 区間分割（引用符を保つ）。区切り（`&&` / `||` / `;` / `|` と改行）はコードの文脈でだけ効く。
+# 文脈はスタックで持つ: コード（最上位・`$(…)`・バッククォート）/ 二重引用符（中の `$(…)` と
+# バッククォートはコードへ戻る）/ 単一引用符 / `$'…'`。引用符の中の改行は区間を分けない（同じ語の
+# 続き）。コードの文脈（バッククォートの中を除く）で語頭（行頭・空白・`;&|(<>` の直後）にある
+# `#` から行末まではコメントとして読み飛ばす（`$#` / `${#x}` / `a#b` は語の続きで、語頭ではない）。
+# `)` の直後の `#` は、bash が `$(…)#x` / `<(…)#x` では語の続き、サブシェルの `(…)#x` ではコメントと
+# 読み分けるので、ここでは見分けずに exit 12 で素朴な分割へ戻す（旧実装と同じ判定）。
+# 引用符とコメントの中身（コードへ戻る `$(…)` とバッククォートの中を除く）は捨てずに、行ごとに
+# 素朴に区切り、先頭に \001 を付けた行として出す。ただし、引用符・コメントごとに最初の区切りより前の
+# 部分（引数そのもの。`grep … "$P/scripts/multi-agent.sh"` のパスなど）は出さない。素朴な分割でも、
+# 区間の頭になるのは区切りの後ろだけだからである（行をまたぐ引用符では、改行を区切りとして扱う）。
+# 中身は、直前のバックスラッシュがちょうど 1 つの `|`（`\|`）では分けない。どの引用符の中でも、実行
+# される文字列ではエスケープした `|` のままだからで、`grep -rn "scripts/multi-review.sh\|scripts/multi-agent.sh"`
+# の検索語は数えない。`\;` / `\&` と、バックスラッシュが 2 つ以上続く `|` は分ける（二重引用符と
+# `$'…'` の中の `\\` は bash が `\` に戻すので、実行される文字列では本物の区切りになりうる。数える側）。
+# 呼び出し側（rr_segments_have_launch）は、この行を 2 種類の取りこぼしに対する網として使う。1 つは、
+# 引用符の中の文字列を bash が実行する形（`bash -c '…'` / `eval "…"` / `ssh host '…'` / シェルへの
+# パイプ・here-string・`<(…)`、書き出して後で実行する形）。もう 1 つは、この分割の読み違い（語頭に
+# 見えて bash はコメントと読まない `#`、バッククォートの中の引用符、`$(…)` の中の `case` のパターンの
+# `)`）。どちらも、中身の区切りの後ろにある起動はこの行に残るので、実行する側の名前や読み違いの形を
+# 列挙しなくても落とさない（区切りより前は捨てるので、読み違えた `#` の直後に区切りなしで続く起動
+# `x=a\ #b bash …` は、旧実装と同じく数えない）。
+# 行継続は行を読んだ結果で決める: コードの文脈の行末に対になっていない `\` があるときだけ、その行を
+# `\` を除いて次の行と空白を挟まずにつなぎ、つないだ行を頭から読み直す（コメントの中の `\` と、`\\` で
+# 終わる行は続けない。`a\` の次の行の `#b` は語の続き）。
+# heredoc の opener はコードの文脈でだけ数え、本文の行は引用符の状態に入れずに素朴に分ける（本文の
+# `don't` が後続のコマンドを引用符の中へ飲み込まないため）。終端は bash と同じく行全体の一致で見る
+# （`<<-` だけ行頭のタブを除く。字下げした `  EOF` で本文を早く閉じない）。算術（`$((…))` /
+# 語頭の `((…))`）の中の `<<` はシフト演算で heredoc ではない。算術かどうかは、同じ行で最初に
+# 釣り合わない `)` の直後がもう一つの `)` かで決める。閉じ方が算術でない形（`$((cat <<EOF` … `) )`）と
+# 同じ行で閉じない形は heredoc として扱い、数える側へ倒す（bash はこの形を構文エラーにすることがある）。
+# 終端で引用符・置換・heredoc・行継続が閉じていなければ exit 12 で返し、呼び出し側は素朴な分割へ戻す。
+# 区間の中の `$(…)` は従来どおり分ける（`if ! out=$(cd "$R" && bash …/multi-review.sh)` を数える）。
+# 既知の残り: 空白なしで入れ子にした算術（`$(((1+2)<<3))`）は素朴な分割へ戻る（数える側）。引用符なしの
+# heredoc の本文の行継続は見分けない。引用符の中で起動の前に区切りが無い形（`bash -c "bash …/multi-review.sh"`
+# / `ssh host 'bash …'`）と、引用符・コメントの中の PATH 上の素の名前での起動（`bash -c 'cd /x && multi-review.sh'`。
+# 検索語の素の名前と見分けられない）は、数えない（巡はスクリプト側のゲートが数える）。引用符・コメントの
+# 中で、エスケープしていない区切りの後ろに起動の形がある読み取り（`git commit -m "…; bash …/multi-review.sh"`
+# / `grep -nE "foo|/x/scripts/multi-agent.sh"`）は、実行される文字列と構文で見分けられないので、旧実装と
+# 同じく数える（数えすぎの側）。単独の `&`（バックグラウンド）は、旧実装と同じく区切りとして読まない
+# （`echo a & bash …` は数えない。`echo a \&& bash …` は旧実装が `&&` と読んで数えていたが、`\&` は
+# エスケープなので、コードではこちらも数えない。引用符の中では `&&` と読んで数える）。
+# 引数の読み方（rr_args_are_launch）は、値の閉じ方を読み違えることがある（二重引用符の中で入れ子にした
+# 置換の中の引用符 `"$(echo "$(echo ")")")"`、`$(…)` の中の `${x:-(}`、`$'…'` の中の `\'`）。起動と読んだ
+# 区間の値が最後まで閉じなければ、入力全体を旧実装の読み方で判定し直す。読み違えても途中で閉じる形は
+# 判定し直さないので、閉じた後ろの語の読み方が bash と食い違いうる。引用符の外のバッククォートと `${`
+# の中の `--dry-run` は、語の末尾の `` ` `` / `}` を落とさないので、旧実装と同じくオプションと読まない（数える側）。
+_RR_SPLIT_QUOTED_PROG='
+  function emit() { ob = ob seg "\n"; seg = "" }
+  function push(x) { sp++; st[sp] = x; pd[sp] = 0; ar[sp] = 0 }
+  function resume() { if (sp > 0 && st[sp] == "D") hb = hb h2 }
+  function snap(   k) { ssp = sp; for (k = 1; k <= sp; k++) { sst[k] = st[k]; spd[k] = pd[k]; sar[k] = ar[k] } sseg = seg; snp = np }
+  function restore(   k) { sp = ssp; for (k = 1; k <= sp; k++) { st[k] = sst[k]; pd[k] = spd[k]; ar[k] = sar[k] } seg = sseg; np = snp }
+  function arith(as, ak,   an, ad, ac, aq) {
+    an = length(as); ad = 0; aq = ""
+    for (; ak <= an; ak++) {
+      ac = substr(as, ak, 1)
+      if (aq != "") { if (ac == "\\" && aq == "\"") ak++; else if (ac == aq) aq = ""; continue }
+      if (ac == "\\") { ak++; continue }
+      if (ac == sq || ac == "\"") { aq = ac; continue }
+      if (ac == "(") { ad++; continue }
+      if (ac == ")") { if (ad > 0) { ad--; continue } return substr(as, ak + 1, 1) == ")" }
+    }
+    return 0
+  }
+  BEGIN { sq = sprintf("%c", 39); hm = sprintf("%c", 1); h2 = sprintf("%c", 2); sp = 0; nd = 0; np = 0; seg = ""; buf = ""; ob = ""; hb = "" }
+  {
+    if (nd > 0) {
+      line = $0
+      if (dt[1]) sub(/^\t+/, "", line)
+      if (line == d[1]) { for (k = 1; k < nd; k++) { d[k] = d[k + 1]; dt[k] = dt[k + 1] } nd-- }
+      else { line = $0; gsub(/&&|\|\||;|\|/, "\n", line); print line }
+      next
+    }
+    if (buf == "") snap()
+    s = buf $0; buf = ""; n = length(s); cont = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+      top = (sp > 0) ? st[sp] : "T"
+      if (top == "S") { seg = seg c; if (c == sq) { sp--; hb = hb "\n" } else hb = hb c; continue }
+      if (top == "A" || top == "D") {
+        seg = seg c
+        if (c == "\\") { seg = seg nx; hb = hb c nx; i++; continue }
+        if ((top == "A" && c == sq) || (top == "D" && c == "\"")) { sp--; hb = hb "\n"; continue }
+        if (top == "D" && c == "$" && nx == "(") { seg = seg nx; i++; push("C"); if (substr(s, i + 1, 1) == "(") ar[sp] = arith(s, i + 2); hb = hb "\n"; continue }
+        if (top == "D" && c == "`") { push("B"); hb = hb "\n"; continue }
+        hb = hb c
+        continue
+      }
+      if (c == "\\" && i == n) { cont = 1; break }
+      if (c == "\\") { seg = seg c nx; i++; continue }
+      if (top == "B" && c == "`") { seg = seg c; sp--; resume(); continue }
+      if (c == "`") { seg = seg c; push("B"); continue }
+      if (c == "#" && top != "B" && i > 1 && substr(s, i - 1, 1) == ")") exit 12
+      if (c == "#" && top != "B" && (i == 1 || index(" \t;&|(<>", substr(s, i - 1, 1)) > 0)) { hb = hb h2 substr(s, i) "\n"; break }
+      if (c == sq) { seg = seg c; push("S"); hb = hb h2; continue }
+      if (c == "\"") { seg = seg c; push("D"); hb = hb h2; continue }
+      if (c == "$" && nx == sq) { seg = seg c nx; i++; push("A"); hb = hb h2; continue }
+      if (c == "$" && nx == "(") { seg = seg c nx; i++; push("C"); if (substr(s, i + 1, 1) == "(") ar[sp] = arith(s, i + 2); continue }
+      if (c == "(" && nx == "(" && (i == 1 || index(" \t;&|(", substr(s, i - 1, 1)) > 0)) { seg = seg c nx; i++; push("C"); ar[sp] = arith(s, i + 1); pd[sp] = 1; continue }
+      if (top == "C" && c == "(") { pd[sp]++; seg = seg c; continue }
+      if (top == "C" && c == ")") { if (pd[sp] > 0) pd[sp]--; else { sp--; resume() } seg = seg c; continue }
+      if (c == "<" && nx == "<" && substr(s, i + 2, 1) == "<") { seg = seg "<<<"; i += 2; continue }
+      if (c == "<" && nx == "<" && !(top == "C" && ar[sp])) {
+        j = i + 2
+        dash = 0
+        if (substr(s, j, 1) == "-") { j++; dash = 1 }
+        while (j <= n && index(" \t", substr(s, j, 1)) > 0) j++
+        w = ""
+        while (j <= n) {
+          e = substr(s, j, 1)
+          if (index(" \t;|&<>()", e) > 0) break
+          if (e != sq && e != "\"" && e != "\\") w = w e
+          j++
+        }
+        seg = seg substr(s, i, j - i); i = j - 1
+        if (w != "") { np++; p[np] = w; pt[np] = dash }
+        continue
+      }
+      if ((c == "&" && nx == "&") || (c == "|" && nx == "|")) { emit(); i++; continue }
+      if (c == ";" || c == "|") { emit(); continue }
+      seg = seg c
+    }
+    if (cont) { restore(); ob = ""; hb = ""; buf = substr(s, 1, n - 1); next }
+    if (sp > 0 && st[sp] != "C" && st[sp] != "B") seg = seg " "
+    else emit()
+    if (hb != "") {
+      hq = ""; hn = length(hb)
+      for (hi = 1; hi <= hn; hi++) {
+        hc = substr(hb, hi, 1)
+        if (hc == "|" && hi > 1 && substr(hb, hi - 1, 1) == "\\" && (hi == 2 || substr(hb, hi - 2, 1) != "\\")) hc = "~"
+        hq = hq hc
+      }
+      hb = hq
+      gsub(/&&|\|\||;|\|/, "\n", hb); nh = split(hb, hp, "\n")
+      for (k = 1; k <= nh; k++) if (hp[k] != "" && substr(hp[k], 1, 1) != h2) ob = ob hm hp[k] "\n"
+      hb = ""
+    }
+    printf "%s", ob; ob = ""
+    for (k = 1; k <= np; k++) { nd++; d[nd] = p[k]; dt[nd] = pt[k] }
+    np = 0
+  }
+  END { if (sp > 0 || nd > 0 || buf != "") exit 12 }
+'
+
+# 引用符を見ない素朴な分割（引用符の状態が閉じない入力の戻り先）。
+_RR_SPLIT_NAIVE_PROG='
+  { if (sub(/\\$/, "")) { buf = buf $0 " "; next }
+    line = buf $0; buf = ""
+    gsub(/&&|\|\||;|\|/, "\n", line); print line }
+  END { if (buf != "") print buf }
+'
+
+rr_split_naive() { # <command> → 引用符を見ない素朴な分割（旧実装の分け方）
+  printf '%s\n' "$1" | awk "$_RR_SPLIT_NAIVE_PROG"
+}
+
+rr_split_segments() { # <command> → 区間を 1 行に 1 つ（引用符・コメントの中身は先頭に \001 を付けた行）
+  local out
+  if out="$(printf '%s\n' "$1" | awk "$_RR_SPLIT_QUOTED_PROG" 2>/dev/null)"; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  rr_split_naive "$1"
+}
+
+# 引用符・コメントの中身を表す行の先頭の印（_RR_SPLIT_QUOTED_PROG が付ける \001）
+RR_HIDDEN_MARK="$(printf '\001')"
+
+# 区間の列に起動があるか（rc 0 = ある）。第 2 引数 code は印の無い行（コードの区間と heredoc の本文）
+# だけを、hidden は印の付いた行（引用符・コメントの中身）だけを読む。hidden では、パス付きのスクリプト名
+# か `bash` などのシェル経由の起動だけを数える（`grep "multi-review.sh\|multi-agent.sh"` の検索語の
+# ような素の名前は起動の形ではない）。起動と読んだ区間の先頭に `FF_REVIEW_ROUND_ACK=1` があれば RR_ACK=1。
+rr_segments_have_launch() { # <区間の列> <code|hidden>
+  local seg tok i n seg_ack noexec via_shell found=1
   while IFS= read -r seg; do
+    case "$seg" in
+      "$RR_HIDDEN_MARK"*)
+        [ "$2" = "hidden" ] || continue
+        seg="${seg#"$RR_HIDDEN_MARK"}"
+        ;;
+      *)
+        [ "$2" = "code" ] || continue
+        ;;
+    esac
     case "$seg" in
       *multi-review.sh* | *multi-agent.sh* | *codex-review.sh*) : ;;
       *) continue ;;
@@ -289,6 +594,7 @@ rr_bash_is_launch() { # <command>
     n=${#toks[@]}
     i=0
     seg_ack=0
+    via_shell=0
     # 区間先頭の環境代入・ラッパー・制御の接頭辞を剥がす
     while [ "$i" -lt "$n" ]; do
       case "${toks[$i]}" in
@@ -334,16 +640,22 @@ rr_bash_is_launch() { # <command>
       esac
     done
     [ "$i" -lt "$n" ] || continue
-    # `bash` / `sh` / `zsh` 経由なら、そのオプションの次がスクリプト
+    # `bash` / `sh` / `zsh` 経由なら、そのオプションの次がスクリプト。短いオプションの束に
+    # `n`（noexec）を含む起動（`bash -n` / `-xn`）は構文検査だけで実行しないので巡ではない
+    # （`--norc` などの長いオプションは束ではないので対象外）
     case "${toks[$i]}" in
       bash | sh | zsh | */bash | */sh | */zsh)
-        i=$((i + 1))
+        i=$((i + 1)); via_shell=1
+        noexec=0
         while [ "$i" -lt "$n" ]; do
           case "${toks[$i]}" in
+            --*) i=$((i + 1)) ;;
+            -*n*) noexec=1; i=$((i + 1)) ;;
             -*) i=$((i + 1)) ;;
             *) break ;;
           esac
         done
+        [ "$noexec" -eq 0 ] || continue
         ;;
     esac
     [ "$i" -lt "$n" ] || continue
@@ -356,21 +668,65 @@ rr_bash_is_launch() { # <command>
       multi-review.sh | */multi-review.sh | codex-review.sh | */codex-review.sh | multi-agent.sh | */multi-agent.sh) : ;;
       *) continue ;;
     esac
+    if [ "$2" = "hidden" ] && [ "$via_shell" -eq 0 ]; then
+      case "$tok" in
+        */*) : ;;
+        *) continue ;;
+      esac
+    fi
     rr_args_are_launch "${toks[@]:$((i + 1))}" || continue
-    is_launch=0
+    [ "$RR_ARGS_LAST_UNCLOSED" -eq 0 ] || RR_ARGS_UNCLOSED=1
+    found=0
     [ "$seg_ack" -eq 1 ] && RR_ACK=1
   done <<EOF
-$segments
+$1
 EOF
-  if [ "$is_launch" -eq 0 ]; then
-    case "$1" in
-      *--continue-review*)
-        RR_CONTINUE_MODE="cmd"
-        RR_CONTINUE_CMD="$1"
-        ;;
-    esac
+  return "$found"
+}
+
+# bash の起動コマンドがレビューの巡を始めるか。区間は rr_split_segments で分ける。コードの区間に起動が
+# あれば数える。無くても、引用符・コメントの中身に起動の形があり、引用符を見ない素朴な分割（旧実装）でも
+# 起動と読めるなら数える（中身が実行されるかは構文から決まらないので、旧実装と同じ側へ倒す。素朴な
+# 分割の側を条件に入れるのは、`grep -rn "bash scripts/multi-review.sh" docs/` のように旧実装が数えなかった
+# 読み取りを新たに数えないため）。RR_ACK は数えると決めた側の区間から取る。
+rr_bash_is_launch() { # <command>
+  local segments rc=0
+  RR_ACK=0
+  RR_CONTINUE_MODE=""
+  RR_CONTINUE_CMD=""
+  RR_ARGS_UNCLOSED=0
+  RR_ARGS_STATELESS=0
+  # どの区間にもスクリプト名が無ければ起動になりえない（Bash の呼び出しの大半は分割の awk を起こさない）
+  case "$1" in
+    *multi-review.sh* | *multi-agent.sh* | *codex-review.sh*) : ;;
+    *) return 1 ;;
+  esac
+  segments="$(rr_split_segments "$1")"
+  if ! rr_segments_have_launch "$segments" code; then
+    if rr_segments_have_launch "$segments" hidden; then
+      RR_ACK=0
+      rr_segments_have_launch "$(rr_split_naive "$1")" code || rc=1
+    else
+      rc=1
+    fi
   fi
-  return "$is_launch"
+  if [ "$rc" -eq 0 ] && [ "$RR_ARGS_UNCLOSED" -eq 1 ]; then
+    # 起動と読んだ区間の値が最後まで閉じなかった（値の閉じ方を読み違えた印。読み違えた値の後ろの
+    # `--dry-run` などを読み飛ばしうる）。入力全体を旧実装と同じく、素朴な分割と状態を持たない語の
+    # 読み方で判定し直す（その区間だけを読み直すと、値の中の区切りの後ろにある語を本物と読みうる）
+    RR_ACK=0
+    RR_ARGS_STATELESS=1
+    rr_segments_have_launch "$(rr_split_naive "$1")" code || rc=1
+    RR_ARGS_STATELESS=0
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  case "$1" in
+    *--continue-review*)
+      RR_CONTINUE_MODE="cmd"
+      RR_CONTINUE_CMD="$1"
+      ;;
+  esac
+  return 0
 }
 
 rr_agent_is_launch() {

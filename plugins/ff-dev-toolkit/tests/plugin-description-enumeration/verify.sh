@@ -121,6 +121,14 @@ if [ -n "${FF_PLUGIN_DESC_NON_ENUM+x}" ]; then
   echo "⚠ FF_PLUGIN_DESC_NON_ENUM で非列挙名簿を差し替えています" >&2
 fi
 
+# 0 スキルのフック専用プラグイン（Codex CLI 向け独立フックプラグイン ff-dev-hooks など）。
+# 無宣言で 0 スキルを許すと、他プラグインの skills/ 削除が黙って緑になるため明示名簿 + 実体確認にする。
+DEFAULT_NO_SKILL_HOOK_PLUGINS='ff-dev-hooks'
+NO_SKILL_HOOK_PLUGINS="${FF_PLUGIN_DESC_NO_SKILL_HOOK_PLUGINS-$DEFAULT_NO_SKILL_HOOK_PLUGINS}"
+if [ -n "${FF_PLUGIN_DESC_NO_SKILL_HOOK_PLUGINS+x}" ]; then
+  echo "⚠ FF_PLUGIN_DESC_NO_SKILL_HOOK_PLUGINS でフック専用プラグイン名簿を差し替えています" >&2
+fi
+
 # source が github で、本リポジトリに実体（plugins/<name>）を置かないプラグインの名簿（Issue `#3033`）。
 # 1 行 = `名前 <TAB> owner/repo`（`#` で始まる行と空行は読まない）。**宣言した名前だけ**を検査 A の
 # 集合から外す。「github ソースで plugins/<name> が無ければ外部」と推定すると、実体を持つ github
@@ -413,6 +421,13 @@ while IFS= read -r name; do
   done
   skills="$(printf '%s' "$skills" | sort -u)"
   if [ -z "$skills" ]; then
+    if list_has "$name" "$NO_SKILL_HOOK_PLUGINS" \
+      && [ -f "$PLUGINS_DIR/$name/hooks/hooks.codex.json" ] \
+      && [ ! -e "$PLUGINS_DIR/$name/hooks/hooks.json" ] \
+      && [ ! -d "$PLUGINS_DIR/$name/skills" ]; then
+      ok "${name}: フック専用プラグイン（0 スキル・hooks.codex.json あり・hooks.json なし。検査 B〜D は適用外）"
+      continue
+    fi
     bad "${name}: skills/*/SKILL.md が 1 件もありません（列挙の期待値を導出できません）"
     continue
   fi

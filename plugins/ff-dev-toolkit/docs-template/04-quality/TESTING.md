@@ -1,10 +1,10 @@
 ---
 title: "TESTING"
-version: "1.10.0"
+version: "1.11.0"
 status: "draft"
 owner: "@your-github-handle"
 created: "YYYY-MM-DD"
-updated: "2026-12-18"
+updated: "2026-12-22"
 changeImpact: "medium"
 ---
 
@@ -868,12 +868,21 @@ PreToolUse が停止する。ログを表示する場合も、直後に rc を�
 npm run ci:local > log 2>&1; rc=$?; tail log; exit $rc
 ```
 
+バックグラウンド実行で検査を 2 つ以上並べるときは、最後以外を `npm run lint > lint.log 2>&1 || exit 1` のように
+`|| exit 1` で終える。
+宣言も出力のファイルへの保存もしていない検査の失敗は、ゲートの前と後のどちらにあっても、ゲートの終了コードを
+返していれば停止の対象にならない。
+
 同じ環境変数は静的な `exit_code_scan` / `exit_code_scan_bash_blocks` にも効く。
 保存時の `guard-shell-save`（Write / Edit）も同じ共有検出器を使うため、宣言したゲートの新しい危険形を検査する。
 本節の設定例と検査はローカルの hook 入力 fixture で確認するもので、リリースの受け取りや
 導入先の実セッションでの発火を証明しない。配布版の更新後は導入先でも上の危険な起動形が停止するか確認する。
 
 ## Changelog
+
+### [1.11.0] - 2026-12-22
+
+- バックグラウンド実行で検査を並べるときの終了コードの受け方と、停止の対象にならない形を追記した。
 
 ### [1.10.0] - 2026-12-18
 

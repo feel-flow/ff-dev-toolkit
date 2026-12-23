@@ -1,0 +1,3 @@
+npm run lint >&20261222+lint.log
+npm test > /tmp/test.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

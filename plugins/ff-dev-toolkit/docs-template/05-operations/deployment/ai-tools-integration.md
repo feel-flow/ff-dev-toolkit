@@ -22,7 +22,7 @@
 | 特徴                      | Claude Code                     | Codex CLI                  | GitHub Copilot               | Grok CLI                   |
 | ------------------------- | ------------------------------- | -------------------------- | ---------------------------- | -------------------------- |
 | **Git統合度**             | ⭐⭐⭐⭐⭐                      | ⭐⭐⭐⭐                   | ⭐⭐⭐                       | ⭐⭐⭐                     |
-| **カスタム設定**          | CLAUDE.md, .claude/             | codex.md, AGENTS.md        | .vscode/settings.json        | `~/.grok/`                 |
+| **カスタム設定**          | AGENTS.md, .claude/             | codex.md, AGENTS.md        | .vscode/settings.json        | `~/.grok/`                 |
 | **CLI非インタラクティブ** | `claude -p`                     | `codex exec`               | `copilot -p`                 | `grok -p`                  |
 | **安全性制御**            | `--allowed-tools`（ツール制限） | `--sandbox read-only`      | `--allow-tool`/`--deny-tool` | `--sandbox`（カーネル強制） |
 | **PR自動化**              | ネイティブサポート              | ネイティブサポート         | VS Code Tasks必要            | 手動スクリプト実行         |
@@ -95,10 +95,12 @@ Claude Codeは標準でGitワークフローをサポートしています。
 
 #### 基本設定
 
-**1. プロジェクトルートにCLAUDE.md配置**
+**1. プロジェクトルートにAGENTS.md配置**
+
+Claude Code v2.1.277 以降は、既定の設定でルートの `AGENTS.md` を読み込む。ただし、作業ディレクトリか上位ディレクトリに `CLAUDE.md` / `.claude/CLAUDE.md` / `CLAUDE.local.md` のどれかがあると `AGENTS.md` は読まれない（ユーザー共通の `~/.claude/CLAUDE.md` は除く）。残っている場合の移行は `/init-agents-md` の案内に従う。
 
 ```markdown
-# CLAUDE.md
+# AGENTS.md
 
 ## Git Workflow自動化ルール
 
@@ -439,6 +441,16 @@ branches:
       - "test"
       - "lint"
 ```
+
+---
+
+## Codex CLI での `ff-dev-hooks` 分離運用
+
+Codex CLI 0.179.0 以降では、フック承認時にプラグイン同梱内容のハッシュが照合されます。スキルや文書だけの更新で再承認が発生しないよう、Codex 向けフックと実行時依存一式は独立プラグイン `ff-dev-hooks` へ分離されています（本体 `ff-dev-toolkit` の `hooks/hooks.codex.json` は自動フォールバックによる二重登録を抑止する空定義です）。
+
+- **新規導入**: `codex plugin add ff-dev-toolkit@ff-dev-toolkit` と `codex plugin add ff-dev-hooks@ff-dev-toolkit` を導入し、Codex 初回起動時の標準承認プロンプトで `ff-dev-hooks` を承認します（承認記録の自動書き換えや信頼チェックの無効化は行いません）。
+- **旧版からの移行**: マーケットプレイスと `ff-dev-toolkit` を分離対応版へ更新し、`ff-dev-hooks` を追加したうえで `bash <ff-dev-toolkit>/scripts/check-codex-hooks-setup.sh` で二重登録・非互換・未承認が無いことを確認します。
+- **切り戻し**: `codex plugin remove ff-dev-hooks@ff-dev-toolkit` を実行して旧版 `ff-dev-toolkit` へ戻し、同診断スクリプトで `status=legacy-ok` を確認します。
 
 ---
 

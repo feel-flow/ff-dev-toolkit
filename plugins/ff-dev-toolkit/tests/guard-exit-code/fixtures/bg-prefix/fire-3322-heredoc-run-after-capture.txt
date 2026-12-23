@@ -1,0 +1,6 @@
+npm test > /tmp/test.log 2>&1
+rc=$?
+bash -s <<'EOF' > /tmp/step.log
+exit 7
+EOF
+exit $rc

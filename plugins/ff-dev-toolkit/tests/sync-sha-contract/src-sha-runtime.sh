@@ -138,12 +138,13 @@ snapshot_tree() {
 }
 
 # ---- fixture SSOT --------------------------------------------------------
-mkdir -p "$SSOT/scripts" "$SSOT/plugins/ff-dev-toolkit" "$SSOT/oss/ff-dev-toolkit"
+mkdir -p "$SSOT/scripts" "$SSOT/plugins/ff-dev-toolkit" "$SSOT/plugins/ff-dev-hooks" "$SSOT/oss/ff-dev-toolkit"
 cp "$SYNC_SCRIPT" "$SSOT/scripts/sync-dev-toolkit-to-public.sh"
 chmod +x "$SSOT/scripts/sync-dev-toolkit-to-public.sh"
 cp "$UNREACHABLE_SCANNER" "$SSOT/scripts/scan-unreachable-repo-refs.sh"
 printf 'MIT-ish fixture license\n' > "$SSOT/plugins/ff-dev-toolkit/LICENSE"
 printf '# Fixture plugin\n' > "$SSOT/plugins/ff-dev-toolkit/README.md"
+printf '# Fixture hooks plugin\n' > "$SSOT/plugins/ff-dev-hooks/README.md"
 printf '# Fixture changelog\n' > "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md"
 git -C "$SSOT" init -q
 git_setup "$SSOT"

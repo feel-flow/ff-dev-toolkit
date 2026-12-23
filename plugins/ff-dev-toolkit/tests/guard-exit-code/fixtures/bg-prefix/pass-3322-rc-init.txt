@@ -1,0 +1,4 @@
+rc=0
+zorblax --stat 2>&1
+npm test > /tmp/test.log 2>&1
+rc=$?; zorblax --stat; exit $rc

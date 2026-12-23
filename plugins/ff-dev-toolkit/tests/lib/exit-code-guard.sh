@@ -102,6 +102,9 @@
 #                   mkdir 等）の rc は、`$?` を読まない起動の無い行を挟んでも次の起動へ引き継がせる
 #                   （Issue `#2672` / `#2813`。規則の本体は is_gate_launch / is_display_only / is_prep_launch /
 #                   track_gate の状態 3）
+#                   記録に残す起動（名簿・宣言のゲート、出力をファイルへ向けた起動など）の終了コードを直後に
+#                   受け、書き換えずに末尾の `exit $rc` で返していると字面から言い切れる本文は、前後に知らない
+#                   語があっても swallowed / dropped にしない（Issue `#3322`。規則の本体と既知の限界は bg_propagates）
 #
 # 「出力整形フィルタ」= head / tail / less / more / cat / tee / wc（`| sudo tee x` /
 # `| command head -1` / `| LC_ALL=C wc -l` のように前置きが 1 段あっても同じ）。これらは測定対象の
@@ -284,7 +287,8 @@ function is_gate_launch(s,   w, raw) {
   if (ENVIRON["ff_exit_code_any_launch"] == "1") {
     # 既に前のゲートの rc を変数へ捕獲して保持中（g_state == 2）で、この行が exit 以外でその変数を
     # 消費しないログ要約・表示区間（`grep ... | grep -v ... | tail -8` / `sed` / `ls` / `tail > file` 等）は
-    # 新規ゲート起動に数えない。後続の独立した検査（`npm test` / `pnpm build` 等）は引き続き追跡し、
+    # 新規ゲート起動に数えない。後続の独立した検査（`npm test` / `pnpm build` 等）は引き続き追跡し
+    # （本文が終了コードを返していると言い切れるときは bg_propagates が先に外す）、
     # 末尾の `exit $rc` を落とせば元のゲート行が単位終端で gate-exit-dropped になる（Issue `#2907` / `#2839`）
     if (skip_other_launch && is_log_summary_seg(s)) return is_named_gate(s)
     w = s
@@ -834,6 +838,7 @@ function var_event(line, var, from_pos, no_recapture,   m0, m1, i, n, c, k, st, 
   return ow ? 2 : 0
 }
 function track_gate(line, start, m, swallowed,   m1, segs, seps, spos, n, n0, i, gi, last, last1, seg1_first, v, only_and, t, ev, q) {
+  if (bg_body_ok) return
   if (ENVIRON["ff_exit_code_any_launch"] != "1" && g_state == 0 && g_pvar == "" && consumer_gate_n == 0 && index(m, "run-all.sh") == 0) return
   m1 = line_m1
   n0 = split_segments(m, segs, seps, spos)
@@ -992,7 +997,158 @@ function pipe_and_chain(m,   segs, seps, spos, n, i, d, hit) {
   }
   return hit
 }
+# ── 背景実行の本文が終了コードを返しているかの先読み（Issue `#3322`）────────────────
+# 背景実行では名簿外の語もすべて起動に数えるので、ゲートの前の `node -v` や、`rc=$?` と `exit $rc` の
+# 間の `date` が主体になり、終了コードを返している本文まで止まっていた。知らない語を例外の一覧へ足しても
+# 次の語で同じ誤りが出るので、本文（単位）を先に 1 回読み、下をすべて字面から言えるときだけ
+# gate-exit-swallowed / gate-exit-dropped を出さない（bg_propagates）。1 つでも言えなければ、
+# 従来の判定（知らない語も起動に数える）をそのまま当てる。変わるのは「止める → 通す」の向きだけ。
+#   - 最後の文が `exit $V`（引用符と `${V}` を含む）で、その前の区切りが `;` か改行
+#   - 記録に残す起動（bg_is_logged）の終了コードが、どれも `V=$?` へ直後に渡るか、`|| exit N`（N は 0 以外）で
+#     外へ出る。前の起動の終了コードを落とした本文と、間に別のコマンドを挟んでから `$?` を読む本文は
+#     従来の判定へ回る
+#   - 記録に残していないゲート（`npm test` をそのまま起動）は、直後に `V=$?` で受けていて、前にほかの起動が
+#     無いときだけ同じに扱う。`npm run lint` ⏎ `npm test` と `date` ⏎ `npm test` は字面で区別できない
+#   - V は 1 回だけ受け、その後に書き換えない（代入の組み込みと読み込みも置かない）。`$?` をほかの場所で読まない
+#   - ブロック・サブシェル・関数・`!`・trap・eval・exec・背景化が無く、途中で 0 を返しうる `exit` が無い
+# 判定は**落とされる側**の性質で行う（奪う側のコマンド名では選ばない）。
+# 既知の限界: 名簿にも宣言にも無く、出力をファイルへ向けていない検査（`npm test > log` の前の
+# `npm run lint` や、`rc=$?` の後の `npm run e2e`）の失敗は、本文がゲートの終了コードを返していれば
+# 止めない。`node -v` と字面で区別できないため。止めたい検査は FF_EXIT_CODE_GUARD_GATES で宣言する。
+#
+# 記録に残す起動か: 名簿・宣言のゲート、出力をファイルへ向けた起動、heredoc を入力に取る起動、tee。
+# 準備の区間（is_prep_launch）と echo / printf / `: > f` は、従来の判定でも終了コードの主体にしないので除く。
+function bg_is_logged(s,   k, arr, i, t) {
+  k = split(s, arr, "[|]")
+  for (i = 1; i <= k; i++) if (is_named_gate(arr[i]) || (i > 1 && bg_has_tee(arr[i]))) return 1
+  # heredoc は、中身をファイルへ書くだけの cat / tee に限って準備とみなす（`bash -s > log <<EOF` は検査でありうる）
+  if (k == 1 && (bg_word(s) ~ /^(echo|printf|:|true)$/ || (is_prep_launch(s) && (!index(s, "<<") || bg_word(s) ~ /^(cat|tee)$/)))) return 0
+  # 知らないラッパ越し（`caffeinate -i bash tests/run-all.sh`）は is_named_gate に当たらないので、名前が出て
+  # くれば起動とみなす。代入（`R=tests/run-all.sh`）も含める — 後ろの `bash $R` には名前が現れない
+  if (bg_names_gate(s) || bg_word(s) == "tee") return 1
+  t = s; gsub(/<<</, "", t)
+  return (index(t, "<<") > 0 || bg_file_redirs(t) > 0)
+}
+function bg_has_tee(s) { return (s ~ /(^|[^A-Za-z0-9_-])tee([^A-Za-z0-9_-]|$)/) }
+# 区間（パイプの段）のコマンドの語。前置きは起動の判定と同じ strip_prefix で剥がす。
+function bg_word(s,   w) {
+  sub(/^[[:space:]]*&?[[:space:]]*/, "", s)
+  w = strip_prefix(s)
+  sub(/[[:space:]].*$/, "", w); sub(/^.*\//, "", w)
+  return w
+}
+# 出力をファイルへ向ける `>` の数。fd の複製（`2>&1`）と標準エラー出力を捨てる `2>/dev/null` は数えない。
+function bg_file_redirs(s) {
+  s = s " "  # 向け先の語の全体が fd のときだけ落とす（`>&2026-12-22.log` はファイル）
+  while (match(s, /[0-9]*>&([0-9]+-?|-)[[:space:];|&<>()"\047`]/)) s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH - 1)
+  gsub(/2>>?[[:space:]]*\/dev\/null/, "", s)
+  return gsub(/>/, "", s)
+}
+# 名簿・宣言のゲートの名前が出てくるか（起動かどうかは問わない）。
+function bg_names_gate(s,   i, at, t) {
+  if (s ~ /run-all\.sh([^A-Za-z0-9_.-]|$)/) return 1
+  gsub(/[ \t]+/, " ", s)
+  for (i = 1; i <= consumer_gate_n; i++) {
+    for (t = s; (at = index(t, consumer_gates[i])) > 0; t = substr(t, at + 1))
+      if (substr(t, at + length(consumer_gates[i]), 1) !~ /[A-Za-z0-9_.:-]/) return 1
+  }
+  return 0
+}
+# 引用符や置換の中（伏せた版 s では見えない所）に、名簿・宣言のゲートかファイルへの出力があるか。
+# `out=$(bash tests/run-all.sh)` / `bash -c "npm test > log"` を、知らない語として見過ごさないため。
+# 実行されない echo / printf の文字列は、置換を含むか、パイプの先（`echo … | bash`）へ渡るときだけ見る。
+function bg_hides_gate(raw, s) {
+  if (s ~ /^[[:space:]]*(echo|printf)([[:space:]]|$)/ && !index(s, "|") && raw !~ /[$]\(|`/) return 0
+  # 引用符の外のバッククォートは伏せた版にも残るので、ここで落とす（対にならないものは言い切れない）
+  gsub(/`[^`]*`/, "_", s)
+  if (index(s, "`")) return 1
+  if (bg_has_tee(raw) && !bg_has_tee(s)) return 1
+  return (bg_file_redirs(raw) > bg_file_redirs(s) || (bg_names_gate(raw) && !bg_names_gate(s)))
+}
+# 先読みの 1 論理行分を区間へ割って溜める。行の終わりは `;` と同じ区切りとして扱う。
+function bg_collect(line,   m, m1, segs, seps, spos, n, i, j, k, arr, w, at, raw) {
+  m = strip_subst(mask(line)); m1 = strip_subst(mask(line, 1))
+  sub(/[[:space:]]*;[[:space:]]*$/, "", m)
+  w = m; gsub(/[$][{][^}]*[}]/, "_", w)
+  if (w ~ /[(){}]/ || index(line, "((")) bg_unsure = 1
+  n = split_segments(m, segs, seps, spos)
+  for (i = 1; i <= n; i++) {
+    bg_n++
+    bg_seg[bg_n] = segs[i]; bg_sep[bg_n] = (i < n) ? seps[i] : ";"
+    bg_seg1[bg_n] = substr(m1, spos[i], length(segs[i]))
+    bg_raw[bg_n] = substr(line, spos[i], length(segs[i]))
+    if (segs[i] ~ /^[[:space:]]*$/ || bg_sep[bg_n] == "&") bg_unsure = 1
+    k = split(segs[i], arr, "[|]"); at = 1
+    for (j = 1; j <= k; j++) {
+      raw = substr(bg_raw[bg_n], at, length(arr[j])); at += length(arr[j]) + 1
+      # `"exit" 0` / `\exit 0` も exit として動くので、引用符を外した綴りでも見る
+      if (gsub(/[$]?["\047\\]/, "", raw) && bg_word(raw) == "exit" && bg_word(arr[j]) != "exit") bg_unsure = 1
+      w = bg_word(raw) " " bg_word(arr[j])
+      # coproc の綴りは has_blk_mark と同じ理由で文字クラスにする
+      if (w ~ /(^| )(!|if|then|else|elif|fi|for|while|until|select|do|done|case|esac|function|copro[c]|trap|eval|exec|return|alias|enable|builtin)( |$)/) bg_unsure = 1
+    }
+  }
+}
+function bg_propagates(   i, j, v, cap, re, unk) {
+  if (bg_unsure) return 0
+  v = bg_seg1[bg_n]
+  if (v !~ /^[[:space:]]*exit[[:space:]]+\.?[$]([A-Za-z][A-Za-z0-9_]*|[{][A-Za-z][A-Za-z0-9_]*[}])\.?[[:space:]]*$/) return 0
+  if (bg_sep[bg_n - 1] != ";") return 0
+  sub(/^[^$]*[$][{]?/, "", v); sub(/[^A-Za-z0-9_].*$/, "", v)
+  cap = 0; unk = 0
+  skip_other_launch = 0  # is_gate_launch の g_state == 2 の読み飛ばしは使わない
+  re = "^[[:space:]]*" v "=\\.?[$][?]\\.?[[:space:]]*$"
+  for (i = 1; i < bg_n; i++) {
+    if (bg_seg[i] ~ /(^|[[:space:]|])exit([[:space:]]|$)/ && !(i > 1 && bg_sep[i - 1] == "||" && is_nonzero_exit_literal(bg_seg[i]))) return 0
+    if (bg_hides_gate(bg_raw[i], bg_seg[i])) return 0
+    line_subst = (bg_raw[i] ~ /[$]\(|`/)  # 置換を含む代入（`out=$(npm test)`）は起動に数える
+    if (!bg_is_logged(bg_seg[i])) {
+      # ログへ向けていない起動は、直後に V で受けていて、前にほかの起動が無いときだけ主体と言い切れる
+      # （`npm test; date; rc=$?` と `date; npm test; rc=$?` は字面で区別できない）
+      if (bg_sep[i] != ";" || bg_seg1[i + 1] !~ re) { if (is_gate_launch(bg_seg[i]) && !is_prep_launch(bg_seg[i])) unk = 1; continue }
+      if (unk) return 0
+    }
+    if (index(bg_seg[i], "|")) return 0
+    for (j = i; j > 1 && bg_sep[j - 1] == "&&"; j--) { }
+    if (j > 1 && bg_sep[j - 1] == "||") return 0
+    for (j = i; bg_sep[j] == "&&"; j++) { }
+    if (bg_sep[j] == "||" && is_nonzero_exit_literal(bg_seg[j + 1])) continue
+    if (bg_sep[j] != ";" || bg_seg1[j + 1] !~ re) return 0
+    cap = j + 1
+  }
+  if (!cap) return 0
+  re = "[$][{]" v "[}]|[$]" v "([^A-Za-z0-9_]|$)"
+  for (i = 1; i < bg_n; i++) {
+    if (i != cap && bg_seg1[i] ~ /[$]([?]|[{][?][}])/) return 0
+    if (i == cap) continue
+    # 受けた後の読み込みと代入の組み込みは、書き込む先の名前を字面から決められない（`export "$t=0"`）
+    if (i > cap && bg_word(bg_seg[i]) ~ /^(source|\.|export|declare|typeset|local|readonly|unset|let|read|mapfile|readarray|getopts)$/) return 0
+    if (i > cap && bg_seg[i] ~ /^[[:space:]]*printf[[:space:]].*-v/) return 0
+    j = bg_raw[i]; gsub(re, " ", j)
+    # 受ける前の `rc=0` は書き換えではない。名前を値に持つ形（`declare -n ref=rc` の後の `ref=0`）は言い切れない
+    if (i < cap) gsub(v "=", " ", j)
+    # `echo "rc=$rc"` / `printf 'rc=%s' "$rc"` の文字列は書き換えではない。パイプ（zsh の `echo 0 | read rc`）と
+    # 展開（`${rc::=0}`）を含む形は除かない。printf は名前を引数に取る形（`printf %n rc`）で書き換えられる
+    if (!index(bg_seg[i], "|") && j !~ /[$][{(\[]|`/) {
+      if (bg_seg[i] ~ /^[[:space:]]*echo([[:space:]]|$)/) continue
+      if (bg_seg[i] ~ /^[[:space:]]*printf[[:space:]]/) gsub(v "=", " ", j)
+    }
+    if (j ~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)")) return 0
+  }
+  return 1
+}
+# 背景実行の 1 単位: 先読みで bg_body_ok を決めてから、溜めた行を従来の走査へ流す。
+function bg_run(   i) {
+  if (bg_ln == 0) return
+  bg_n = 0; bg_unsure = 0; bg_body_ok = 0; bg_peek = 1
+  for (i = 1; i <= bg_ln; i++) feed(bg_line[i], i)
+  unit_close(); bg_peek = 0
+  bg_body_ok = bg_propagates()
+  for (i = 1; i <= bg_ln; i++) feed(bg_line[i], i)
+  unit_close(); bg_ln = 0; bg_body_ok = 0
+}
 function analyze(line, start,   m, m1, k, arr, segs, seps, spos, n0, i, hit, swallowed, blk_before, if_before, non_exit_consume, seg1_i, w_i, re_g) {
+  if (bg_peek) { bg_collect(line); return }
   if (index(line, "PIPESTATUS") && mask(line, 1) ~ /\$\{?PIPESTATUS/) print start ":pipestatus:" line
   # 背景実行の起動判定がコマンド置換の代入を見分けるため（is_gate_launch）。伏せた版では `$(` と
   # 二重引用符の中のバッククォートが消えるので生の行で見る（単一引用符の中も数える過大近似 =
@@ -1030,6 +1186,7 @@ function analyze(line, start,   m, m1, k, arr, segs, seps, spos, n0, i, hit, swa
   # ゲート起動を含む論理行が診断・出力整形で終端していると、その**プロセスの終了コード**が
   # ゲートの成否を運ばない。区間が 2 つ以上あるときだけ見る（単体起動は正しい形）。
   swallowed = gate_swallowed(line, m, m1, blk_before, if_before)
+  if (bg_body_ok) swallowed = 0
   if (swallowed) print start ":gate-exit-swallowed:" line
   # pipefail の状態は毎行更新する（gate-exit-swallowed の行でも宣言は後続行へ効く）
   if (pipe_and_chain(m) && !swallowed) print start ":pipe-and-chain:" line
@@ -1158,8 +1315,9 @@ BEGIN {
     if (prefix != "") consumer_gates[++consumer_gate_n] = prefix
   }
 }
-FNR == 1 { unit_close(); buf = ""; prev_pipe = 0; in_block = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0; if_depth = 0 }
+FNR == 1 { bg_run(); unit_close(); buf = ""; prev_pipe = 0; in_block = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0; if_depth = 0 }
 { sub(/\r$/, "") }
+mode != "md" && ENVIRON["ff_exit_code_any_launch"] == "1" { bg_line[++bg_ln] = $0; next }
 mode != "md" { feed($0, FNR); next }
 in_block == 0 {
   if ($0 ~ /^[[:space:]]*(```|~~~)/) {
@@ -1187,7 +1345,7 @@ in_block == 0 {
   if (is_bash == 0) next
   feed($0, FNR)
 }
-END { unit_close() }
+END { bg_run(); unit_close() }
 '
 
 _ff_exit_code_awk() {

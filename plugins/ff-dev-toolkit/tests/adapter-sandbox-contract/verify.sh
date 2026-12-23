@@ -451,6 +451,7 @@ HELP
 build_isolate_env MULTI_AGENT_MODEL_CLAUDE_CODE "$ADAPTERS_DIR"/*.sh
 
 mkdir -p "$WORK/argv" "$WORK/grok-home-empty" "$WORK/staging" "$WORK/codex" "$WORK/home"
+printf 'diff --git a/stub.txt b/stub.txt\n--- a/stub.txt\n+++ b/stub.txt\n@@ -1 +1 @@\n-old\n+new\n' > "$WORK/stub.diff"
 
 # run_adapter <cli> <task-type> [staging|inline]
 # argv を "$WORK/argv" 以下に記録する。アダプタの終了コードは見ない — grok は
@@ -478,6 +479,9 @@ run_adapter() {
     output_args+=(--inline-output)
   else
     output_args+=(--staging-dir "$WORK/staging")
+  fi
+  if [ "$task" = "review" ]; then
+    output_args+=(--diff-file "$WORK/stub.diff")
   fi
   ADAPTER_RC=0
   run_isolated \

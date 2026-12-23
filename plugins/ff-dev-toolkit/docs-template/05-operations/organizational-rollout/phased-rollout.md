@@ -1,10 +1,10 @@
 ---
 title: "Phased Rollout Guide"
-version: "1.0.1"
+version: "1.0.2"
 status: "draft"
 owner: "@your-github-handle"
 created: "2026-05-06"
-updated: "2026-09-26"
+updated: "2026-12-22"
 changeImpact: "low"
 ---
 
@@ -39,7 +39,7 @@ changeImpact: "low"
    - プロジェクト名・ターゲットユーザー・主要機能（5 行以内で十分）
    - 採用済み技術スタック（言語・FW・DB）
    - 既知の禁止事項（Magic number 禁止 等の明確なルールがあれば追記）
-3. **AI ツールに参照させる**: `CLAUDE.md` / `.github/copilot-instructions.md` / `.cursor/rules` のいずれかに `MASTER.md を最初に読むこと` を 1 行追加。
+3. **AI ツールに参照させる**: `AGENTS.md` に `MASTER.md を最初に読むこと` を 1 行追加（GitHub Copilot は `.github/copilot-instructions.md`、Cursor は `.cursor/rules` でもよい）。`CLAUDE.md` が既にあるプロジェクトでは、Claude Code は `AGENTS.md` を読まない。内容を `AGENTS.md` へ統合して `CLAUDE.md` を退役するか、`CLAUDE.md` に独立行で `@AGENTS.md` を書く。
 
 ### 完了判定（Definition of Done）
 

@@ -1,11 +1,11 @@
 ---
 title: "MASTER"
-version: "1.12.0"
+version: "1.12.1"
 status: "draft"
 owner: "@your-github-handle"
 created: "YYYY-MM-DD"
-updated: "2026-10-23"
-changeImpact: "medium"
+updated: "2026-12-22"
+changeImpact: "low"
 ---
 
 # AI駆動開発マスタードキュメント
@@ -585,7 +585,7 @@ AI: DEPLOYMENT.md（索引）→ deployment/self-review.md を読み込み
 
 - ルート直下 / 番号付きフォルダ直下の MD: `UPPER_SNAKE_CASE.md`（例: `MASTER.md`, `DEPLOYMENT.md`）
 - サブフォルダ名・サブフォルダ内 MD: `lowercase-with-hyphens(.md)`（例: `deployment/git-workflow.md`）
-- 例外（`README.md`, `CLAUDE.md` 等）・逸脱判断・新規追加チェックリストは SSOT を参照
+- 例外（`README.md`, `AGENTS.md`, `CLAUDE.md` 等）・逸脱判断・新規追加チェックリストは SSOT を参照
 
 ### ファイルサイズの閾値（書籍 第14章準拠）
 
@@ -700,7 +700,7 @@ draft → review → approved
 
 ### 実測の記録先
 
-正本（本書やコア7文書、`CLAUDE.md` 等）に実測の記録（実体数・版の一覧・時刻表・スコープ差の注記など）を書き足すと、レビューのたびに数字・単位・スコープの整合を取り直す面が増え、前巡の修正が次の指摘を生んで収束しなくなる。
+正本（本書やコア7文書、`AGENTS.md` 等）に実測の記録（実体数・版の一覧・時刻表・スコープ差の注記など）を書き足すと、レビューのたびに数字・単位・スコープの整合を取り直す面が増え、前巡の修正が次の指摘を生んで収束しなくなる。
 
 正本に残してよいのは次の範囲までとする。
 
@@ -732,6 +732,10 @@ Changelog エントリには以下のカテゴリを使用する（[Keep a Chang
 - [ ] 定数の配置が層責務に沿っている（Domain/Application/Infrastructure）
 
 ## Changelog
+
+### [1.12.1] - 2026-12-22
+
+- 「実測の記録先」が挙げる正本の例とファイル名の例外の短縮表記に、共通入口の `AGENTS.md` を反映した。
 
 ### [1.12.0] - 2026-10-23
 

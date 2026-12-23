@@ -50,3 +50,39 @@ fire-failfast-if-body-pipe.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-de
 fire-post-rc-second-gate.txt	gate-exit-dropped	zero	pnpm build > /tmp/build.log 2>&1
 fire-heredoc-check-no-redir.txt	gate-exit-dropped	zero	bash -s <<'EOF'
 fire-post-rc-echo-cond-gate.txt	gate-exit-swallowed	zero	echo "EXIT=$rc"; [ "$rc" -eq 0 ] && npm run e2e > /tmp/e2e.log 2>&1; echo "done"
+fire-3322-two-logged-gates.txt	gate-exit-dropped	zero	npm run lint > /tmp/lint.log 2>&1
+fire-3322-captured-then-lost.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-subst-gate.txt	gate-exit-dropped	zero	out=$(bash plugins/ff-dev-toolkit/tests/run-all.sh 2>&1)
+fire-3322-backtick-gate.txt	gate-exit-dropped	zero	out=`bash plugins/ff-dev-toolkit/tests/run-all.sh`
+fire-3322-quoted-redirect.txt	gate-exit-dropped	zero	bash -c "npm run e2e > /tmp/e2e.log 2>&1"
+fire-3322-wrapped-gate-lost.txt	gate-exit-dropped	zero	caffeinate -i bash plugins/ff-dev-toolkit/tests/run-all.sh
+fire-3322-tee-check.txt	gate-exit-swallowed	zero	npm run lint | tee /tmp/lint.log
+fire-3322-heredoc-pipe.txt	gate-exit-swallowed	zero	cat <<'EOF' | bash -s
+fire-3322-read-overwrite.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; read -r rc < /tmp/zero; exit $rc
+fire-3322-arith-overwrite.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; echo $((rc=0)); exit $rc
+fire-3322-conditional-exit.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat || exit $rc
+fire-3322-background-gate.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-or-exit-zero.txt	gate-exit-swallowed	zero	zorblax --stat || exit 0
+fire-3322-skipped-by-or.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-gate-in-if.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-printf-overwrite.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; printf -v rc 0; exit $rc
+fire-3322-unlogged-check-then-unlogged-gate.txt	gate-exit-dropped	zero	npm run lint
+fire-3322-truncate-after-check.txt	gate-exit-dropped	zero	npm run lint
+fire-3322-pipe-to-log.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-exec-after-capture.txt	gate-exit-swallowed	zero	rc=$?; exec zorblax --stat; exit $rc
+fire-3322-capture-in-if.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-capture-in-subshell.txt	gate-exit-dropped	zero	zorblax --stat
+fire-3322-echo-to-runner.txt	gate-exit-dropped	zero	echo y | bash "$PWD/plugins/ff-dev-toolkit/tests/run-all.sh"
+fire-3322-quoted-tee.txt	gate-exit-dropped	zero	bash -o pipefail -c 'npm run e2e 2>&1 | tee /tmp/e2e.log'
+fire-3322-tee-behind-sudo.txt	gate-exit-dropped	zero	npm run lint | sudo -u me tee /tmp/lint.log
+fire-3322-heredoc-run-after-capture.txt	gate-exit-dropped	zero	bash -s <<'EOF' > /tmp/step.log
+fire-3322-file-like-fd.txt	gate-exit-dropped	zero	npm run lint >&20261222+lint.log
+fire-3322-gate-in-variable.txt	gate-exit-dropped	zero	bash $RUNNER
+fire-3322-printf-n-overwrite.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; printf "%n" rc; exit $rc
+fire-3322-pipe-to-read.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; echo 0 | read rc; exit $rc
+fire-3322-expansion-overwrite.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; echo "${rc::=0}"; exit $rc
+fire-3322-quoted-exit-zero.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; "exit" 0; exit "$rc"
+fire-3322-indirect-overwrite.txt	gate-exit-dropped	zero	declare -n ref=rc
+fire-3322-tee-alone.txt	gate-exit-dropped	zero	tee /tmp/report.log < /missing/report
+fire-3322-printf-variable-name.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; printf -v "$target" 0; exit $rc
+fire-3322-export-variable-name.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; export "$target=0"; exit $rc

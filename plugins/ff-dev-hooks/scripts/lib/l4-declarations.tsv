@@ -1,0 +1,85 @@
+# L4 宣言（利用者が書く SKIP / ACK）の名簿。鍵の正本はこの 1 ファイルだけ（ADR-087）。
+#
+# 読み手は scripts/lib/l4-declarations.sh（covers の解決）、hooks/check-update.sh（SessionStart の通知）と
+# tests/l4-declarations/verify.sh（名簿と実装・公開文書・試験の隔離の照合）。名簿の外に鍵を書かない。
+#
+# 行の形（タブ区切り 7 列。# 始まりと空行は無視。空の欄は `-` と書く — タブを IFS にした
+# read は連続するタブを 1 つに畳むので、空の欄を空文字にすると後ろの列がずれる）:
+#   key               鍵。小文字のケバブ（^[a-z0-9]+(-[a-z0-9]+)*$）
+#   kind              skip … FF_DEV_TOOLKIT_SKIP=<鍵>[,<鍵>…] に書く鍵（セッション全体で止める）
+#                     ack  … FF_<鍵を大文字・_ 区切りにしたもの>_ACK=1 の型（1 回分だけ通す）
+#                     同じ鍵が skip と ack の両方に現れてよい（(key, kind) の組は一意）
+#   owner             その鍵を読む hook / script（プラグイン root 相対。複数は `,` 区切り）
+#   covers            kind=skip の行だけ: この鍵の SKIP が併せて止める、別の鍵（`,` 区切り）。
+#                     包含は owner の hook / script の中での包含で、別の実行経路
+#                     （例: scripts/multi-agent.sh の巡回上限）には及ばない。同じ鍵の ACK は
+#                     その鍵の SKIP で止まるので covers に書かない
+#   legacy            別名（旧名）を置くときの列。`#2735` で別名を撤去したので、今は全行 `-`
+#   legacy_value_rule kind=skip の行だけ: retired-stop … 旧名を見つけたら（値が空でなければ、0 でも）止める。
+#                     副作用を持つ 4 鍵（auto-update / codex-auto-update / effort-metrics / decision-tree）
+#                     だけに書き、呼び出しは ff_l4_skipped '<鍵>' 'retired-stop' の形にする。それ以外は `-`
+#                     （旧名では止めない。止まった回の停止文の 次の一手 に新しい書き方を添える）
+#   remove_after      別名を読むのをやめる版を置くときの列。別名が無いので、今は全行 `-`
+#
+# 旧名はどこにも書かない。共通関数と SessionStart の通知は、環境にある FF_DEV_TOOLKIT_SKIP_ で始まる
+# 変数の名前から鍵を導いて照合する（接頭辞 FF_DEV_TOOLKIT_SKIP_ と末尾の _GUARD を外し、英大文字を
+# 小文字、_ を - にしたもの。ADR-087 決定 1 の規則の逆）。`all` は置かない。
+key	kind	owner	covers	legacy	legacy_value_rule	remove_after
+agents-md	skip	hooks/check-agents-md.sh	-	-	-	-
+auto-update	skip	hooks/auto-update-marketplace.sh,scripts/antigravity/auto-update.sh	-	-	retired-stop	-
+background-cwd	skip	hooks/guard-background-cwd.sh	-	-	-	-
+branch-name	skip	hooks/guard-branch-name.sh	-	-	-	-
+checkout	skip	hooks/guard-checkout-restore.sh	discard-uncommitted	-	-	-
+codex-auto-update	skip	scripts/lib/multi-agent-codex-update.sh	-	-	retired-stop	-
+commit-identity	skip	scripts/lib/commit-identity-functions.sh	-	-	-	-
+credential-output	skip	hooks/guard-credential-output.sh	-	-	-	-
+decision-tree	skip	hooks/decision-tree.sh	-	-	retired-stop	-
+default-branch-commit	skip	hooks/guard-default-branch-commit.sh	-	-	-	-
+effort-actual	skip	hooks/guard-effort-actual.sh	-	-	-	-
+effort-metrics	skip	hooks/record-effort-wallclock.sh,hooks/record-instruction-bytes.sh,scripts/record-gate-minutes.sh	-	-	retired-stop	-
+exit-code	skip	hooks/guard-exit-code.sh	timeout,unbounded-wait,rg-stdin	-	-	-
+gate-in-flight	skip	hooks/guard-gate-in-flight.sh	-	-	-	-
+issue-assign	skip	hooks/guard-issue-assign.sh	-	-	-	-
+issue-collision	skip	hooks/guard-issue-collision.sh	-	-	-	-
+issue-label	skip	hooks/guard-issue-labels.sh	-	-	-	-
+literal-write	skip	hooks/guard-literal-write.sh	-	-	-	-
+long-gate-background	skip	hooks/guard-long-gate-background.sh	-	-	-	-
+merge-closing	skip	hooks/guard-merge-closing-keyword.sh	-	-	-	-
+merge-wrapper	skip	hooks/guard-merge-wrapper.sh	-	-	-	-
+pr-followup	skip	hooks/guard-pr-followup.sh	pr-draft	-	-	-
+review-in-flight	skip	hooks/guard-review-in-flight.sh	review-lock,review-round	-	-	-
+review-roster-check	skip	hooks/check-review-roster-drift.sh	-	-	-	-
+skill-drift-check	skip	hooks/check-skill-drift.sh	-	-	-	-
+sub-issue-id	skip	hooks/guard-sub-issue-id.sh	-	-	-	-
+update-check	skip	hooks/check-update.sh	-	-	-	-
+wsl-notice	skip	hooks/check-update.sh	-	-	-	-
+wsl-pathconv	skip	hooks/guard-wsl-shell.sh	-	-	-	-
+wsl-shell	skip	hooks/guard-wsl-shell.sh	wsl-pathconv	-	-	-
+zsh-expansion	skip	hooks/guard-zsh-glob.sh,tests/lib/zsh-expansion-guard.sh	-	-	-	-
+zsh-glob	skip	hooks/guard-zsh-glob.sh	zsh-expansion	-	-	-
+branch-name	ack	hooks/guard-branch-name.sh	-	-	-	-
+credential-output	ack	hooks/guard-credential-output.sh	-	-	-	-
+default-branch-commit	ack	hooks/guard-default-branch-commit.sh	-	-	-	-
+discard-uncommitted	ack	hooks/guard-checkout-restore.sh	-	-	-	-
+effort-actual	ack	hooks/guard-effort-actual.sh	-	-	-	-
+exit-code	ack	hooks/guard-exit-code.sh	-	-	-	-
+gate-in-flight	ack	hooks/guard-gate-in-flight.sh	-	-	-	-
+issue-assign	ack	hooks/guard-issue-assign.sh	-	-	-	-
+issue-collision	ack	hooks/guard-issue-collision.sh	-	-	-	-
+issue-label	ack	hooks/guard-issue-labels.sh	-	-	-	-
+literal-write	ack	hooks/guard-literal-write.sh	-	-	-	-
+long-gate-background	ack	hooks/guard-long-gate-background.sh	-	-	-	-
+merge-closing	ack	hooks/guard-merge-closing-keyword.sh	-	-	-	-
+merge-wrapper	ack	hooks/guard-merge-wrapper.sh	-	-	-	-
+pr-draft	ack	hooks/guard-pr-followup.sh	-	-	-	-
+review-lock	ack	hooks/guard-review-in-flight.sh	-	-	-	-
+review-round	ack	hooks/guard-review-in-flight.sh,tests/lib/review-round-counter.sh,scripts/multi-agent.sh,scripts/multi-review.sh	-	-	-	-
+rg-stdin	ack	hooks/guard-exit-code.sh	-	-	-	-
+shell-save	ack	hooks/guard-shell-save.sh	-	-	-	-
+sub-issue-id	ack	hooks/guard-sub-issue-id.sh	-	-	-	-
+timeout	ack	hooks/guard-exit-code.sh	-	-	-	-
+unbounded-wait	ack	hooks/guard-exit-code.sh	-	-	-	-
+wsl-pathconv	ack	hooks/guard-wsl-shell.sh	-	-	-	-
+wsl-shell	ack	hooks/guard-wsl-shell.sh	-	-	-	-
+zsh-expansion	ack	hooks/guard-zsh-glob.sh,tests/lib/zsh-expansion-guard.sh	-	-	-	-
+zsh-glob	ack	hooks/guard-zsh-glob.sh,tests/lib/zsh-expansion-guard.sh	-	-	-	-

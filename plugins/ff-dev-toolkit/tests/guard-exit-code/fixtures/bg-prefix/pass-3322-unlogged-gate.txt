@@ -1,0 +1,2 @@
+pnpm ci:local
+rc=$?; echo "EXIT=$rc"; git rev-parse HEAD; date; exit $rc

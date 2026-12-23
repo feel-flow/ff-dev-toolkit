@@ -354,6 +354,18 @@ env_branch_check() {
           *) continue ;;
         esac ;;
     esac
+    # plugins/ff-dev-hooks/ 配下のうち正本（${prefix} 配下の同名相対パス）と
+    # byte-identical な派生ミラーだけは除外する（正本が同じ走査対象なので fail-open にならない。
+    # 固有ファイルや改変ファイルは従来どおり検査する）。
+    case "$file" in
+      "${sprefix}ff-dev-hooks/"*)
+        _hk_rel="${file#"${sprefix}ff-dev-hooks/"}"
+        _orig_file="$top/${prefix}${_hk_rel}"
+        if [ -f "$_orig_file" ] && [ ! -L "$_orig_file" ] && cmp -s "$top/$file" "$_orig_file"; then
+          continue
+        fi
+        ;;
+    esac
     files+=("$top/$file")
     scanned=$((scanned + 1))
     case "$file" in

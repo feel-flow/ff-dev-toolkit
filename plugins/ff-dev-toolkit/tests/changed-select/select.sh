@@ -432,12 +432,30 @@ cmd_check() {
       while ((getline tp < ENVIRON["FF_CHG_TRACKED_LIST"]) > 0) {
         if (tp == "") continue
         TRACKED[tp] = 1
+        TLIST[++NTRACKED] = tp
+      }
+      # 2 パス目でファジー索引（basename 一意性・接尾辞照合）を構築する。
+      # plugins/ff-dev-hooks/ 配下のうち純粋な正本ミラーファイル（固有・派生差分の
+      # README.md / plugin.json / hooks.codex.json / compat.json 等を除く）だけを、
+      # 他 suite の接尾辞照合・basename 一意性を壊さないようファジー索引から外す
+      # （TRACKED と明示宣言 /plugins/ff-dev-hooks/ は従来どおり全件対象）。
+      for (ti = 1; ti <= NTRACKED; ti++) {
+        tp = TLIST[ti]
+        if (prefix != "" && index(tp, "plugins/ff-dev-hooks/") == 1) {
+          hrel = substr(tp, length("plugins/ff-dev-hooks/") + 1)
+          if (hrel != "README.md" && hrel != ".claude-plugin/plugin.json" \
+              && hrel != ".codex-plugin/plugin.json" && hrel != "hooks/hooks.codex.json" \
+              && hrel != "compat.json" && hrel != "hooks/check-codex-hooks-compat.sh" \
+              && hrel != "hooks/issue-labels-data.tsv") {
+            orig = prefix hrel
+            if (orig in TRACKED) continue
+          }
+        }
         bn = tp; sub(/.*\//, "", bn)
         BASECOUNT[bn]++; BASEPATH[bn] = tp
         # 同名ファイル（変数のディレクトリに続くファイル名の解決に使う。プラグインの中を先に見る）
         if (substr(tp, 1, length(prefix)) == prefix) { PBN[bn]++; PBP[bn, PBN[bn]] = tp }
         RBP[bn, BASECOUNT[bn]] = tp
-        NTRACKED++
         # 成分の境界で切った接尾辞（`/` を 1 つ以上含むもの）→ パスの索引
         suf = tp
         while ((j = index(suf, "/")) > 0) {

@@ -670,8 +670,10 @@ while IFS= read -r external_name; do
 done <<< "$MARKET_EXTERNAL_GH_NAMES"
 
 # skills/ を持たないプラグインの明示除外リスト（"理由" 付きで追加する）。
-# 現状は marketplace.json 掲載の全 9 プラグインが skills/ を持つため空。
-NO_SKILLS_PLUGINS=()
+# ff-dev-hooks は Codex CLI 向けの独立フックプラグイン（skills/ を持たず hooks のみ配布。ADR-102）。
+NO_SKILLS_PLUGINS=(
+  "ff-dev-hooks"
+)
 
 # $SKILL_FILES から実際に走査されたプラグイン名の集合を作る（bash 3.2 に連想配列が
 # 無いため、改行区切り文字列 + case 前方一致で「含まれるか」を照合する）。

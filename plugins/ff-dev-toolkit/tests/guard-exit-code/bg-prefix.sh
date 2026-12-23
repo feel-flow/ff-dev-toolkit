@@ -20,7 +20,17 @@
 #       （`bash …/run-all.sh`）なら素の exit_code_scan とも一致する（same）。名簿外のゲート
 #       （wsl.exe 経由・multi-review.sh・npm test）は、背景実行だけが名簿外の起動も主体にする設計
 #       （Issue `#2540`）なので素の exit_code_scan は 0 件のまま（zero）— 差は恒久的なもので、AC の回避ではない
+#   BG. FF_EXIT_CODE_GUARD_GATES で宣言した検査は、出力をファイルへ向けていなくても落とせば止める（Issue `#3322`）
 #   BM. 変異検出: 背景実行の判定を元に戻すと BP / BF が赤になる
+#
+# Issue `#3322`: 検出器の語彙に無い行（`git rev-parse HEAD` / `node -v` / 架空の zorblax など）が前後にあっても、
+# 記録に残した起動の終了コードを直後に受けて末尾の `exit $rc` で返している本文は止めない。pass-3322-real-oneline.txt は
+# 導入先で止められた本文の形（パスは匿名化）、pass-3322-unlogged-check.txt は既知の限界（出力をファイルへ向けず、
+# 宣言もしていない検査の失敗は、本文がゲートの終了コードを返していれば止めない）を決めごととして固定する
+# （検査がゲートの後ろに来る形は pass-3322-unlogged-check-after.txt。宣言した検査を止めることは BG が見る）。fire-3322-*.txt は
+# この緩和で開きうる偽の緑（別の検査の終了コードを落とす・置換や引用符の中にゲートを隠す・受けた後に書き換える・
+# 条件つきの exit・背景化・引用符や変数で綴ったゲートなど）で、名指す行は従来どおり（知らない語が前にあれば、その行を名指すことがある）。
+# 1 語ずつの組み合わせは prefix-invariance.sh の PU / PN が持つ。
 #
 # 空振り検出: fixture の集合が空（ディレクトリが無い・pass が 11 件未満・expect.tsv の行が fire-*.txt の
 # 数と合わない）なら赤。OBS 4 件と Count 4 の 2 本が pass の集合に無ければ赤。
@@ -221,6 +231,23 @@ while IFS="$(printf '\t')" read -r name tag st line; do
   esac
 done <"$FIXTURES/expect.tsv"
 
+echo "bg-prefix: BG — FF_EXIT_CODE_GUARD_GATES で宣言した検査は、出力をファイルへ向けていなくても落とせば止める"
+declared_expect() { # <名> <宣言> <期待する検出（空 = 止めない）> <本文>
+  local got
+  printf '%s\n' "$4" >"$TEST_TMP/declared.txt"
+  got="$(export FF_EXIT_CODE_GUARD_GATES="$2"; scan_first "$TEST_TMP/declared.txt" bg)"
+  if [ "$got" = "$3" ]; then ok "$1"; else bad "$1: 検出が違う: [$got]（期待 [$3]）"; fi
+}
+BG_TAIL='npm test > /tmp/test.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc'
+declared_expect "宣言の無い検査は、後ろのゲートを返していれば止めない（既知の限界）" "" "" "npm run lint
+$BG_TAIL"
+declared_expect "同じ検査を宣言すると止める" "npm run lint" "gate-exit-dropped	npm run lint" "npm run lint
+$BG_TAIL"
+declared_expect "引用符の中の宣言は、先に名前の似た語があっても見つける" "npm run lint" \
+  'gate-exit-dropped	bash -c "npm run lint:list && npm run lint"' "bash -c \"npm run lint:list && npm run lint\"
+$BG_TAIL"
+
 echo "bg-prefix: BM — 背景実行の判定を元に戻す変異で赤になる"
 make_tree() { # <dir>
   mkdir -p "$1/hooks" "$1/tests/lib"
@@ -229,11 +256,16 @@ make_tree() { # <dir>
     "$PLUGIN_ROOT/tests/lib/exit-code-rewrite.sh" "$PLUGIN_ROOT/tests/lib/git-write-chain-scan.sh" \
     "$PLUGIN_ROOT/tests/lib/rg-stdin-scan.sh" "$1/tests/lib/"
 }
+# BM1〜BM33 は行ごとの規則を単独で測る。返している本文は先読み（bg_propagates。Issue `#3322`）も通すので、
+# 規則を外しても反転しない。先読みを切ったコピーを土台にする（先読み自体の変異は末尾の BM34 以降）
+NO_PEEK="$TEST_TMP/no-peek.sh"
+awk '$0 == "  bg_body_ok = bg_propagates()" { print "  bg_body_ok = 0"; next } { print }' "$DETECTOR" >"$NO_PEEK"
+if cmp -s "$DETECTOR" "$NO_PEEK"; then bad "先読みを切る置換が当たっていない（bg_run の代入行が awk に一致しない）"; fi
 # 変異を当てたコピーを作る。awk の変換が検出器を 1 行も変えなければ「当たっていない」で赤にする。
 make_mutant() { # <dir> <awk program>
   make_tree "$1"
-  awk "$2" "$DETECTOR" >"$1/tests/lib/exit-code-guard.sh"
-  if cmp -s "$DETECTOR" "$1/tests/lib/exit-code-guard.sh"; then
+  awk "$2" "$NO_PEEK" >"$1/tests/lib/exit-code-guard.sh"
+  if cmp -s "$NO_PEEK" "$1/tests/lib/exit-code-guard.sh"; then
     bad "変異 ${1##*/} が当たっていない（検出器の対象の行が awk に一致しない）"
     return 1
   fi
@@ -471,6 +503,105 @@ bm_2907_expect bm32 'index($0, "if (index(t, \"<<\") && !is_named_gate(s) && has
 bm_2907_expect bm33 'index($0, "if (skip_other_launch && is_log_summary_seg(s)) return is_named_gate(s)") { next } { print }' \
   "pass-post-rc-grep-pipe.txt" "" \
   "rc 保持中のログ要約スキップを無効にすると、grep | grep -v | tail の 1 件だけが deny へ倒れる"
+# BM34〜BM58: 先読み（bg_propagates。Issue `#3322`）の条件を外す（BM43 は言い切れない構文をまとめて外す）。検出器の判定を直接見て、
+# pass-3322-* と fire-*（全件）の反転の集合を照合する（hook と検出器の一致は BP / BF が見ている）
+peek_expect() { # <名> <変異の awk> <期待する反転> <成立時の説明>
+  local det="$TEST_TMP/$1.sh" f n v got="" rc
+  awk "$2" "$DETECTOR" >"$det"
+  if cmp -s "$DETECTOR" "$det"; then bad "変異 $1 が当たっていない（検出器の対象の行が awk に一致しない）"; return 0; fi
+  for f in "$FIXTURES"/pass-3322-*.txt "$FIXTURES"/fire-*.txt; do
+    n="${f##*/}"; n="${n%.txt}"
+    rc=0
+    v="$(
+      # shellcheck source=../lib/exit-code-guard.sh
+      . "$det"
+      export ff_exit_code_any_launch=1
+      exit_code_scan <"$f" 2>/dev/null
+    )" || rc=$?
+    if [ "$rc" -ne 0 ]; then bad "${1}: ${n} の走査が失敗した（rc=${rc}）"; return 0; fi
+    case "$n" in
+      pass-*) if [ -n "$v" ]; then got="$got $n"; fi ;;
+      *) if [ -z "$v" ]; then got="$got $n"; fi ;;
+    esac
+  done
+  if [ "${got# }" = "$3" ]; then ok "$1: $4"; else bad "$1: 反転した集合が違う: [${got# }]（期待 [$3]）"; fi
+}
+peek_expect bm34 '$0 == "  bg_body_ok = bg_propagates()" { print "  bg_body_ok = 0"; next } { print }' \
+  "pass-3322-failfast-build pass-3322-rc-init pass-3322-real-oneline pass-3322-script-heredoc pass-3322-tee-script pass-3322-truncate-log pass-3322-unlogged-check-after pass-3322-unlogged-check pass-3322-unlogged-gate pass-3322-wrapped-gate" \
+  "先読みを切ると、知らない語を前後に置いた pass 10 件がすべて deny へ倒れる"
+peek_expect bm35 'index($0, "    if (bg_hides_gate(bg_raw[i], bg_seg[i])) return 0") { next } { print }' \
+  "fire-3322-echo-to-runner fire-3322-quoted-redirect fire-3322-quoted-tee fire-3322-subst-gate" \
+  "引用符と置換の中を見ないと、名簿のゲート・ファイルへの出力・tee を隠した 4 件が素通しになる（素のバッククォートは伏せられないので BM36 の規則でも止まる）"
+peek_expect bm36 'index($0, "  if (bg_names_gate(s) || ") { sub(/bg_names_gate\(s\) [|][|] /, ""); print; next } { print }' \
+  "fire-3322-gate-in-variable fire-3322-wrapped-gate-lost" \
+  "名簿のゲートの名前を見ないと、知らないラッパ越しの起動と、名前を変数へ入れた起動の 2 件だけが素通しになる"
+peek_expect bm37 'index($0, " || (i > 1 && bg_has_tee(arr[i]))) return 1") { sub(/ [|][|] [(]i > 1 .*arr\[i\][)][)]/, ""); print; next } { print }' \
+  "fire-3322-tee-behind-sudo fire-3322-tee-check" \
+  "tee を記録に残す起動とみなさないと、パイプで tee へ渡した検査の 2 件だけが素通しになる"
+peek_expect bm38 'index($0, "  return (index(t, \"<<\") > 0 || bg_file_redirs(t) > 0)") { print "  return (bg_file_redirs(t) > 0)"; next } { print }' \
+  "fire-3322-heredoc-pipe fire-heredoc-check-no-redir" \
+  "heredoc を入力に取る起動を見逃すと、その 2 件だけが素通しになる"
+peek_expect bm39 'index($0, "    if (bg_sep[j] != \";\" || bg_seg1[j + 1] !~ re) return 0") { sub(/return 0$/, "continue"); print; next } { print }' \
+  "fire-3322-file-like-fd fire-3322-gate-in-variable fire-3322-heredoc-run-after-capture fire-3322-tee-alone fire-3322-two-logged-gates fire-3322-wrapped-gate-lost fire-heredoc-check-no-redir fire-named-gate-overwritten fire-post-rc-second-gate fire-review-build-after-test fire-review-sed-after-test" \
+  "直後に V で受けていない起動を見逃すと、別の検査の終了コードを落とした 11 件が素通しになる"
+peek_expect bm40 'index($0, "    if (j > 1 && bg_sep[j - 1] == \"||\") return 0") { next } { print }' \
+  "fire-3322-skipped-by-or fire-review-capture-after-cd" \
+  "|| の右辺のゲートを許すと、走らないことがある 2 件だけが素通しになる"
+peek_expect bm41 'index($0, "    if (i != cap && bg_seg1[i] ~ /[$]([?]") { next } { print }' \
+  "fire-review2-test-status-after-cd" \
+  "ほかの場所で \$? を読む本文を許すと、準備の行の後で読む 1 件だけが素通しになる"
+peek_expect bm42 'index($0, "    if (j ~ (\"(^|[^A-Za-z0-9_])\" v ") { next } { print }' \
+  "fire-3322-expansion-overwrite fire-3322-indirect-overwrite fire-3322-pipe-to-read fire-3322-printf-n-overwrite" \
+  "V の名前が出てくる書き換えを見ないと、printf の %n・パイプの先の read・展開での代入・名前の参照の 4 件だけが素通しになる（read と printf -v は BM58 の規則でも止まる）"
+peek_expect bm43 'index($0, "  if (bg_unsure) return 0") { next } { print }' \
+  "fire-3322-capture-in-if fire-3322-capture-in-subshell fire-3322-exec-after-capture fire-3322-quoted-exit-zero fire-review6-bang fire-review7-exit-trap" \
+  "字面から言い切れない構文を見ないと、BM47・BM48・BM55 の 6 件がまとめて素通しになる（背景化は BM39 の規則でも止まる）"
+peek_expect bm44 'index($0, "exit([[:space:]]|$)/ && !(i > 1") { next } { print }' \
+  "fire-3322-or-exit-zero fire-prep-or-exit0" \
+  "途中で 0 を返す exit を許すと、|| exit 0 の 2 件だけが素通しになる"
+peek_expect bm45 '$0 == "  if (bg_sep[bg_n - 1] != \";\") return 0" { next } { print }' \
+  "fire-3322-conditional-exit" \
+  "条件つきの exit \$rc を許すと、その 1 件だけが素通しになる"
+# BM46〜BM58: PR のレビュー（別モデルと、担当を分けた 2 本）が示した偽の緑を止める条件
+peek_expect bm46 '$0 == "    if (index(bg_seg[i], \"|\")) return 0" { next } { print }' \
+  "fire-3322-pipe-to-log" \
+  "ログへ向けたパイプを許すと、終了コードがフィルタのものになる 1 件だけが素通しになる"
+peek_expect bm47 'index($0, "|copro[c]|trap|eval|exec|return|alias|enable|builtin)( |$)/) bg_unsure = 1") { next } { print }' \
+  "fire-3322-capture-in-if fire-3322-exec-after-capture fire-review6-bang fire-review7-exit-trap" \
+  "シェルの制御の語を見ないと、if の中での受け取り・exec での置き換え・先頭の !・trap の 4 件だけが素通しになる"
+peek_expect bm48 'index($0, "  if (w ~ /[(){}]/ || index(line, \"((\")) bg_unsure = 1") { next } { print }' \
+  "fire-3322-capture-in-subshell" \
+  "括弧を見ないと、サブシェルの中で終了コードを受けた 1 件だけが素通しになる（算術での書き換えは BM42 の規則でも止まる）"
+peek_expect bm49 '$0 == "      if (unk) return 0" { next } { print }' \
+  "fire-3322-truncate-after-check fire-3322-unlogged-check-then-unlogged-gate" \
+  "ログへ向けていないゲートの前の知らない起動を許すと、前の検査の失敗を落とした 2 件だけが素通しになる"
+peek_expect bm50 'index($0, "&& !index(s, \"|\") && raw !~ ") { sub(/ && !index\(s, "\|"\)/, ""); print; next } { print }' \
+  "fire-3322-echo-to-runner" \
+  "echo の文字列をパイプの先まで見ないと、echo y | bash \"…/run-all.sh\" の 1 件だけが素通しになる"
+peek_expect bm51 '$0 == "  if (bg_has_tee(raw) && !bg_has_tee(s)) return 1" { next } { print }' \
+  "fire-3322-quoted-tee" \
+  "引用符の中の tee を見ないと、bash -c の中で記録した検査の 1 件だけが素通しになる"
+peek_expect bm52 'index($0, "(is_prep_launch(s) && (!index(s, \"<<\") || ") { sub(/ && \(!index\(s, "<<"\).*$/, "))) return 0"); print; next } { print }' \
+  "fire-3322-heredoc-run-after-capture" \
+  "heredoc の準備を cat / tee に限らないと、受けた後に bash -s で走らせた検査の 1 件だけが素通しになる"
+peek_expect bm53 'index($0, "  while (match(s, /[0-9]*>&([0-9]+-?|-)") { print "  gsub(/[0-9]*>&[0-9-]+/, \"\", s)"; next } { print }' \
+  "fire-3322-file-like-fd" \
+  "数字で始まるファイル名を fd の複製とみなすと、その 1 件だけが素通しになる"
+peek_expect bm54 'index($0, "bg_word(s) ~ /^(echo|printf|:|true)$/") { sub(/[|]:[|]true/, ""); print; next } { print }' \
+  "pass-3322-truncate-log fire-3322-truncate-after-check" \
+  ": > <log> を記録した起動とみなすと、ログを空にする行を前に置いた pass が止まり、直前の検査の失敗を落とした 1 件が素通しになる"
+peek_expect bm55 'index($0, "&& bg_word(raw) == \"exit\" && bg_word(arr[j]) != \"exit\") bg_unsure = 1") { next } { print }' \
+  "fire-3322-quoted-exit-zero" \
+  "引用符で綴った exit を見ないと、途中で 0 を返す 1 件だけが素通しになる"
+peek_expect bm56 'index($0, "  if (bg_names_gate(s) || ") { sub(/ [|][|] bg_word\(s\) == "tee"/, ""); print; next } { print }' \
+  "fire-3322-tee-alone" \
+  "単独で起動した tee を見ないと、入力を読めなかった 1 件だけが素通しになる"
+peek_expect bm57 '$0 == "    if (i == cap) continue" { print "    if (i <= cap) continue"; next } { print }' \
+  "fire-3322-indirect-overwrite" \
+  "受ける前に V の名前を値に持つ行を見ないと、名前の参照（declare -n）越しに書き換える 1 件だけが素通しになる"
+peek_expect bm58 'index($0, "|export|declare|typeset|local|readonly|unset|let|read|mapfile|readarray|getopts)$/) return 0") { next } index($0, "printf[[:space:]].*-v/) return 0") { next } { print }' \
+  "fire-3322-export-variable-name fire-3322-printf-variable-name" \
+  "受けた後の代入の組み込みを見ないと、書き込む先を変数で渡す 2 件だけが素通しになる"
 echo
 if [ "$FAIL" -gt 0 ]; then
   echo "✗ bg-prefix: ${FAIL} 件失敗（成功 ${PASS} 件）" >&2

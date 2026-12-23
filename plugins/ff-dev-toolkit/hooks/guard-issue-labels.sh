@@ -233,7 +233,15 @@ CWD="$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null)"
 [ -d "$CWD" ] || CWD="$(pwd)"
 
 SKILL_MD="${BASH_SOURCE[0]%/*}/../skills/setup-github-labels/SKILL.md"
-[ -f "$SKILL_MD" ] || mcp_skip "ラベル名の正本 skills/setup-github-labels/SKILL.md を読めないため、起票ラベルを検査せずに通しました。"
+LABEL_DATA_TSV="${BASH_SOURCE[0]%/*}/issue-labels-data.tsv"
+USE_LABEL_DATA_TSV=0
+if [ -f "$SKILL_MD" ]; then
+  :
+elif [ -f "$LABEL_DATA_TSV" ] && [ ! -L "$LABEL_DATA_TSV" ]; then
+  USE_LABEL_DATA_TSV=1
+else
+  mcp_skip "ラベル名の正本 skills/setup-github-labels/SKILL.md を読めないため、起票ラベルを検査せずに通しました。"
+fi
 
 # 種別の否定名簿を作るための正本 2 つ（どちらも既存。hook 内へ名前は持たない）。
 # 読めなければ名簿は空のまま = 種別判定を緩める側へ倒す。
@@ -481,7 +489,20 @@ given_labels="$(printf '%s' "$given_labels" | sed 's/^[[:space:]]*//; s/[[:space
 # ---- 4) 軸別表（正本）から系統を引く ------------------------------------------
 # `tests/github-labels-setup/verify.sh` の extract_skill_axis_names と同じ表・同じ
 # トークン文法にスコープし、軸（行頭セル）で絞り込む点だけを足している。
+extract_tsv_kind() { # <kind>
+  LC_ALL=C awk -F '\t' -v want="$1" '$1 == want && NF >= 2 && $2 != "" { print $2 }' "$LABEL_DATA_TSV" 2>/dev/null
+}
+
 extract_axis_labels() { # <軸名>
+  if [ "$USE_LABEL_DATA_TSV" -eq 1 ]; then
+    case "$1" in
+      '優先度') extract_tsv_kind 'priority' ;;
+      'バージョニング') extract_tsv_kind 'versioning' ;;
+      '緊急度') extract_tsv_kind 'urgency' ;;
+      '分類の補完') extract_tsv_kind 'classify' ;;
+    esac
+    return 0
+  fi
   LC_ALL=C awk -v want="$1" '
     /^\|[[:space:]]*軸[[:space:]]*\|/ { on = 1; next }
     on && !/^\|/ { on = 0 }
@@ -534,6 +555,10 @@ FOLLOWUP_NAME="$(printf '%s\n' "$CLASSIFY_NAMES" | grep -Ex 'follow[-_]?up' 2>/d
 # (1) − (2) が「既定で在るが種別ではない」名前。どちらかが抽出できなければ名簿は
 # 空のまま（種別判定を緩める側 = 誤ブロックしない側）へ倒す。
 extract_default_label_names() {
+  if [ "$USE_LABEL_DATA_TSV" -eq 1 ]; then
+    extract_tsv_kind 'default'
+    return 0
+  fi
   [ -f "$DEFAULTS_MD" ] || return 0
   awk '
     /^#### / { on = ($0 ~ /デフォルトラベル/) ? 1 : 0; next }
@@ -551,6 +576,10 @@ extract_default_label_names() {
 }
 
 extract_type_example_names() {
+  if [ "$USE_LABEL_DATA_TSV" -eq 1 ]; then
+    extract_tsv_kind 'type_example'
+    return 0
+  fi
   [ -f "$TYPE_EXAMPLES_MD" ] || return 0
   awk '
     /^### / { insec = ($0 ~ /ラベルの決定/) ? 1 : 0 }

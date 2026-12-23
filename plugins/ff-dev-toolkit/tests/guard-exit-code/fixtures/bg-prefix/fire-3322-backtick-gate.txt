@@ -1,0 +1,3 @@
+out=`bash plugins/ff-dev-toolkit/tests/run-all.sh`
+npm test > /tmp/test.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

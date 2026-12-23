@@ -15,6 +15,15 @@
       },
       "category": "development",
       "source": "./plugins/ff-dev-toolkit"
+    },
+    {
+      "name": "ff-dev-hooks",
+      "description": "Codex CLI 向けの独立フックプラグイン。ff-dev-toolkit の全フック定義と実行時依存ファイルを自己完結で同梱し、本体（ff-dev-toolkit）のスキル・文書だけの更新でフックの再承認が起きないようにする。Claude Code / grok CLI / Google Antigravity は ff-dev-toolkit 同梱の hooks/hooks.json を引き続き使用する。",
+      "author": {
+        "name": "FeelFlow Inc."
+      },
+      "category": "development",
+      "source": "./plugins/ff-dev-hooks"
     }
   ]
 }

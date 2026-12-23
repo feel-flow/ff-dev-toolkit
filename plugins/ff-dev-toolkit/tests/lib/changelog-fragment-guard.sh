@@ -5,8 +5,9 @@
 #
 # 公開対象（`scripts/sync-dev-toolkit-to-public.sh --list-targets` が返す prefix の配下）を
 # 触った PR は、同梱 tests の fixture だけの修正でも断片を 1 つ足す（changelog.d/README.md）。
-# 付け忘れは同期手順 R（scripts/check-release-required.sh）の `CHANGELOG_MISSING` で初めて
-# 止まり、断片を後付けする準備 PR とリリース 1 周分が増える（OBS-099 Count 3）。
+# 付け忘れは、ほかの断片がある回はリリースの判定で見つからず、記載の無いまま公開されうる。
+# 無い回は同期手順 R（scripts/check-release-required.sh）の `CHANGELOG_MISSING` で止まり、
+# 断片を後付けする PR と dry-run のやり直しが増える（OBS-099）。
 # `/pre-commit-check` 手順 8 がこの関数を呼び、commit 前に同じ欠落を赤にする。
 #
 # 公開関数:

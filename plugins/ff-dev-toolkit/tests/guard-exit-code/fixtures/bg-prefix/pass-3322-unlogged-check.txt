@@ -1,0 +1,3 @@
+node scripts/check-prerequisites.mjs
+bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1
+rc=$?; echo "EXIT=$rc"; exit $rc

@@ -112,7 +112,7 @@ escape を値として含む本文・生成 script の作成/再編集前は、[
 1. 単位ごとに「実装 → テスト → 確認」を回す（一括実装しない）
 2. **仕様にない挙動が必要になったら G1 に戻る**（仕様を先に更新してから実装。戻った事実を進行表に記録）
 3. スコープ外に踏み出しそうになったら止まり、別タスク化を提案する
-4. ff-dev-toolkit の公開対象を変える通常 PR で、リポジトリに `changelog.d/README.md` があれば、その schema に従う一意な断片を追加する。共有の `oss/ff-dev-toolkit/CHANGELOG.md` を編集するのは、plugin version を上げるリリース準備と同期手順の footer-only 追従 PR だけ
+4. ff-dev-toolkit の公開対象を変える通常 PR で、リポジトリに `changelog.d/README.md` があれば、その schema に従う一意な断片を追加する。共有の `oss/ff-dev-toolkit/CHANGELOG.md` は通常 PR では編集しない（書くのは、plugin version を上げるリリース準備と同期手順の footer-only 追従）
 5. 全単位の完了とテストのパスを確認して通過判定する
 
 ### Step 6: G4 検証ゲートと完了

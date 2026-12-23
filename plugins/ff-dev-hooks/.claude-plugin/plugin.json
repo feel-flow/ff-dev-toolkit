@@ -1,0 +1,19 @@
+{
+  "name": "ff-dev-hooks",
+  "version": "1.0.0",
+  "description": "Codex CLI 向けの独立フックプラグイン。ff-dev-toolkit の全フック定義と実行時依存ファイルを自己完結で同梱し、本体（ff-dev-toolkit）のスキル・文書だけの更新でフックの再承認が起きないようにする。Claude Code / grok CLI / Google Antigravity は ff-dev-toolkit 同梱の hooks/hooks.json を引き続き使用するため、本プラグインには hooks/hooks.json を置かない。",
+  "author": {
+    "name": "FeelFlow Inc.",
+    "email": "futoshi@feelflow.co.jp"
+  },
+  "repository": "https://github.com/feel-flow/ff-dev-toolkit",
+  "license": "Apache-2.0",
+  "keywords": [
+    "codex",
+    "hooks",
+    "guard",
+    "spec-driven",
+    "retrospective",
+    "decision-tree"
+  ]
+}

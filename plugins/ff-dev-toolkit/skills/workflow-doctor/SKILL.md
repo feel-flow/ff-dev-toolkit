@@ -1,6 +1,6 @@
 ---
 name: workflow-doctor
-description: Use when checking that a consumer project's entry-point rules (AGENTS.md / CLAUDE.md / .cursor rules / global CLAUDE.md / Stop hooks) do not override the contracts the toolkit skills implement — the out-of-scope decision order (YAGNI → inline fix → append to an open bundle → file per bundle), "create PRs as regular, not draft", and "the host itself is the primary self-reviewer; add another CLI only when available". 導入先の入口規範がスキルの契約と矛盾していないかを read-only で検査し、ずれを重大度付きで報告したうえで、そのリポジトリで実測した事実を根拠にした提案まで出す（「発見 = 起票」の旧文言、節の必須語、Stop hook の reminder、bundle の受け皿、ラベルの実在、親無し Issue、RETROSPECTIVE_FILING、Draft PR の指示と残存、特定 CLI のレビュー常時必須、実在しないレビュー用 npm script、AGENTS.md 単一入口と CLAUDE.md 隠蔽・パリティ、作業ツリーが CRLF のまま残る追跡ファイル）。「ワークフローを診断して」「スキルが効いているか確認」「workflow doctor」「Issue が増え続ける原因を調べて」「Draft PR のままになる」「レビューが別の CLI で動く」「置換が改行で空振りする」と言われたとき、/ace-setup・/init-agents-md の末尾、/retrospective の冒頭で使用する。
+description: Use when checking whether a consumer project's entry-point rules (AGENTS.md / CLAUDE.md / .cursor rules / global CLAUDE.md / Stop hooks) override the contracts the toolkit skills implement. 導入先の入口規範（CLAUDE.md による AGENTS.md の隠蔽を含む）・起票の受け皿と親無し Issue・Draft PR・レビュー担当・作業ツリーの行末がスキルの契約と矛盾していないかを read-only で検査し、ずれを重大度付きで報告したうえで、そのリポジトリで実測した事実を根拠にした提案まで出す（検査項目は本文の表）。「ワークフローを診断して」「スキルが効いているか確認」「workflow doctor」「Issue が増え続ける原因を調べて」「Draft PR のままになる」「レビューが別の CLI で動く」「置換が改行で空振りする」と言われたとき、/ace-setup・/init-agents-md の末尾、/retrospective の冒頭で使用する。
 ---
 
 # /workflow-doctor — 導入先の入口規範とスキルの契約の矛盾検査

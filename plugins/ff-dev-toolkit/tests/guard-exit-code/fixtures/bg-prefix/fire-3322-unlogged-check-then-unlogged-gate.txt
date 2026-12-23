@@ -1,0 +1,3 @@
+npm run lint
+pnpm ci:local
+rc=$?; echo "EXIT=$rc"; exit $rc

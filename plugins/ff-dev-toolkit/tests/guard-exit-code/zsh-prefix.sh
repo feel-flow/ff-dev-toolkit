@@ -11,15 +11,17 @@
 #       字面の前置きを外した本文を exit_code_scan しても、素・背景実行とも 0 件
 #       （hook は判定を足していない）
 #   ZF. fire-*.txt: 伝播を欠いた本文は `gate-exit-dropped` で止まり、名指しはゲートの
-#       起動行。近い別の文で始まる伝播本文は、その先頭行を名指して止まる（剥がさない）
+#       起動行。近い別の文で始まる本文は、その先頭行を名指して止まる（剥がさない）
 #   ZM. 共有定義を別の文へ変える前のコピーは、伝播する fixture を止めない。変えたコピーは
-#       `gate-exit-dropped` で止め、名指しは fixture の先頭行（deny だけだと、コピーの欠落も緑になる）
+#       pass-failfast.txt を `gate-exit-dropped` で止め、名指しは fixture の先頭行（deny だけだと、
+#       コピーの欠落も緑になる）。`exit $rc` で返す本文は、知らない語が前にあっても検出器が止めない
+#       （Issue `#3322`）ので、剥がしが外れても判定が変わらない。`|| exit 1` で終わる本文だけが変異で反転する
 #
-# 空振り検出: fixture のディレクトリが無い、pass が 2 件未満、expect.tsv の行が
+# 空振り検出: fixture のディレクトリが無い、pass が 3 件未満、expect.tsv の行が
 # fire-*.txt の数と合わない、pass と fire-dropped の本文が字面 `setopt SH_WORD_SPLIT; ` を
 # 持たない、fire-near-shwordsplit がその字面を含む、または本文が共有定義の変数名を含むなら赤。
 # 変異の前提: fixture は定義を参照せず字面を持つ。定義を変えても fixture の字面は残るので、
-# hook が定義を読んでいるときだけ剥がしが外れ、伝播する本文を止める。字面を定義の展開へ
+# hook が定義を読んでいるときだけ剥がしが外れ、pass-failfast.txt を止める。字面を定義の展開へ
 # 替えた fixture では、この変異は検出器の退行ではない空振りになる。
 set -euo pipefail
 
@@ -120,7 +122,7 @@ done
 EXPECT_N="$(grep -vc '^#' "$FIXTURES/expect.tsv" 2>/dev/null || true)"
 
 echo "zsh-prefix: fixture の集合（空振り検出）"
-if [ "${#PASS_FILES[@]}" -ge 2 ]; then ok "pass の fixture が ${#PASS_FILES[@]} 件ある"; else bad "pass の fixture が少ない（${#PASS_FILES[@]} 件）"; fi
+if [ "${#PASS_FILES[@]}" -ge 3 ]; then ok "pass の fixture が ${#PASS_FILES[@]} 件ある"; else bad "pass の fixture が少ない（${#PASS_FILES[@]} 件）"; fi
 if [ "$FIRE_N" -gt 0 ] && [ "$FIRE_N" = "$EXPECT_N" ]; then
   ok "fire の fixture ${FIRE_N} 件すべてに expect.tsv の期待値がある"
 else
@@ -185,7 +187,7 @@ while IFS="$(printf '\t')" read -r name tag line; do
   fi
 done <"$FIXTURES/expect.tsv"
 
-echo "zsh-prefix: ZM — 共有定義を別の文へ変えると、伝播する本文を先頭行で止める"
+echo "zsh-prefix: ZM — 共有定義を別の文へ変えると、|| exit 1 で終わる本文を先頭行で止める"
 make_tree() { # <dir>
   mkdir -p "$1/hooks" "$1/tests/lib"
   cp "$TARGET" "$PLUGIN_ROOT/hooks/asdd-hook-gate.sh" "$PLUGIN_ROOT/hooks/asdd-feature.mjs" "$1/hooks/"
@@ -220,19 +222,15 @@ if [ -f "$PREFIX_LIB" ]; then
     bad "ZM: 共有定義の代入が sed に一致しない"
   else
     ok "ZM: 共有定義を別の文へ変えた"
-    zm_fail=0
-    for f in ${PASS_FILES[@]+"${PASS_FILES[@]}"}; do
-      name="${f##*/}"
-      want="$(first_line "$f")"
-      run_bg_on "$MUT/hooks/guard-exit-code.sh" "$f"
-      if [ "$RC" -eq 0 ] && [ "$DECISION" = deny ] && [ "$HOOK_TAG" = gate-exit-dropped ] && [ "$HOOK_LINE" = "$want" ]; then
-        ok "ZM: $name は gate-exit-dropped で先頭行を名指して止まる"
-      else
-        bad "ZM: $name の変異後が違う: exit=$RC decision=[$DECISION] tag=[$HOOK_TAG] line=[$HOOK_LINE]（期待: [$want]）"
-        zm_fail=1
-      fi
-    done
-    if [ "$zm_fail" -eq 0 ]; then ok "ZM: 伝播する fixture は定義の変異で先頭行を名指して止まる"; fi
+    name=pass-failfast.txt
+    f="$FIXTURES/$name"
+    want="$(first_line "$f")"
+    run_bg_on "$MUT/hooks/guard-exit-code.sh" "$f"
+    if [ -n "$want" ] && [ "$RC" -eq 0 ] && [ "$DECISION" = deny ] && [ "$HOOK_TAG" = gate-exit-dropped ] && [ "$HOOK_LINE" = "$want" ]; then
+      ok "ZM: $name は gate-exit-dropped で先頭行を名指して止まる"
+    else
+      bad "ZM: $name の変異後が違う: exit=$RC decision=[$DECISION] tag=[$HOOK_TAG] line=[$HOOK_LINE]（期待: [$want]）"
+    fi
   fi
 else
   bad "ZM: 共有定義のファイルがありません: $PREFIX_LIB"

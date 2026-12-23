@@ -102,7 +102,7 @@ git clone -q "$TMP/origin.git" "$TMP/work" 2>/dev/null
 REPO="$TMP/origin.git"
 
 # ---- fixture: footer より新しい公開タグを 1 つ持つ bare リポジトリ（Issue #1336） ---
-# 同期手順「タグ push → footer 追従 PR」の窓を再現する。golden.md の footer は v0.3.0 までしか
+# 同期手順「タグ push → footer 追従の release: コミット」の窓を再現する。golden.md の footer は v0.3.0 までしか
 # 知らないが、公開側には v0.4.0 が push 済み。
 git clone -q --bare "$TMP/origin.git" "$TMP/newer-origin.git"
 git clone -q "$TMP/newer-origin.git" "$TMP/newer-work" 2>/dev/null
@@ -236,7 +236,7 @@ write_changelog "$TMP/bad_from.md" \
   "[0.2.0]: https://example.com/repo/compare/v9.9.9...v0.2.0" \
   "[0.1.0]: https://example.com/repo/releases/tag/v0.1.0"
 
-# footer より新しいタグの窓: リリース準備 PR で見出し [0.4.0] は入ったが、footer 追従 PR が
+# footer より新しいタグの窓: 準備の release: コミットで見出し [0.4.0] は入ったが、footer 追従のコミットが
 # まだ（[Unreleased] 起点は v0.3.0・[0.4.0] のリンク行なし）。NEWER_REPO と組む。
 write_changelog "$TMP/newer_heading.md" \
   "## [Unreleased]" "" "## [0.4.0] - 2026-01-04" "" "## [0.3.0] - 2026-01-03" "" \

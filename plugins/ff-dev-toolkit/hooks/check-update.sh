@@ -279,6 +279,12 @@ fi
 plugin_json="$plugin_root/.claude-plugin/plugin.json"
 [ -f "$plugin_json" ] || exit 0
 
+# 別プラグイン（例: Codex 向け独立フックプラグイン ff-dev-hooks）に同梱された本フックが
+# feel-flow/ff-dev-toolkit の版（v4.x.x）と比較して誤通知するのを防ぐ。
+# L4 宣言通知・WSL 案内は上の EXIT trap が維持する。
+plugin_name="$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-][A-Za-z0-9._-]*\)".*/\1/p' "$plugin_json" 2>/dev/null | head -n 1)"
+[ "$plugin_name" = "ff-dev-toolkit" ] || exit 0
+
 # jq 非依存の version 抽出。整形済み（1 行 1 キー）の plugin.json を前提とし、
 # "version": "x.y.z" を含む最初の行から読む。minify された JSON で同一行に複数の
 # version キーが並ぶ場合は BRE の貪欲マッチが後方を拾う既知の限界がある（本

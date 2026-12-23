@@ -482,14 +482,21 @@ ROLE_CONSUMERS=(
 #           の `oss/*` 分岐が tar --strip-components を付ける）ため、公開側に
 #           oss/ff-dev-toolkit という **path は残らない**。判別しているのは内容の
 #           非公開性ではなく path の有無である（内容自体は公開されている）。
-#   標識 2: plugins/ に ff-dev-toolkit 以外の**プラグイン実体**（.claude-plugin/plugin.json を
-#           持つディレクトリ）がある。配布物は ff-dev-toolkit 単体で、マーケットプレイス型
-#           モノレポだけが複数を収録する。素のディレクトリ名で数えると、ツール生成物や
-#           スクラッチディレクトリが 1 つ増えただけで的外れな「改名・移動」診断で赤くなる。
+#   標識 2: plugins/ に、公開物へ同梱するプラグイン（BUNDLED_PLUGINS）以外の**プラグイン実体**
+#           （.claude-plugin/plugin.json を持つディレクトリ）がある。配布物が収録するのは同梱
+#           プラグインだけで、それ以外のプラグインを収録するのはマーケットプレイス型モノレポだけ。
+#           同梱プラグインを数えると、公開 checkout も兄弟プラグインありになって標識 1 と食い違う
+#           （ff-dev-hooks を公開対象へ加えた直後のリリース gate で実測。Issue `#3337`）。
+#           素のディレクトリ名で数えると、ツール生成物やスクラッチディレクトリが 1 つ増えた
+#           だけで的外れな「改名・移動」診断で赤くなる。
 #
 # 標識 1 は retrospective-contract / out-of-scope-routing が使う判別子と
-# 同じもの。run-all の case 36 も同じ 2 標識を使う（判定の複製は tests/run-all/verify.sh の
-# `_mkchk_layout` と本ブロックの 2 箇所。共有ヘルパへの括り出しは Issue `#1696` で扱う）。
+# 同じもの。repository-test-contracts の case 36 も同じ 2 標識と同じ同梱プラグインの名簿を使う
+# （判定の複製は tests/repository-test-contracts/cases/mktemp-template.sh の `_mkchk_layout` と
+# 本ブロックの 2 箇所。共有ヘルパへは括り出していない — Issue `#1696` は公開配置を合成する
+# public-layout の新設で閉じた）。2 つの名簿どうしは比べず、SSOT 配置で各 suite がそれぞれ同期
+# スクリプトの --list-targets と照合し、挙がった plugins/<名> がすべて名簿に載っていることを確かめる。
+BUNDLED_PLUGINS="ff-dev-toolkit ff-dev-hooks"
 REPO_ROOT_DIR="$(cd "$PLUGIN_ROOT/../.." 2>/dev/null && pwd -P || true)"
 SSOT_MARK_OSS=0
 SSOT_MARK_SIBLING=0
@@ -497,7 +504,7 @@ if [[ -n "$REPO_ROOT_DIR" ]]; then
   [[ -d "$REPO_ROOT_DIR/oss/ff-dev-toolkit" ]] && SSOT_MARK_OSS=1
   for _plugin_dir in "$REPO_ROOT_DIR"/plugins/*/; do
     [[ -f "${_plugin_dir}.claude-plugin/plugin.json" ]] || continue
-    [[ "$(basename "$_plugin_dir")" == "ff-dev-toolkit" ]] && continue
+    [[ " $BUNDLED_PLUGINS " == *" $(basename "$_plugin_dir") "* ]] && continue
     SSOT_MARK_SIBLING=1
     break
   done
@@ -506,13 +513,35 @@ ROOT_DEPLOYMENT="$REPO_ROOT_DIR/docs/05-operations/DEPLOYMENT.md"
 if [[ -z "$REPO_ROOT_DIR" ]]; then
   bad "リポジトリルートを解決できないため配置を判定できません（判定不能を配布扱いへ倒さない）"
 elif [[ "$SSOT_MARK_OSS" -ne "$SSOT_MARK_SIBLING" ]]; then
-  bad "配置の判別が食い違います（oss/ff-dev-toolkit=${SSOT_MARK_OSS} / 兄弟プラグイン=${SSOT_MARK_SIBLING}）— どちらかの標識が改名・移動された可能性。配布扱いへ倒さず赤にする"
+  bad "配置の判別が食い違います（oss/ff-dev-toolkit=${SSOT_MARK_OSS} / 同梱外のプラグイン=${SSOT_MARK_SIBLING}）— どちらかの標識が改名・移動されたか、公開対象に同梱プラグインの名簿（BUNDLED_PLUGINS）に無いプラグインが加わった可能性。配布扱いへ倒さず赤にする"
 elif [[ "$SSOT_MARK_OSS" -eq 1 ]]; then
   if [[ -f "$ROOT_DEPLOYMENT" ]]; then
     ROLE_CONSUMERS+=("$ROOT_DEPLOYMENT")
     ok "ソースリポジトリの docs/05-operations/DEPLOYMENT.md も再掲検査の対象に含める"
   else
     bad "ソースリポジトリの配置なのに docs/05-operations/DEPLOYMENT.md がありません（改名・移動なら本 suite の path も直すこと）"
+  fi
+  # 公開対象の plugins/<名> がすべて同梱プラグインの名簿に載っていること。一覧を取れない回と
+  # plugins/ の対象が 0 件の回も赤にする（照合が空振りしたまま緑にしない）。同期プロファイルは
+  # ff-dev-toolkit に固定する（環境に FF_SYNC_PLUGIN が残っていると別 plugin の公開対象が返り、
+  # 誤検知のうえ「名簿へ足す」という誤った直し方を案内してしまうため）。
+  if _public_targets="$(FF_SYNC_PLUGIN=ff-dev-toolkit bash "$REPO_ROOT_DIR/scripts/sync-dev-toolkit-to-public.sh" --list-targets)"; then
+    _target_plugins=0
+    _unlisted=""
+    while IFS= read -r _t; do
+      [[ "$_t" == plugins/* ]] || continue
+      _target_plugins=$((_target_plugins + 1))
+      [[ " $BUNDLED_PLUGINS " == *" ${_t#plugins/} "* ]] || _unlisted="${_unlisted} ${_t}"
+    done <<< "$_public_targets"
+    if [[ "$_target_plugins" -eq 0 ]]; then
+      bad "同期スクリプトの公開対象に plugins/ 配下が 1 件もありません（一覧の書式が変わった可能性。名簿の照合を空振りさせない）"
+    elif [[ -n "$_unlisted" ]]; then
+      bad "公開対象のプラグインが同梱プラグインの名簿（BUNDLED_PLUGINS）にありません:${_unlisted} — 名簿へ足さないと公開 checkout で配置の判別が食い違い、リリース gate の public-layout が赤になる（repository-test-contracts case 36 の名簿も同じ値へ直すこと）"
+    else
+      ok "公開対象の plugins/ 配下 ${_target_plugins} 件がすべて同梱プラグインの名簿に載っている"
+    fi
+  else
+    bad "同期スクリプトの --list-targets を実行できません（公開対象と同梱プラグインの名簿を照合できない）"
   fi
 else
   ok "配布チェックアウト（ソースリポジトリの配置ではない）のため root の DEPLOYMENT.md は対象外（配布物のみ検査）"

@@ -1,0 +1,1 @@
+git status --short; git rev-parse HEAD; pnpm ci:local > /tmp/ci.log 2>&1; rc=$?; tail -40 /tmp/ci.log | cut -c1-300; exit $rc

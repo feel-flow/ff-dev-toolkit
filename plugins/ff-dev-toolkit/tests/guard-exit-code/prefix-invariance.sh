@@ -16,9 +16,12 @@
 #   PS. 区切りを改行から `;` へ替えた 1 行の形でも、止める・止めないが変わらない（タグは dropped /
 #       swallowed で分かれるので比べない）。区切りを持つ本文 4 種（quoted-exit を含む。Issue `#2837`）が対象
 #   PI. 各行を字下げしても変わらない
+#   PU. 検出器の語彙に無い行（node -v / git rev-parse / 架空のコマンド zorblax など）をゲートの前後に足しても、
+#       ゲートの終了コードを末尾の `exit $rc` で返している本文は止めない（Issue `#3322`）
+#   PN. 同じ行を足した本文から `exit $rc` を落とす・`exit 0` に替える・rc を上書きする・ゲートと `rc=$?` の
+#       間へ足すと、従来どおり止める（Issue `#3322`）
 #   PX. 現行の検出器で判定が変わる形の名簿（下の PINNED_PREP）は、変わる側として固定する。
-#       コマンド置換の代入は、置換の中の起動を数えると検出器が定めている（is_gate_launch のコメント）。
-#       `:` / `source` / `.` は起動から外す語彙に入っていないので既定で起動に数える。
+#       出力をファイルへ向けた行の終了コードは、返している本文でも落とせない（`date > <file>` も字面では同じ形）。
 #       なお、rc を変数へ捕獲した後（g_state == 2）の中間行は名簿外を起動に数えない規則（Issue `#2907` /
 #       `#2839`）により、grep / sed / ls / ファイル書き出し tail / 多段パイプ要約はいずれも SHOW_LINES 側へ移した。
 #   PM. 変異検出: 検出器の規則を 1 つ外したコピーで、判定が変わる行の集合を期待と照合する
@@ -31,7 +34,9 @@
 # 変異検出（同日実測）: このスクリプトを過去の版のツリーへ置いて回すと、Issue `#2672` の修正前
 # （84db5538）は 9 件失敗（PP 336 件中 272 件・PQ 336 件中 320 件・PD 42 件中 18 件で検出が変わる）、
 # Issue `#2813` の修正前（607494bc）も 9 件失敗（PP 96 件・PQ 138 件・PD 18 件）。どちらも rc=1。
-# Issue `#2813` の修正後（5e3f221d）と現在の検出器では 0 件（50 件すべて成功、所要 6〜8 秒）。
+# Issue `#2813` の修正後（5e3f221d）の検出器では 0 件（当時の 50 件すべて成功）。
+# PU / PN（2026-12-22 実測）: 検出器を Issue `#3322` の修正前（436b051b0）へ戻すと、PU は 144 件中 142 件、PN は
+# 宣言と紛らわしい別名の対照 1 件で赤（rc=1）。変異（mutant）は先読みを切ったコピーを土台にする。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -151,14 +156,30 @@ SHOW_LINES=(
   'tail -n 15 /tmp/sp/run.log > /tmp/sp/tail.txt'
 )
 # 現行の検出器で判定が変わる形（PX）。足すと、伝播している本文でもその行を名指して止める
+# （出力をファイルへ残す起動なので、終了コードを落とした検査と字面で区別できない）
 PINNED_PREP=(
+  'date > /tmp/sp/started-at.txt'
+)
+# 検出器の語彙に無い行（PU / PN）。返している本文は止めず、返していない本文は止める。準備の行（PREP）と違い、
+# 返していない本文ではこの行も名指すので、止める・止めないだけを比べる
+UNKNOWN_LINES=(
+  'date'
+  'uptime'
+  'pwd'
+  'ls'
+  'node -v'
+  'git rev-parse HEAD'
+  'git log -1'
+  'zorblax --stat'
+  'zorblax --stat | quuxify -c1-300'
+  'node scripts/check-prerequisites.mjs'
   'TS=$(date +%s)'
   'TS=`date +%s`'
   'A=1 B=$(pwd)'
   ': > /tmp/sp/run.log'
-  '. ./env.sh'
-  'source ./env.sh'
 )
+# ゲートの前にだけ置く行。読み込むファイルは rc を書き換えられるので、rc を受けた後では止める
+SOURCE_LINES=('. ./env.sh' 'source ./env.sh')
 # 準備の行を 2 つ並べるときの相手（PQ）
 CARRIERS=(
   'cd /path/to/repo || exit 2'
@@ -254,8 +275,8 @@ insert_after_rc() {
 echo "prefix-invariance: 集合（空振り検出）"
 if [ "${#PREP[@]}" -ge 27 ]; then ok "準備の行が ${#PREP[@]} 形ある"; else bad "準備の行が少ない（${#PREP[@]} 形）"; fi
 if [ "${#SHOW_LINES[@]}" -ge 12 ]; then ok "表示・ログ要約の行が ${#SHOW_LINES[@]} 形ある"; else bad "表示・ログ要約の行が少ない（${#SHOW_LINES[@]} 形）"; fi
-if [ "${#PINNED_PREP[@]}" -eq 6 ]; then
-  ok "判定が変わる形の名簿が 6 形ある"
+if [ "${#PINNED_PREP[@]}" -eq 1 ]; then
+  ok "判定が変わる形の名簿が 1 形ある"
 else
   bad "判定が変わる形の名簿の件数が違う（準備 ${#PINNED_PREP[@]}）"
 fi
@@ -297,7 +318,7 @@ close_group() { # <見出し> <件数の下限>
   if [ "$GROUP_N" -lt "$2" ]; then
     bad "${1}: 検査した件数が下限（${2}）を割った（${GROUP_N} 件）"
   elif [ "$GROUP_BAD" -eq 0 ]; then
-    ok "${1}: ${GROUP_N} 件すべて、行を足す前と判定が一致する"
+    ok "${1}: ${GROUP_N} 件すべて、期待どおりの判定になる"
   else
     bad "${1}: ${GROUP_N} 件中 ${GROUP_BAD} 件で判定が変わった（上の ✗ 行）"
   fi
@@ -365,6 +386,68 @@ for g in "${GATES[@]}"; do
 done
 close_group "PS / PI" 24
 
+# 知らない語の行 x を足した本文を組み立てる。$1 = 形、$2 = ゲートの起動、$3 = 足す行
+unknown_body() {
+  local g="$2" x="$3"
+  case "$1" in
+    # 返している（PU）
+    before) printf '%s\n%s\n%s' "$x" "$g" 'rc=$?; echo "EXIT=$rc"; exit $rc' ;;
+    before-semi) printf '%s; %s; %s' "$x" "$g" 'rc=$?; echo "EXIT=$rc"; exit $rc' ;;
+    after) printf '%s\n%s\n%s\n%s' "$g" 'rc=$?' "$x" 'exit "$rc"' ;;
+    after-same) printf '%s\n%s; %s; %s' "$g" 'rc=$?' "$x" 'exit $rc' ;;
+    around-semi) printf '%s; %s; %s; %s; %s' "$x" "$g" 'rc=$?' "$x" 'exit $rc' ;;
+    # 返していない（PN）
+    before-no-exit) printf '%s\n%s\n%s' "$x" "$g" 'rc=$?; echo "EXIT=$rc"' ;;
+    before-exit0) printf '%s\n%s\n%s' "$x" "$g" 'rc=$?; echo "EXIT=$rc"; exit 0' ;;
+    before-overwrite) printf '%s\n%s\n%s' "$x" "$g" 'rc=$?; rc=0; exit $rc' ;;
+    between) printf '%s\n%s\n%s' "$g" "$x" 'rc=$?; echo "EXIT=$rc"; exit $rc' ;;
+    after-no-exit) printf '%s\n%s\n%s' "$g" 'rc=$?' "$x" ;;
+    after-same-exit0) printf '%s\n%s; %s; %s' "$g" 'rc=$?' "$x" 'exit 0' ;;
+    after-same-overwrite) printf '%s\n%s; %s; %s' "$g" 'rc=$?; rc=0' "$x" 'exit $rc' ;;
+    *) return 1 ;;
+  esac
+}
+expect_verdict() { # <期待 allow|deny> <本文> <ラベル>
+  GROUP_N=$((GROUP_N + 1))
+  verdict "$DETECTOR" "$2"
+  if [ "$V_DEC" != "$1" ]; then
+    GROUP_BAD=$((GROUP_BAD + 1))
+    echo "    ✗ ${3}: 期待=[${1}] 結果=[${V_DEC}:${V_TAG}] 名指し=[${V_LINE}]" >&2
+  fi
+}
+
+echo "prefix-invariance: PU — 知らない語の行を足しても、返している本文は止めない"
+for g in "${GATES[@]}"; do
+  for x in "${UNKNOWN_LINES[@]}"; do
+    for form in before before-semi after after-same around-semi; do
+      expect_verdict allow "$(unknown_body "$form" "$g" "$x")" "${form} [${x}] ゲート [${g%% >*}]"
+    done
+  done
+  for x in "${SOURCE_LINES[@]}"; do
+    expect_verdict allow "$(unknown_body before "$g" "$x")" "before [${x}] ゲート [${g%% >*}]"
+  done
+done
+close_group "PU" 134
+
+echo "prefix-invariance: PN — 知らない語の行を足した本文でも、返していなければ止める"
+for g in "${GATES[@]}"; do
+  for x in "${UNKNOWN_LINES[@]}"; do
+    for form in before-no-exit before-exit0 before-overwrite between after-no-exit after-same-exit0 after-same-overwrite; do
+      expect_verdict deny "$(unknown_body "$form" "$g" "$x")" "${form} [${x}] ゲート [${g%% >*}]"
+    done
+  done
+  for x in "${SOURCE_LINES[@]}"; do
+    expect_verdict deny "$(unknown_body after-same "$g" "$x")" "after-same [${x}] ゲート [${g%% >*}]"
+  done
+done
+# 宣言した検査は、出力をファイルへ向けていなくても終了コードを落とせない（引用符の中と、宣言と紛らわしい別名の対照つき）
+export FF_EXIT_CODE_GUARD_GATES='npm run lint'
+expect_verdict deny "$(unknown_body before "${GATES[1]}" 'npm run lint')" "宣言した検査を前に置く"
+expect_verdict deny "$(unknown_body before "${GATES[1]}" 'bash -c "npm run lint"')" "宣言した検査を引用符の中に置く"
+expect_verdict allow "$(unknown_body before "${GATES[1]}" 'npm run lint:list')" "宣言していない別名を前に置く"
+unset FF_EXIT_CODE_GUARD_GATES
+close_group "PN" 189
+
 echo "prefix-invariance: PX — 現行の検出器で判定が変わる形"
 gi=0
 for g in "${GATES[@]}"; do
@@ -374,18 +457,24 @@ for g in "${GATES[@]}"; do
     if [ "$V_DEC" = deny ] && [ "$V_TAG" = gate-exit-dropped ] && [ "$V_LINE" = "$p" ]; then
       ok "ゲート ${gi}: 準備の位置の [${p}] はその行を名指して止める"
     else
-      bad "ゲート ${gi}: 準備の位置の [${p}] の判定が名簿と違う: [${V_DEC}:${V_TAG}] 名指し=[${V_LINE}]（通す側へ変えたなら名簿から PREP へ移す）"
+      bad "ゲート ${gi}: 準備の位置の [${p}] の判定が名簿と違う: [${V_DEC}:${V_TAG}] 名指し=[${V_LINE}]（通す側へ変えたなら名簿から PREP か UNKNOWN_LINES へ移す）"
     fi
   done
   gi=$((gi + 1))
 done
 
 echo "prefix-invariance: PM — 変異検出"
+# 返している本文は先読み（bg_propagates。Issue `#3322`）が通すので、行ごとの規則を外しても判定が変わらない。
+# 変異は行ごとの規則を単独で測るものなので、先読みを切ったコピーを土台にする
+NO_PEEK="$TEST_TMP/no-peek.sh"
+awk '$0 == "  bg_body_ok = bg_propagates()" { print "  bg_body_ok = 0"; next } { print }' "$DETECTOR" >"$NO_PEEK"
+verdict "$NO_PEEK" "$(unknown_body before "${GATES[1]}" 'zorblax --stat')"
+if [ "$V_DEC" = deny ]; then ok "先読みを切ると、知らない語の行を前に置いた本文が止まる（変異の土台）"; else bad "先読みを切っても判定が変わらない: [${V_DEC}:${V_TAG}]"; fi
 # 検出器の規則を 1 つ外したコピーを作る。置換が当たらなければ失敗を返す（呼び出し側が赤にする）
 mutant() { # <名前> <awk プログラム>
   local out="$TEST_TMP/$1.sh"
-  awk "$2" "$DETECTOR" >"$out" 2>/dev/null || return 1
-  if cmp -s "$DETECTOR" "$out"; then return 1; fi
+  awk "$2" "$NO_PEEK" >"$out" 2>/dev/null || return 1
+  if cmp -s "$NO_PEEK" "$out"; then return 1; fi
   printf '%s' "$out"
 }
 # 変異した検出器で、判定が変わる行（1 つ足す形。名簿外のゲートの propagate に当てる）の集合を返す

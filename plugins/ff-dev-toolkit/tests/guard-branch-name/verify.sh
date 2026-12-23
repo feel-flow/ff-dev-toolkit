@@ -755,18 +755,22 @@ else
   bad "hooks.json:not-registered"
 fi
 
-if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | contains("guard-branch-name.sh"))' "$ROOT/hooks/hooks.codex.json" >/dev/null 2>&1; then
+CODEX_HOOKS_ROOT="$ROOT/../ff-dev-hooks"
+if [ ! -f "$CODEX_HOOKS_ROOT/hooks/hooks.codex.json" ]; then
+  CODEX_HOOKS_ROOT="$ROOT"
+fi
+if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | contains("guard-branch-name.sh"))' "$CODEX_HOOKS_ROOT/hooks/hooks.codex.json" >/dev/null 2>&1; then
   ok "hooks.codex.json:registered"
 else
   bad "hooks.codex.json:not-registered"
 fi
 
 # Codex hooks.codex.json 経由の実実行（deny / allow）
-codex_cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | contains("guard-branch-name.sh")) | .command' "$ROOT/hooks/hooks.codex.json" | head -n 1)"
+codex_cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | contains("guard-branch-name.sh")) | .command' "$CODEX_HOOKS_ROOT/hooks/hooks.codex.json" | head -n 1)"
 codex_deny_rc=0
 codex_deny="$(jq -nc --arg c "git switch -c 'feat/#703-codex'" --arg d "$BASE_REPO" \
   '{hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$d,model:"gpt-5.4",permission_mode:"default",tool_input:{command:$c}}' \
-  | (cd "$BASE_REPO" && CLAUDE_PLUGIN_ROOT="$ROOT" FF_DEV_TOOLKIT_SKIP=issue-collision,issue-assign bash -c "$codex_cmd"))" || codex_deny_rc=$?
+  | (cd "$BASE_REPO" && CLAUDE_PLUGIN_ROOT="$CODEX_HOOKS_ROOT" FF_DEV_TOOLKIT_SKIP=issue-collision,issue-assign bash -c "$codex_cmd"))" || codex_deny_rc=$?
 if [ "$codex_deny_rc" -eq 0 ] && printf '%s' "$codex_deny" | jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("feat/#703-codex") and contains("止めた規則: branch-name"))' >/dev/null 2>&1; then
   ok "codex-hooks:deny"
 else
@@ -776,7 +780,7 @@ fi
 codex_allow_rc=0
 codex_allow="$(jq -nc --arg c "git switch -c 'feature/#703-codex'" --arg d "$BASE_REPO" \
   '{hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$d,model:"gpt-5.4",permission_mode:"default",tool_input:{command:$c}}' \
-  | (cd "$BASE_REPO" && CLAUDE_PLUGIN_ROOT="$ROOT" FF_DEV_TOOLKIT_SKIP=issue-collision,issue-assign bash -c "$codex_cmd"))" || codex_allow_rc=$?
+  | (cd "$BASE_REPO" && CLAUDE_PLUGIN_ROOT="$CODEX_HOOKS_ROOT" FF_DEV_TOOLKIT_SKIP=issue-collision,issue-assign bash -c "$codex_cmd"))" || codex_allow_rc=$?
 if [ "$codex_allow_rc" -eq 0 ] && [ -z "$codex_allow" ]; then
   ok "codex-hooks:allow"
 else

@@ -1,0 +1,3 @@
+target=status
+npm test > /tmp/test.log 2>&1
+rc=$?; zorblax --stat; printf -v "$target" 0; exit $rc

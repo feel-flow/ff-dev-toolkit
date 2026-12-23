@@ -1,0 +1,7 @@
+cd /path/to/repo || exit 2
+zorblax --stat
+pnpm build > /tmp/build.log 2>&1 || exit 1
+cd site && bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1
+rc=$?
+uptime; date
+exit "$rc"

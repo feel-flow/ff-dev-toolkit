@@ -335,7 +335,7 @@ bash plugins/ff-dev-toolkit/scripts/check-version-claims.sh
 | 1 | 違反あり。stderr の `✗` 行（claim の欠落・byte 不一致・未 stage）を名指しし、`bash plugins/ff-dev-toolkit/scripts/update-version-claim.sh --base origin/<既定ブランチ> --document <docs/文書.md>` で再生成して `git add` し直す。commit へ進まない |
 | 2 | 判定不能。stderr が「HEAD より先行しています。rebase 後に再実行してください」なら既定ブランチが進んでいるので rebase してから回し直す。それ以外（fetch 失敗・`origin/HEAD` 未解決）も「違反なし」とは書かず、commit へ進まない |
 
-**公開対象の changelog 断片（常に）。** 公開対象（`scripts/sync-dev-toolkit-to-public.sh --list-targets` の prefix 配下）を変更した PR は、同梱 tests の fixture だけの修正でも `changelog.d/` 断片を 1 つ足す。付け忘れは同期手順 R の `CHANGELOG_MISSING` で初めて止まり、準備 PR とリリース 1 周分が増える（OBS-099）。
+**公開対象の changelog 断片（常に）。** 公開対象（`scripts/sync-dev-toolkit-to-public.sh --list-targets` の prefix 配下）を変更した PR は、同梱 tests の fixture だけの修正でも `changelog.d/` 断片を 1 つ足す。付け忘れは、ほかの断片がある回はリリースの判定で見つからず、記載の無いまま公開されうる。無い回は同期手順 R の `CHANGELOG_MISSING` で止まり、断片を足す PR と dry-run のやり直しが増える（OBS-099）。
 
 ```bash
 bash -c 'r="$(git rev-parse --show-toplevel)" || { echo "断片未検査: git リポジトリのルートを解決できません" >&2; exit 2; }; f="$r/plugins/ff-dev-toolkit/tests/lib/changelog-fragment-guard.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "changelog-fragment: none"; exit 0; fi; [ -f "$f" ] || { echo "断片未検査: $f がありません" >&2; exit 2; }; . "$f" || { echo "断片未検査: $f を読み込めません" >&2; exit 2; }; changelog_fragment_scan "$r"'

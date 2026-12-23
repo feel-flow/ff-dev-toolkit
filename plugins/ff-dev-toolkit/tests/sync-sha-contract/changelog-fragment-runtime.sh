@@ -6,7 +6,7 @@
 # 固定する振る舞い:
 #   - 公開対象を変え断片の無い PR → 通知に CHANGELOG_MISSING と補い方（changelog.d/README.md。
 #     bot PR なら断片キー用の Issue の起票）が出る
-#   - 断片が揃っている・公開対象外・CHANGELOG 本体を変える（リリース準備）・メタ allowlist だけ・
+#   - 断片が揃っている・公開対象外・CHANGELOG 本体を変える（準備コミットを戻す PR など）・メタ allowlist だけ・
 #     同期スクリプトだけの PR → 断片についての通知は出ない
 #   - 判定材料が取れない（変更ファイル取得・公開対象一覧・PR 照会の失敗）→「判定不能」と書き、
 #     欠落なしの側へ倒さない
@@ -216,7 +216,7 @@ else
   bad "公開対象外の PR に断片の通知を出した"; dump
 fi
 
-# 5. CHANGELOG 本体を変える形（リリース準備の bump・footer 追従）→ 断片の通知なし。
+# 5. CHANGELOG 本体を変える形（準備コミットを戻す PR など）→ 断片の通知なし。
 #    断片の消費（削除）を混ぜると断片の存在で緑になり CHANGELOG の例外を測れないので、混ぜない
 run_hook "$HUMAN_VIEW" oss/ff-dev-toolkit/CHANGELOG.md plugins/ff-dev-toolkit/.claude-plugin/plugin.json
 if ! has "CHANGELOG_MISSING" && reached_proposal; then
