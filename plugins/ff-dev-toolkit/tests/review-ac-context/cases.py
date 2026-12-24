@@ -236,6 +236,31 @@ _, ps, log = call('partial')
 check(len(ps) == 1 and 'AC11' in ps[0] and 'AC13' in ps[0] and 'review.ac.issue example/project#12: acquisition failed' in log, 'one missing Issue preserves the others and names failure')
 save_inputs()
 
+# Git Bash rewrites /tmp/... in the arguments of a Windows python3, never inside a file. Give the
+# extractor its manifest under another folder and remove the originals, so a path written into it is dead.
+native_bin, native_dir = tmp / 'native-bin', tmp / 'native'
+native_bin.mkdir()
+native_py = native_bin / 'python3'
+native_py.write_text(f'''#!{sys.executable} -I
+import os, pathlib, shutil, sys
+a = sys.argv[1:]
+if '--manifest' in a:
+    at = a.index('--manifest') + 1
+    manifest = pathlib.Path(a[at])
+    shutil.copytree(manifest.parent, {str(native_dir)!r})
+    for path in manifest.parent.glob('issue-*.json'):
+        path.unlink()
+    a[at] = str(pathlib.Path({str(native_dir)!r}, manifest.name))
+os.execv(sys.executable, [sys.executable] + a)
+''')
+native_py.chmod(0o755)
+env['PATH'] = str(native_bin) + os.pathsep + original_path
+_, ps, log = call('native-python')
+env['PATH'] = original_path
+check(len(list(native_dir.glob('issue-*.json'))) == 3, 'native python3 fixture moved every fetched Issue')
+check(len(ps) == 1 and all(t in ps[0] for t in ('AC11', 'DoD12', 'AC13')) and 'section extraction failed' not in log,
+      'a python3 that sees only converted arguments still receives every Issue')
+
 # No sections and a reserved boundary cannot suppress another Issue's context.
 original_12 = issue_bodies[12]
 for label, text, diagnostic in [('no-section', '## Other\nnot AC\n', 'AC / DoD section なし'),

@@ -130,6 +130,7 @@ yq 不在のため config 由来の strategy 検査はスキップ（flag 経路
 git が無いため既定一覧の記録の置き場を実測できません（50-J の検査は 1 件も実行していません）	stop	stop	stop
 asdd-runtime: no-CLI multiReview check not measured —	stop	stop	stop
 mawk / gawk / original-awk のいずれも無いため A1b（awk 実装差）は未検査	stop	stop	stop
+mawk / gawk / original-awk のいずれも無いため、awk の実装差は未検査	stop	stop	stop
 npm が PATH に無いため lockfile 整合検査（A0）のみスキップ（A / B は実行する）	stop	stop	stop
 chmod 000 のファイルが読めたため読み取り失敗の経路を実測していません（root 実行と思われます）	stop	stop	stop
 git が無いため MCP 依存ガードの実測をスキップ（case 41 の検査は 1 件も実行していません）	stop	stop	stop
@@ -165,3 +166,6 @@ L1・L2 は開発元のリポジトリ配置でだけ成立する検査のため
 node が無いため MCP stdio 疎通は未検査	stop	stop	stop
 timeout / gtimeout 不在のため時間切れ境界は未検証	stop	stop	stop	plugins/ff-dev-toolkit/tests/guard-issue-assign/verify.sh
 ^POSIX 以外では os.fchmod による 0600 絞り込みが成立しないため mode 検査を未実行	allow	stop	stop	plugins/ff-dev-toolkit/tests/multi-agent-host-delegation/entity-guard-cases.sh
+権限の無いファイルも読める利用者（root など）のため、権限なしの本文は未検査	stop	stop	stop	plugins/ff-dev-toolkit/tests/guard-issue-collision/body-file-cases.sh
+ps -Ao が使えないため、止まった判定の子孫が残らないことは未検査	allow	stop	stop	plugins/ff-dev-toolkit/tests/guard-issue-collision/body-file-cases.sh
+ulimit -t が効かないため、長い入力の CPU 時間の上限は未検査	allow	stop	stop	plugins/ff-dev-toolkit/tests/repository-test-contracts/bash-hook-batch.sh|plugins/ff-dev-toolkit/tests/guard-gate-in-flight/verify.sh

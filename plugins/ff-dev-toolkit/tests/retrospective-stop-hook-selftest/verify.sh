@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 空振り検出: 同一private限定の全repo化と、context/stop両方の外部公開境界削除は狙った診断で赤。正常対照155件と全83変異の検出をmacOSで実測（2026-10-29）。
+# 空振り検出: 同一private限定の全repo化と、context/stop両方の外部公開境界削除は狙った診断で赤。正常対照170件と全87変異の検出をmacOSで実測（2026-12-24）。
 # 空振り検出: 最初の perl のアンカーを存在しない文字列へ変えると未到達の診断で rc=1、無害なコメント追加へ変えると従来の検出力不足の診断で rc=1。現行 81 変異は全件検出（2026-09-28 実測）。
 # 空振り検出: 2 段変異 3 ケースの各段を存在しないアンカーへ変えると、全 6 通りで段名付き未到達診断・非 0。各無変異対照は 0（2026-09-28 実測）。
 # Mutation self-test for retrospective prompt/Stop hooks (Issues #583 / #616).
@@ -17,7 +17,7 @@ CONSUMER="$PLUGIN_ROOT/tests/retrospective-stop-hook/verify.sh"
 # 再現は bash 3.2 の時間切れ rc 1 を包みで正規化するので、/bin/bash の版に依らず件数は同じ（Issue `#2711`）。
 # 振り返りの直後に置く「## 作業のまとめ」が完了検出を壊さないこと（まとめだけでは完了とみなさないことを含む）を測る 3 件（Issue `#3180`）を含む。
 # この selftest は既定（fast）の全件ゲートから除外されるので、consumer の検査を増減したら本値も同じ PR で直す（Issue `#3191`）。
-EXPECTED_CONSUMER_CHECKS=162
+EXPECTED_CONSUMER_CHECKS=170
 
 command -v perl >/dev/null 2>&1 || { echo "○ skip: perl が無いため retrospective Stop hook self-test をスキップ"; exit 0; }
 # rc=0 でも -d を検査する — 2>&1 の合流は「成功 + stderr 警告」の環境で変数へ
@@ -562,6 +562,23 @@ expect_occurrences "$ROOT/hooks/retrospective-chain-tail.mjs" 'typeof input.mode
 perl -0pi -e 's/typeof input\.model === "string" && input\.model !== ""/typeof input.model === "string"/' "$ROOT/hooks/retrospective-chain-tail.mjs"
 check_mutation "空文字の model を Codex ホストと見なす" "空文字の model は Codex ホストと見なさない" "$ROOT" chain-boundary
 
+# Claude Code v2.1.345 以降は model も載せる。model だけで Codex と決める形へ戻すと、自動の振り返りが
+# 無音で止まる（Issue `#3323`）。turn_id を見ない形は、Codex へ表示用の Feedback を出す向きの退行。
+ROOT="$(make_fixture chain-tail-claude-shape-removed)"
+expect_occurrences "$ROOT/hooks/retrospective-chain-tail.mjs" 'input.model !== "" && !claudeCode' 1
+perl -0pi -e 's/input\.model !== "" && !claudeCode/input.model !== ""/' "$ROOT/hooks/retrospective-chain-tail.mjs"
+check_mutation "model だけで Codex と決める（Stop）" "model も載せる Claude Code の Stop（v2.1.345 以降の形）は Codex と見なさない" "$ROOT" chain-boundary
+
+ROOT="$(make_fixture chain-tail-turn-id-ignored)"
+expect_occurrences "$ROOT/hooks/retrospective-chain-tail.mjs" ' && !("turn_id" in input)' 1
+perl -0pi -e 's/ && !\("turn_id" in input\)//' "$ROOT/hooks/retrospective-chain-tail.mjs"
+check_mutation "turn_id を見ずに Claude Code と決める（Stop）" "Claude Code の形でない model 付きの Stop が無音でない" "$ROOT" chain-boundary
+
+ROOT="$(make_fixture context-claude-shape-removed)"
+expect_occurrences "$ROOT/hooks/retrospective-context.sh" 'input.model !== "" && !claudeCode' 1
+perl -0pi -e 's/input\.model !== "" && !claudeCode/input.model !== ""/' "$ROOT/hooks/retrospective-context.sh"
+check_mutation "model だけで Codex と決める（事前注入）" "model も載せる Claude Code（v2.1.345 以降の形）の bypassPermissions は注入を維持" "$ROOT" context
+
 ROOT="$(make_fixture stop-detector-rc-guard)"
 expect_occurrences "$ROOT/hooks/retrospective-stop.sh" 'if [ "$DETECTOR_RC" -eq 2 ]; then' 1
 perl -0pi -e 's/if \[ "\$DETECTOR_RC" -eq 2 \]; then/if [ "\$DETECTOR_RC" -ne 0 ]; then/' "$ROOT/hooks/retrospective-stop.sh"
@@ -927,7 +944,7 @@ if [ "$JOB_N" -gt "$RETRO_JOBS" ] && [ "$_retro_waits" -eq 0 ]; then
 fi
 
 # 件数は名前付き定数で持つ（このファイルは EXPECTED_CONSUMER_CHECKS で既にその慣習）。
-EXPECTED_MUTATIONS=84
+EXPECTED_MUTATIONS=87
 if [ "$MUTATIONS" -ne "$EXPECTED_MUTATIONS" ]; then
   echo "✗ mutation 実行数が不正: ${MUTATIONS}（期待 ${EXPECTED_MUTATIONS}）" >&2
   exit 1

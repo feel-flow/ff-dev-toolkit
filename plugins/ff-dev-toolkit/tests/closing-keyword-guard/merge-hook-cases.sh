@@ -233,8 +233,168 @@ STUB
   mc_test_run 'sudo echo "gh pr merge 7 --squash"'; mc_test_assert silent 'sudo越しの説明文字列は実行ではない'
   mc_test_run 'gh issue create --body "gh pr merge 7 --squash"'; mc_test_assert silent '別サブコマンドの引数はmergeではない'
   mc_test_run 'gh issue edit 1 --body "gh pr merge はまだ"'; mc_test_assert silent 'issue editの本文はmergeではない'
-  mc_test_run 'GH_PAGER=cat gh issue edit 1 --body "gh pr merge はまだ"'; mc_test_assert note 'gh環境の前置代入はmergeでなければ通知して通す'
+  mc_test_run 'GH_PAGER=cat gh issue edit 1 --body "gh pr merge はまだ"'; mc_test_assert silent 'gh環境の前置代入もmergeでないことが明らかなら通知しない'
   if [ ! -s "$tmp/gh-calls" ]; then ok 'merge hook: gh環境の前置代入は照会しない'; else bad 'merge hook: gh環境の前置代入を照会した'; fi
+  # マージを実行しないことが字面で明らかな操作には「検査を省略した」と出さない（Issue `#3316`）。
+  local clear_count=0 clear_case
+  while IFS= read -r clear_case; do
+    [ -n "$clear_case" ] || continue
+    clear_count=$((clear_count+1))
+    mc_test_run "$clear_case"; mc_test_assert silent "マージでないことが明らか: $clear_case"
+    if [ -s "$tmp/gh-calls" ]; then bad "merge hook: マージでない操作で照会した: $clear_case"; fi
+  done <<'CLEAR'
+gh pr view "$PR" --json state,mergedAt
+gh pr view $PR --json state,mergedAt --jq .state
+gh pr view "$PR" -R "$REPO" --json mergeCommit --jq .mergeCommit.oid
+gh -R "$REPO" pr view 12 --json mergedAt
+gh -R owner/repo pr view 12 --json mergedAt
+gh --repo="$OWNER/$NAME" pr view 12 --json mergedAt
+gh pr -R "$REPO" view 12 --json mergedAt
+STATE="$(gh pr view 12 --json state,mergedAt --jq .state)"
+STATE="$(gh pr view "$PR" --json state,mergedAt --jq '.state')"; echo "$STATE"
+STATE=$(gh pr view "$PR" --json mergedAt | jq -r .mergedAt)
+export STATE="$(gh pr view "$PR" --json mergedAt)"
+if [ "$(gh pr view 12 --json state,mergedAt)" = MERGED ]; then echo ok; fi
+for p in $PRS; do gh pr view "$p" --json mergedAt; done
+gh pr list --search "$Q" --json number,mergedAt
+gh pr list --head "$(git branch --show-current)" --json mergedAt
+gh pr checks "$PR" && gh pr view "$PR" --json mergedAt
+gh pr comment "$PR" --body "please merge"
+D="$HOME/abcd"; gh pr view 12 --json mergedAt
+cd "$DIR" && gh pr view "$PR" --json mergedAt && git pull
+GH_REPO=o/r gh pr view "$PR" --json mergedAt
+env FOO="$X" gh pr view 12 --json mergedAt
+gh api "repos/$R/pulls/$N" --jq .merged_at
+gh issue comment "$N" --body "merge した"
+export GH_REPO="$R"; gh pr view 12 --json mergedAt
+cd "$HOME/gh-work" && gh pr view "$PR" --json mergedAt
+echo gh merge; GH_REPO="$R" gh pr view "$PR" --json state
+gh pr view "$PR" --json mergedAt --jq "$(git log --grep "gh pr merge" -1 --format=%s)"
+GH_EDITOR=true GH_PAGER= gh pr edit "$PR" --body merge
+CLEAR
+  if [ "$clear_count" -eq 28 ]; then ok 'merge hook: マージでない操作の集合を全件実走'; else bad "merge hook: マージでない操作の集合が空/欠落 ($clear_count)"; fi
+  # 本文を heredoc で渡す PR 作成も、本文に merge の語があるだけでは通知しない
+  mc_test_run "$(printf 'gh pr create --title "$T" --body "$(cat <<%sEOF%s\nmerge の説明\nEOF\n)"' "'" "'")"; mc_test_assert silent 'マージでないことが明らか: heredoc本文のpr create'
+  # 曖昧な形は今までどおり通知する。通知は未検査・操作を止めていないこと・手で確かめる方法を伝え、入力の値は出さない
+  local unclear_count=0
+  while IFS= read -r clear_case; do
+    [ -n "$clear_case" ] || continue
+    unclear_count=$((unclear_count+1))
+    mc_test_run "$clear_case"; mc_test_assert note "マージでないと言い切れない: $clear_case"
+    if printf '%s' "$out" | jq -e '.systemMessage == .hookSpecificOutput.additionalContext and (.systemMessage | contains("未検査") and contains("操作を止めていません") and contains("finish.sh precheck") and contains("gh pr view <PR番号>") and (contains("SECRETISH") | not))' >/dev/null 2>&1; then
+      ok "merge hook: 未検査・続行・手動確認を伝え、値を出さない: $clear_case"
+    else bad "merge hook: 通知の内容が足りない/値が漏れた: $clear_case (out=[$out])"; fi
+  done <<'UNCLEAR'
+X="$(gh pr merge 12 --squash --subject SECRETISH)"
+X=$(gh pr merge "$SECRETISH" --squash)
+gh pr view "$(gh pr merge 5 --squash)" --json mergedAt
+gh pr view "$(echo "$(gh pr merge 5 --squash)")" --json mergedAt
+gh pr view "$SECRETISH" --json mergedAt --jq "$(eval "$SECRETISH")"
+gh pr view "$PR" --json mergedAt > >(gh pr merge 5)
+gh pr view "$SECRETISH" --json mergedAt --jq =(gh pr merge 5 --squash)
+gh pr view "`gh pr merge 5`" --json mergedAt
+gh pr "$SECRETISH" merge
+gh "$SECRETISH" merge
+gh $SECRETISH pr view --json mergedAt
+gh -R $SECRETISH pr view 12 --json mergedAt
+gh -R "$@" pr view 12 --json mergedAt
+gh -R "${SECRETISH[@]}" pr view 12 --json mergedAt
+GH_REPO="$SECRETISH" gh "$SUB" merge
+gh api -X PUT "repos/$R/pulls/$SECRETISH/merge"
+gh api "repos/$R/pulls/$SECRETISH/merge" --method "$M"
+gh api graphql -f query="mutation { mergePullRequest $SECRETISH }"
+gh api "$SECRETISH" "repos/$R/pulls/5/merge"
+gh api "-X" PUT "repos/$R/pulls/$SECRETISH/merge"
+gh api $SECRETISH --jq .merged_at
+gh alias set x "$SECRETISH merge"
+gh codespace ssh -- "gh pr merge $SECRETISH"
+Y="$(M=merge; gh pr $M 5)" gh pr comment 1 --body merge
+gh pr view "$SECRETISH" --json mergedAt --jq$(gh pr merge 5 --squash)=$(echo .mergedAt)
+gh pr view "$SECRETISH" --json mergedAt --j$(gh pr merge 5 --squash)q="$(echo .mergedAt)"
+echo gh merge; GH_REPO="$SECRETISH" gh pr "$SUB" 5 --squash
+echo gh merge; HOME="$SECRETISH" gh "$SUB" 5 --body cd
+X=$(git rebase --exec "gh pr merge 5" "$SECRETISH")
+gh pr view "$SECRETISH" --json mergedAt --jq "$(git ls-remote --upload-pack "gh pr merge 5" "$B")"
+X=$(gh -R {o/SECRETISH,pr,merge,5,--squash,--subject} status)
+X=$(gh -R SECRETISH{,pr,merge,5,--squash,--subject} status)
+X=$(gh pr -R {o/SECRETISH,merge,5,--squash,--subject} view)
+X=$(gh -R SECRETISH* status merge)
+X=$(gh -R {o/SECRETISH,pr,merge,5,--subject}"$V" status)
+GH_EDITOR='gh pr merge 5 --squash --subject SECRETISH' gh pr edit 5
+env GH_PAGER="gh pr merge $SECRETISH" gh pr view 5
+GH_BROWSER="$SECRETISH" gh pr view 5 --web; echo gh merge
+gh pr view ${(e)SECRETISH} merge
+gh pr view "${SECRETISH@P}" merge
+GIT_SSH_COMMAND='gh pr merge 5 --squash --subject SECRETISH' gh pr checkout "$N"
+UNCLEAR
+  if [ "$unclear_count" -eq 41 ]; then ok 'merge hook: 曖昧な操作の集合を全件実走'; else bad "merge hook: 曖昧な操作の集合が空/欠落 ($unclear_count)"; fi
+  # 通知の要否を決める字句解析は、1 回の呼び出しで 32 回まで。超えた分は調べずに知らせる（置換の中の区間が多い
+  # 入力で時間切れになると、同じ呼び出しの後ろにあるマージの拒否が消えるため）。回数は呼び出し全体で数える
+  local clear_many='jq' clear_split='' clear_index=1
+  while [ "$clear_index" -lt 40 ]; do clear_many="$clear_many|jq"; clear_split="$clear_split \"\$(jq a)\""; clear_index=$((clear_index+1)); done
+  mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$(jq|jq|jq|jq|jq|jq|jq|jq)\""; mc_test_assert silent '置換の中の区間が上限に収まれば、通知しない'
+  mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_many)\""; mc_test_assert note '1 つの置換の区間が多すぎる入力は、調べずに知らせる'
+  mc_test_run "gh pr view \"\$N\" --json mergedAt$clear_split"; mc_test_assert note '置換の数が多すぎる入力は、調べずに知らせる'
+  mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_many)\"
+gh pr merge \"\$N\" --squash"; mc_test_assert deny '上限を超えた入力の後ろのマージも止める'
+  # 語と区間の数にも上限がある。空の区間（置換の中の空行）も数える
+  local clear_blank clear_words
+  clear_blank="$(printf '%600s' '' | tr ' ' '\n'; printf jq)"; clear_words="$(printf '%600s' '' | sed 's/ / a/g')"
+  mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_blank)\""; mc_test_assert note '置換の中の空行が多すぎる入力は、調べずに知らせる'
+  mc_test_run "gh pr view \"\$N\" --json mergedAt$clear_words"; mc_test_assert note '語が多すぎる入力は、調べずに知らせる'
+  mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_blank)\"
+gh pr merge \"\$N\" --squash"; mc_test_assert deny '空行が多すぎる入力の後ろのマージも止める'
+  # 明らかにマージでない操作と同居していても、マージは止める
+  for clear_case in 'gh pr view "$PR" --json mergedAt; gh pr merge "$PR" --squash' 'STATE="$(gh pr view "$PR" --json mergedAt)"; gh pr merge "$PR" --squash' 'D="$HOME/abcd"; gh pr merge 7 --squash' \
+    'STATE="$(gh pr view 7 --json mergedAt)" gh pr merge 7 --squash' 'gh -R "$REPO" pr merge 7 --squash' 'gh pr view 7 --json mergedAt && gh pr merge 7 --squash'; do
+    mc_test_run "$clear_case"; mc_test_assert deny "同居するmergeは止める: $clear_case"
+  done
+  # ACK は利用者が選んだ省略なので、手で確かめる案内を付けない
+  mc_test_run 'FF_MERGE_CLOSING_ACK=1 gh pr merge 7 --squash'
+  if printf '%s' "$out" | jq -e '.systemMessage | contains("FF_MERGE_CLOSING_ACK=1により検査を省略しました") and (contains("finish.sh precheck") | not)' >/dev/null 2>&1; then ok 'merge hook: ACKの省略は案内を足さず知らせる'; else bad "merge hook: ACKの通知が違う (out=[$out])"; fi
+  # 変異: 判定を外す / 緩めると、上の 2 つの集合がそれぞれ赤になることを写しで確かめる
+  local clear_real="$hook" clear_mut="$tmp/mc-mut"
+  mkdir -p "$clear_mut/tests" "$clear_mut/scripts"
+  cp -R "$PLUGIN_ROOT/hooks" "$clear_mut/hooks"; cp -R "$PLUGIN_ROOT/scripts/lib" "$clear_mut/scripts/lib"; cp -R "$PLUGIN_ROOT/tests/lib" "$clear_mut/tests/lib"
+  hook="$clear_mut/hooks/guard-merge-closing-keyword.sh"
+  mc_clear_mutate() { # <label> <sed式>
+    sed "$2" "$clear_real" >"$hook"
+    if cmp -s "$clear_real" "$hook"; then bad "merge hook: $1 の変異が当たっていない"; return 1; fi
+  }
+  if mc_clear_mutate MC-CLEAR-M1 's/^mc_clearly_not_merge() {$/mc_clearly_not_merge() { return 1/'; then
+    mc_test_run 'gh pr view "$PR" --json state,mergedAt'; mc_test_assert note 'MC-CLEAR-M1: 判定を外すと状態照会へ通知が戻る'
+  fi
+  if mc_clear_mutate MC-CLEAR-M2 's/^mc_clear_value() {$/mc_clear_value() { return 0/'; then
+    mc_test_run 'gh pr view "$(gh pr merge 5 --squash)" --json mergedAt'; mc_test_assert silent 'MC-CLEAR-M2: 置換の中を見ないと隠れたmergeの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M3 's/^mc_clear_single() {$/mc_clear_single() { return 0/'; then
+    mc_test_run 'gh -R $SECRETISH pr view 12 --json mergedAt'; mc_test_assert silent 'MC-CLEAR-M3: 単語分割する値を許すと曖昧なglobal flagの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M6 "s/^  case .*!.*'{'\*) return 1 ;; esac\$//"; then
+    mc_test_run 'X=$(gh -R {o/r,pr,merge,5,--squash,--subject} status)'; mc_test_assert silent 'MC-CLEAR-M6: ブレース展開を1語とみなすと、展開後のmergeの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M4 's/^      case "\${clear_inner%%=\*}" in .*$//'; then
+    mc_test_run 'gh pr view "$PR" --json mergedAt --jq$(gh pr merge 5 --squash)=$(echo .mergedAt)'; mc_test_assert silent 'MC-CLEAR-M4: オプション名を確かめないと、名前に隠れたmergeの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M5 's/^  case "\$1" in \*\[Gg\]\[Hh\]\*) ;; /  case "$1" in *gh*merge*) ;; /'; then
+    mc_test_run 'echo gh merge; GH_REPO="$R" gh pr "$SUB" 5 --squash'; mc_test_assert silent 'MC-CLEAR-M5: mergeの綴りが無いことを根拠にすると、サブコマンドが変数の回の通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M8 's/^MC_CLEAR_LEX_MAX=32$/MC_CLEAR_LEX_MAX=99999/'; then
+    mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_many)\""; mc_test_assert silent 'MC-CLEAR-M8: 回数の上限を外すと、区間が多い入力も最後まで調べる'
+  fi
+  if mc_clear_mutate MC-CLEAR-M11 's/^MC_CLEAR_STEP_MAX=512$/MC_CLEAR_STEP_MAX=99999/'; then
+    mc_test_run "gh pr view \"\$N\" --json mergedAt \"\$($clear_blank)\""; mc_test_assert silent 'MC-CLEAR-M11: 語と区間の上限を外すと、空行が多い入力も最後まで調べる'
+  fi
+  if mc_clear_mutate MC-CLEAR-M9 's/^          \*EDITOR|VISUAL.*$//'; then
+    mc_test_run "GH_EDITOR='gh pr merge 5 --squash' gh pr edit 5"; mc_test_assert silent 'MC-CLEAR-M9: 起動するプログラムの指定を見ないと、値に書いたmergeの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M10 '/zsh の展開フラグ/{n;d;}'; then
+    mc_test_run 'gh pr view ${(e)X} merge'; mc_test_assert silent 'MC-CLEAR-M10: 展開フラグを見ないと、変数の中のmergeの通知が消える'
+  fi
+  if mc_clear_mutate MC-CLEAR-M7 's/^      case "\$MC_CLEAR_GIT" in .*$/      case "$clear_raw" in [a-z]*) clear_state=args; continue ;; esac/'; then
+    mc_test_run 'X=$(git rebase --exec "gh pr merge 5" "$B")'; mc_test_assert silent 'MC-CLEAR-M7: gitのサブコマンドを問わないと、--execに渡したmergeの通知が消える'
+  fi
+  hook="$clear_real"
   mc_test_run 'gh "pr" merge "$PR" --squash'; mc_test_assert deny '引用したprでも未解決変数のmergeは止める'
   if [ ! -s "$tmp/gh-calls" ]; then ok 'merge hook: 引用したprの未解決mergeは照会しない'; else bad 'merge hook: 引用したprの未解決mergeを照会した'; fi
   mc_test_run 'gh "pr" merge 7 --squash'; mc_test_assert deny '引用したprのsquashも件名を検査する'

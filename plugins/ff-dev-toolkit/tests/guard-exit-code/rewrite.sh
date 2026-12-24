@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 公開 `#138` / Issue `#2182`: 提案・実行・集約の境界を固定する。
 # 空振り検出: helper不在/空出力は陽性で赤、競合/再検査失敗/別field変更はdeny。
+# 空振り検出: ホストの判定から context_window と turn_id の条件を外した写しでは、model を持つ Claude Code の入力が拒否へ戻って赤になる（suite 自身が流して確かめる）。
 # 空振り検出: tail の後続付き書き換えを外すと、実ガードの採用と左右の終了コードを測るケースが赤になる。
 # 空振り検出: cd 前置の受理を外すと cd 3 形の採用が、相対パスの cd を受理すると非対象形の deny が、本文へ rm を戻すと rm 不在の検査が、%q（$'…'）へ戻すと ANSI-C 引用不在の検査が、' の継ぎ（'\''）を外すと引用を含む左辺の実行結果が赤になる（実測）。
 set -euo pipefail
@@ -37,6 +38,21 @@ check jq -e '.hookSpecificOutput.permissionDecision == "deny" and .hookSpecificO
 out="$(run env GROK_PLUGIN_ROOT="$tmp" bash "$target")"
 check jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<< "$out"
 out="$(jq '.model="codex"' <<< "$json" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+check jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<< "$out"
+# Claude Code v2.1.345 以降は model も載せる。context_window があり turn_id が無い入力だけを Claude Code と読む（Issue `#3323`）
+cc_shape() { jq --argjson x "$1" '. + $x' <<< "$json" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "${2:-$target}"; }
+new_cc='{"model":"m","context_window":{"context_window_size":1}}'
+out="$(cc_shape "$new_cc")"
+check jq -e '.hookSpecificOutput.updatedInput.command != null and .hookSpecificOutput.permissionDecision == null' <<< "$out"
+for shape in '{"model":"m","turn_id":"t"}' '{"model":"m","turn_id":"t","context_window":{}}' '{"model":"m","context_window":null}' '{"model":"m","context_window":"x"}' '{"model":null}'; do
+  out="$(cc_shape "$shape")"
+  check jq -e '.hookSpecificOutput.permissionDecision == "deny" and .hookSpecificOutput.updatedInput == null' <<< "$out"
+done
+mkdir -p "$tmp/mut/tests" "$tmp/mut/scripts"
+cp -R "$root/hooks" "$tmp/mut/hooks"; cp -R "$root/tests/lib" "$tmp/mut/tests/lib"; cp -R "$root/scripts/lib" "$tmp/mut/scripts/lib"
+sed 's/ or ((\.context_window | type) == "object" and (has("turn_id") | not))//' "$target" > "$tmp/mut/hooks/guard-exit-code.sh"
+check test "$(cmp -s "$target" "$tmp/mut/hooks/guard-exit-code.sh"; echo $?)" = 1
+out="$(cc_shape "$new_cc" "$tmp/mut/hooks/guard-exit-code.sh")"
 check jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<< "$out"
 for cmd in 'printf x | tail -1 | cat; echo rc=$?' 'f() { true | tail -1; return "${PIPESTATUS[0]}"; }; f' 'cd /tmp && true | tail -1; echo rc=$?' 'printf "$SECRET" | tail -1; echo rc=$?'; do
   next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"

@@ -953,6 +953,10 @@ run_hook "$D_FIRE_PY" CLAUDECODE=0
 assert_pass 'DN14: CLAUDECODE が 1 以外でも発火させない'
 RUN_EXTRA='{"model":"gpt-5"}' run_hook "$D_FIRE_PY" CLAUDECODE=1
 assert_pass 'DN15: CLAUDECODE=1 を受け継いだ別ホスト（入力に model がある。Claude Code から起動した codex exec）では発火させない'
+RUN_EXTRA='{"model":"m","turn_id":"t","context_window":{}}' run_hook "$D_FIRE_PY" CLAUDECODE=1
+assert_pass 'DN15b: turn_id を持つ入力（Codex）では、context_window があっても発火させない'
+RUN_EXTRA='{"model":"m","context_window":{"context_window_size":1}}' run_hook "$D_FIRE_PY" CLAUDECODE=1
+if [ "$DECISION" = deny ]; then ok 'DN15c: model と context_window を持つ Claude Code（v2.1.345 以降）の入力では述語 D を発火させる'; else bad "DN15c: 新しい Claude Code の入力で D が発火しない: rc=[$RC] out=[$OUT]"; fi
 run_hook "$D_FIRE_PY" CLAUDECODE=1 GROK_PLUGIN_ROOT=/opt/grok
 assert_pass 'DN16: grok root がある環境では CLAUDECODE=1 でも発火させない'
 LW_ENV=()
@@ -1449,12 +1453,19 @@ else
   if [ "$DECISION" = "deny" ]; then ok "M22: Claude Code 以外のホストで述語 D を落とす分岐を消した変異は DN17 を deny し、D の検査が赤になる"; else bad "M22: 変異が効いていない: out=[$OUT]"; fi
 fi
 cp "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"
-sed 's/^if \[ -n "${GROK_PLUGIN_ROOT:-}" \] || \[ "\$has_model" = 1 \]; then$/if false; then/' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
+sed 's/^if \[ -n "${GROK_PLUGIN_ROOT:-}" \] || \[ "\$other_host" = 1 \]; then$/if false; then/' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
 if cmp -s "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"; then
   bad "M24: sed が当たらず変異が注入されていない（針が古い）"
 else
   RUN_EXTRA='{"model":"gpt-5"}' run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_PY" CLAUDECODE=1
   if [ "$DECISION" = "deny" ]; then ok "M24: CLAUDECODE だけで Claude Code と決める変異は DN15 を deny し、D の検査が赤になる"; else bad "M24: 変異が効いていない: out=[$OUT]"; fi
+fi
+sed 's/ or ((\.context_window | type) == "object" and (has("turn_id") | not))//' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
+if cmp -s "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"; then
+  bad "M25: sed が当たらず変異が注入されていない（針が古い）"
+else
+  RUN_EXTRA='{"model":"m","context_window":{}}' run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_PY" CLAUDECODE=1
+  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M25: model の有無だけでホストを決める変異は DN15c を素通しし、D の検査が赤になる"; else bad "M25: 変異が効いていない: out=[$OUT]"; fi
 fi
 cp "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"
 if mutate_dp '/pfrom\[cur\] = pp; i++; continue }$/d' M20; then

@@ -602,7 +602,7 @@ case "$tool" in
     ;;
   Bash)
     cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null)" || exit 0
-    cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+    ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
     [ -n "$cmd" ] || exit 0
     # heredoc 本文（`<<` / `<<-` のトークン以降、終端行まで）は実行されるコマンドでは
     # なくデータなので、判定対象から落とす。`cat <<'EOF' > notes.md` の本文に

@@ -7,6 +7,9 @@
 # 末尾の _mc_part_loaded の行は読み込み完了の印。bash 3.2 互換。
 # pipefail-inherited: merge-cleanup.sh が set -Eeuo pipefail の下で source する
 
+# 以後の git の通信（fetch / pull / ls-remote / push）に、応答を待つ時間の上限を付ける
+ff_git_network_limits
+
 # ---- Step 0.6: 設定可能な保護ブランチパターン（`Issue #1056`） -------------------
 #
 # release/* は運用によって「長命な統合ブランチ」（保護が正しい）と「リリース単位の
@@ -40,6 +43,10 @@ else
       [[:space:]]*|*[[:space:]])
         die "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンに前後の空白があります: '${PROTECT_ITEM}' — ブランチ名は空白も含めて照合されるため、この指定は意図どおり保護しません"
         ;;
+      *[$' \t\n\r\v\f']*)
+        # ブランチ名に使えない ASCII の空白だけを拒む（全角の空白は使えるので [[:space:]] にしない）
+        die "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンの途中に空白があります: '${PROTECT_ITEM}' — 区切りは ':' です（例: 'release/*:lts/*'）。空白で区切ると全体が 1 つのパターンになり、release/* も含めて何も保護しません"
+        ;;
       *\[*|*\]*)
         # release/[[:digit:]]* のような文字クラスは、クラス内の ':' が区切り文字と
         # 衝突して黙って分断される（エラーにならないまま保護が消える fail-open）。
@@ -51,6 +58,34 @@ else
     PROTECT_EXTRA_PATTERNS+=("$PROTECT_ITEM")
   done
 fi
+
+# dry-run のサマリーへ、保護パターンの案内を足す。サマリーの外に書くと、finish.sh cleanup の
+# 既定の表示（サマリー以降だけ）に載らない。リモートの一覧を取得できた回だけ呼ぶこと。
+report_protect_patterns() { # <"name<TAB>oid" のリモート一覧>
+  local names="" name="" pat="" hit="" base="" joined=""
+  # 未設定なら既定の release/* なので名指ししない。一覧を読めない回も「無い」と言わない
+  [ -z "$PROTECT_RAW" ] \
+    || names="$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ && cut -f1 "$1")" || names=""
+  for pat in ${PROTECT_EXTRA_PATTERNS[@]+"${PROTECT_EXTRA_PATTERNS[@]}"}; do
+    hit=1
+    if [ -n "$names" ]; then
+      hit=0
+      while IFS= read -r name; do
+        # shellcheck disable=SC2254
+        case "$name" in $pat) hit=1; break ;; esac
+      done <<< "$names"
+      [ "$hit" = "1" ] || echo "- ℹ️ 保護パターン '${pat}' に一致するブランチはありません（区切りは ':' です。空白や ',' では区切れません）"
+    fi
+    # 案内は、一致したパターンに足す形にする。一致しないパターンは区切りの間違いかもしれず、どこで切るかも
+    # 決められない（',' はブランチ名にも使える）。引き継がずに既定の release/* を残す形へ戻す
+    case "${hit}:${pat}" in
+      *:'release/*' | 0:*) base='release/*:' ;;
+      *) joined="${joined}${pat}:" ;;
+    esac
+  done
+  [ "${#DELETED_LEFTOVERS[@]}" -gt 0 ] || return 0
+  echo "- 残したいブランチがあるときは、':' でつないで全部指定する: FF_MERGE_CLEANUP_PROTECT_BRANCHES=$(ff_shell_quote "${base}${joined}<ブランチ>")"
+}
 
 # ---- Step 0.7: マージ済み PR 照合上限（`Issue #835`） ---------------------------
 #
@@ -233,7 +268,7 @@ PR_CROSS_REPO="$(printf '%s' "$GH_OUT" | jq -r '.isCrossRepository')"
 # 「照合すべき OID が無い」ことで、どの選択肢にも含まれない）。壊れ方は 2 通りで、
 # 実際に来るのは前者だけ:
 #   - "null": jq -r が JSON null を文字列化した値。git が object name として解析できず
-#     push は `stale info` にも `remote ref does not exist` にもマッチせず rc=1 になる
+#     push は `stale info` にもマッチせず rc=1 になる
 #   - 空文字列: --force-with-lease=<ref>: は「ref は存在しないはず」という別の意味に
 #     なり、lease 拒否（= マージ後 push あり）として誤報される。jq -r が空を返す経路は
 #     無いので実質到達不能だが、保険で同じ扱いにする

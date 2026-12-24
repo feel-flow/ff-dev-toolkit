@@ -149,7 +149,7 @@ git diff --name-only -- <1) で得た staged パス>
 - A・B・C・J の広域検査は commit 前の `--run` から外し、直接影響する検査を PR の差分ゲート、残りを公開前の全件ゲートで確認する。報告には「局所変更のため広域検査は後段」と明記し、一覧の取得を suite の合格に数えない。
 - 一覧や単体確認の失敗・未検査・実行中の index や対象ファイルの変化があれば commit しない。ほかの種別がある回、公開・安全境界・共有基盤の変更、影響不明の回、全件検証の機会がない環境では下記の固定表を `--run` で実行する。導入先の必須検査は常に優先する。
 
-**固定表を実行する場合**は、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
+**固定表を実行する場合**は、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck`・`shellcheck-part2` は単体でも数分かかる（実測の経過時間の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜341 秒、`shellcheck-part2` は 111〜177 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
 
 **全件ゲートを置き換えない。** プリフライトは staged の先行検査。通常 PR の最終検証は変更ベースの部分ゲート、公開前・安全境界の変更は全件ゲートとする（配布先ではプロジェクトの必須検査と検証強度の規定を優先する）。
 
@@ -165,7 +165,7 @@ git diff --name-only -- <1) で得た staged パス>
 |---|---|---|
 | A. 配布 Markdown | `plugins/ff-dev-toolkit/docs-template/**/*.md` または `plugins/ff-dev-toolkit/skills/**/*.md` | `docs-gates` / `plugin-root-contract` / `skill-references-existence` |
 | B. 公開同期対象 | `plugins/ff-dev-toolkit/**`（種別 A も含む公開同期対象の全体）または `changelog.d/*.md` | `sync-forbidden-patterns` / `skill-count-consistency` |
-| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` |
+| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` / `shellcheck-part2` |
 | J. ff-dev-toolkit を含む shell の回（Cへの条件付き追加） | 種別 C に当たり、かつ staged（ACDMRT）に `plugins/ff-dev-toolkit/**` のパスがある回（`*.sh` 以外・削除・種別変更も数える）。staged がすべて他のプラグイン・`oss/`・リポジトリ直下にある回は当てない | `run-all` |
 | D. docs 仕様文書 | リポジトリ直下の `docs/**/*.md`（`plugins/ff-dev-toolkit/docs-template/` は含まない）または `.version-claims/**`。staged（ACDMR）で判定し、削除だけの回も判定する | `docs-version-changelog` / `docs-frontmatter-repo` |
 | E. 断片内容（Bへの条件付き追加） | `changelog.d/*.md` が staged（ACMR）。README.md と下位ディレクトリは除く | `changelog-fragments` |
@@ -180,7 +180,7 @@ git diff --name-only -- <1) で得た staged パス>
 - 種別 G は、新規 suite を追加した回に発生する docs の登録 suite 数記載のずれ（`docs-fact-drift`）と試験隔離ヘルパーの callsite 名簿漏れ（`adapter-env-isolation-selftest`）を commit 前に拾う（OBS-041）。既存 suite の修正（`M`）や削除（`D`）だけの回はこの 2 本を追加せず、A〜F の判定も変えない
 - 種別 H は、テストや selftest に部分 skip の理由行（`` `  ○ skip:` `` や同ファイル内の skip ヘルパー呼び出し）を足した回・削除した回や許容表を変えた回に、`release-skip-profile.tsv` への未登録や固定発生元の欠落を commit 前に拾う（OBS-550。`skip-line-contract` 単体の実測は 34.65 秒で 1 分未満）。skip の理由行に触れない変更では追加せず、A〜G の判定も変えない
 - 種別 I は、開発元にしか無いパスへ依存した suite の変更を commit 前に公開配置で回す（OBS-304。開発元の全件ゲートと CI が緑でも、リリースの gate 段の `public-layout` で初めて赤になっていた）。`public-layout` の suite 指定（内部の差し替え口）へ対象の suite 名だけを渡して 1 回回す。コメント・空行だけの変更（依存の宣言の追加など）と、除外名簿に載った suite（渡すと公開配置に無いファイルで赤になる。OBS-576）は対象にせず、A〜H の判定も変えない
-- 種別 J の `run-all`（`tests/run-all/verify.sh`）は `run-all.sh` 自身の回帰検証で、依存の宣言（`# run-all-depends:`）はプラグイン ff-dev-toolkit の中のパスだけを持つ（`*.sh` 以外の設定・fixture も含む）。staged がすべてプラグインの外にある回（他のプラグインのスクリプトだけを変えた回など）には拾える違反が無いので回さない。種別 C に当たった回でも、プラグインの中のパスが 1 つでも staged にあれば（`*.sh` でなくても、外へ移した削除側でも、symlink への置き換えのような種別変更でも）回す。リポジトリ全体の `*.sh` を検査する `repository-test-contracts` と `shellcheck` は種別 C に残す。条件は依存の宣言から導かず、固定の接頭辞で決める（監視 glob にしない）。A〜I の判定は変えない
+- 種別 J の `run-all`（`tests/run-all/verify.sh`）は `run-all.sh` 自身の回帰検証で、依存の宣言（`# run-all-depends:`）はプラグイン ff-dev-toolkit の中のパスだけを持つ（`*.sh` 以外の設定・fixture も含む）。staged がすべてプラグインの外にある回（他のプラグインのスクリプトだけを変えた回など）には拾える違反が無いので回さない。種別 C に当たった回でも、プラグインの中のパスが 1 つでも staged にあれば（`*.sh` でなくても、外へ移した削除側でも、symlink への置き換えのような種別変更でも）回す。リポジトリ全体の `*.sh` を検査する `repository-test-contracts`・`shellcheck`・`shellcheck-part2` は種別 C に残す。条件は依存の宣言から導かず、固定の接頭辞で決める（監視 glob にしない）。A〜I の判定は変えない
 
 #### プリフライトの実行手順
 
@@ -193,7 +193,7 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --run'
 ```
 
-`--run` は当たった suite を直列に回す。種別 C を含む回は `repository-test-contracts` と `shellcheck` の 2 本だけで実測の和が 380〜456 秒になり、他の種別と並ぶ回・負荷下・種別 J の `run-all` が加わる回は合計が foreground の上限 600 秒を超えうるので、親が手順 6 を実行した worktree で最初から background で起動し、完了を待つ（サブエージェントへ委譲しない。下の `run-all` の規定と同じ理由）。
+`--run` は当たった suite を直列に回す。種別 C を含む回は `repository-test-contracts`・`shellcheck`・`shellcheck-part2` の 3 本だけで実測の和が 491〜758 秒になり、foreground の上限 600 秒を超えうるので、親が手順 6 を実行した worktree で最初から background で起動し、完了を待つ（サブエージェントへ委譲しない。下の `run-all` の規定と同じ理由）。
 
 | 終了コード | 出力 | 報告 |
 |---|---|---|
@@ -215,6 +215,7 @@ bash plugins/ff-dev-toolkit/tests/sync-forbidden-patterns/verify.sh
 bash plugins/ff-dev-toolkit/tests/skill-count-consistency/verify.sh
 bash plugins/ff-dev-toolkit/tests/repository-test-contracts/verify.sh
 bash plugins/ff-dev-toolkit/tests/shellcheck/verify.sh
+bash plugins/ff-dev-toolkit/tests/shellcheck-part2/verify.sh
 bash plugins/ff-dev-toolkit/tests/docs-version-changelog/verify.sh
 bash plugins/ff-dev-toolkit/tests/docs-frontmatter-repo/verify.sh
 # E が当たった回だけ（断片が無い回は B に追加しない）
@@ -239,11 +240,11 @@ bash "<script>" > "<log>" 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
 
 `<script>` と `<log>` は引用符で囲む。空白を含む絶対パスを素のまま置くと、ログの途中までが出力先になり、残りがスクリプトの引数になる。呼び出し側は、終了コードで緑赤を分ける前に `<log>` を読む。suite が名指しした違反箇所はログ側に残る。
 
-種別 C・J は他の suite と分けて回す（判定器の `--run` は種別 C・J も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all`、`repository-test-contracts`、`shellcheck` は、それぞれ別のスクリプトにする。種別 C・J のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C・J 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C・J を他の suite と同じスクリプトへ連結しない。
+種別 C・J は他の suite と分けて回す（判定器の `--run` は種別 C・J も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all`、`repository-test-contracts`、`shellcheck`、`shellcheck-part2` は、それぞれ別のスクリプトにする。種別 C・J のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C・J 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C・J を他の suite と同じスクリプトへ連結しない。
 
 `run-all` は負荷下で 593 秒まで伸びる。foreground の上限 600 秒を安全な上限にはできない。親が、手順 6 を実行した worktree で、最初から background で起動し、完了を待つ。明示 background を止める hook はサブエージェントの Bash が対象で、親の起動は対象外である。正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先に長時間コマンドを foreground で待たせる契約」節。`run-all` はサブエージェントへ委譲しない。
 
-`shellcheck` の実測は 140〜216 秒で、foreground の上限には収まる。サブエージェントが回すときは、実測の数分を超える timeout をその呼び出しに明示する。foreground で完了を待つ。親が回すときは `run-all` と同じく最初から background で起動し、完了を待つ。
+`shellcheck` の実測の経過時間は 140〜341 秒、`shellcheck-part2` は 111〜177 秒で、foreground の上限には収まる。サブエージェントが回すときは、実測の数分を超える timeout をその呼び出しに明示する。foreground で完了を待つ。親が回すときは `run-all` と同じく最初から background で起動し、完了を待つ。
 
 判定順序は手順 7 と同じで、**実行できなかった**を先に切り分ける。suite ファイルが存在しない・依存コマンドが無い・suite 自身が「skip」と報告した場合は、終了コードが 0 でも**違反なしへ倒さない**。「実行できなかった」と「違反なし」を別の状態として報告し、緑扱いにせず commit へ進まない側の判定にする（fail-closed）。実行できた suite だけを終了コードで緑赤に分ける。`tests/run-all/verify.sh` の単体の起動は、別セッションの全件ゲート・`public-layout`・リリースが動いていても止まらず、待たない（観測を自分の系譜へ閉じ、ゲート間の排他へ参加しない）。終了コード 2 で観測を隔離できないこと（`ps` が無い・プロセス一覧を取得できない・隔離した後も系譜の外のゲートが見える）を名指しした回は「実行できなかった」とする。製品の違反でも緑でもない。次の一手は stderr の `復帰:` 行に従う。
 

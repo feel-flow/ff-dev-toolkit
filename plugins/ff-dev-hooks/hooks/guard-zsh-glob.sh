@@ -193,6 +193,10 @@ esac
 
 # Claude Code の Bash は noequals / nobareglobqual 設定の zsh で動く（2026-12-19 実測。Issue `#3292`）。
 # CLAUDECODE=1 だけでは決めない（Claude Code から起動した codex / grok / Antigravity を除外）。
+# codex との見分けは入力の形で行う。Claude Code v2.1.345 以降は PreToolUse の入力にも model を載せるので、model の
+# 有無だけでは決まらない（Issue `#3323`）。同じ版から一緒に載る context_window があり、Codex だけが持つ turn_id が
+# 無い入力を Claude Code と読む。model だけの入力など、どちらとも決められない形は素の zsh と読む（止める側）。
+# 同じ式を tests/lib/zsh-expansion-guard.sh も持つ（片方だけ直すと = 始まりの語の判定が食い違う）。
 claude_code_checked=0
 is_claude_code=0
 is_claude_code_host() {
@@ -200,7 +204,7 @@ is_claude_code_host() {
     claude_code_checked=1
     if [ "${CLAUDECODE:-}" = 1 ] && [ -z "${GROK_PLUGIN_ROOT:-}" ] && [ -z "${FF_DEV_TOOLKIT_AGY_HOOK_EVENT:-}" ]; then
       if command -v jq >/dev/null 2>&1 \
-        && printf '%s' "$input" | jq -e 'type == "object" and (has("model") | not)' >/dev/null 2>&1; then
+        && printf '%s' "$input" | jq -e 'type == "object" and ((has("model") | not) or ((.context_window | type) == "object" and (has("turn_id") | not)))' >/dev/null 2>&1; then
         is_claude_code=1
       fi
     fi
@@ -295,7 +299,7 @@ case "$input" in
         fi
       else
         post_cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)"
-        post_cmd="${post_cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+        ff_drop_cr post_cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
         case "$post_cmd" in
           *'$'*) jq -n '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: "zsh 展開ガード: helper が不在で直前の Bash 呼び出しの未引用変数を未検査です。ff-dev-toolkit を更新・復旧してください。"}}' ;;
         esac
@@ -321,7 +325,7 @@ elif [ -r "$expansion_helper" ]; then
 else
   # helper 不在を検出0と混同しない。scalar-only と noequals の Claude Code は停止しない。
   missing_cmd="$(printf '%s' "$input" | jq -r 'select(.tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)"
-  missing_cmd="${missing_cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+  ff_drop_cr missing_cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
   if ! is_claude_code_host; then
     case "$missing_cmd" in
       =?* | *' ='?* | *$'\t='?* | *$'\n='?*)
@@ -439,7 +443,7 @@ tab='	'
 # ---- 入力書き換え（Issue `#2255`。終了コードガードの Issue `#2182` と同じ契約） ----------------
 # 書き換え案が一意に決まる形だけ、deny の代わりに updatedInput を返す。どれか 1 つでも
 # 満たさなければ return 1 で従来の deny へ戻す（部分的には書き換えない）:
-#   - 入力書き換えを確認した Claude hook 環境（guard-exit-code.sh と同じ判定）
+#   - 入力書き換えを確認した Claude hook 環境（is_claude_code_host と CLAUDE_PROJECT_DIR。Issue `#3323`）
 #   - ASDD 設定を検証できている / heredoc が無い（本文を落とした文字列と元が一致する）
 #   - 元のコマンドに CR が無い（判定用に CR を落とした文字列を実行入力へ戻さない）
 #   - 一覧値の未引用 scalar（scalar-list の deny）が無い
@@ -635,7 +639,7 @@ EOF
 
 jq_rc=0
 cmd="$(printf '%s' "$input" | jq -r 'if (type == "object") and (.tool_name == "Bash") then ((.tool_input // {}) | if type == "object" then (.command // "") else "" end) else "" end | if type == "string" then . else "" end' 2>/dev/null)" || jq_rc=$?
-cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 if [ "$jq_rc" -ne 0 ]; then
   # rc=5 は入力が JSON でない（対象外として素通し）。それ以外はフィルタ自体の失敗。
   [ "$jq_rc" -eq 5 ] && exit 0
@@ -649,11 +653,11 @@ fi
 # 後者を `?` の後ろのどこかの `=` まで広げると `rc=$?; [ "$rc" = 0 ]` も候補になり、ヘルパが
 # 壊れた回に判定不能の deny で止まるので、判定ヘルパの述語と同じ並びに絞る。
 query_re='[?][A-Za-z_][A-Za-z0-9_-]*='
-if ! [[ $cmd =~ $query_re ]]; then
-  case "$cmd" in
-    *-*=*'*'* | *-*=*'?'* | *-*=*'['*) : ;;
-    *) glob_candidate=0 ;;
-  esac
+# `-` → `=` → glob 文字の並びは正規表現で見る。case の `*-*=*'*'*` は、並びが無い入力で bash 3.2 が全部の組を
+# 試すため、属性の多い HTML を 64 KB 書くだけで 20 秒かかる（Issue `#3315`）。
+option_re='-.*=.*[[*?]'
+if ! [[ $cmd =~ $query_re ]] && ! [[ $cmd =~ $option_re ]]; then
+  glob_candidate=0
 fi
 # rm の候補は、語としての `rm`（前後が英数字・`_`・`-` でない。`format` や `git-rm` を数えない）と、`-` の後ろの
 # `f`（`-f` / `-rf` / `--force`。オペランドの後ろに書いた回も含む）と、glob 文字の 3 つが揃う呼び出しに絞る

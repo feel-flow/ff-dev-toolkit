@@ -54,7 +54,7 @@ tool="${tool//$'\r'/}"
 [ "$tool" = "Bash" ] || exit 0
 
 cmd="$(printf '%s' "$input" | jq -r 'if .tool_name == "Bash" then (.tool_input.command // "") else "" end' 2>/dev/null)" || exit 0
-cmd="${cmd//$'\r'/}"
+ff_drop_cr cmd
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
   *switch* | *checkout* | *branch* | *worktree* | *knowledge-commit*) : ;;

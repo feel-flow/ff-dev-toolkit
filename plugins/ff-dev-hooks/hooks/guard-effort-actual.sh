@@ -261,7 +261,7 @@ command -v gh >/dev/null 2>&1 || exit 0
 command -v awk >/dev/null 2>&1 || exit 0
 
 cmd="$(printf '%s' "$input" | jq -r 'if .tool_name == "Bash" then (.tool_input.command // "") else "" end' 2>/dev/null)" || exit 0
-cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
   *merge*) : ;;
@@ -835,7 +835,7 @@ pr_unparsed="${REPO} の PR ${SELECTOR} を gh で読めたが内容を解釈で
 pr_number="$(printf '%s' "$pr_json" | jq -r '.number // empty' 2>/dev/null)" || mcp_skip "$pr_unparsed"
 pr_number="${pr_number//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 pr_body="$(printf '%s' "$pr_json" | jq -r '.body // ""' 2>/dev/null)" || mcp_skip "$pr_unparsed"
-pr_body="${pr_body//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+ff_drop_cr pr_body  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 [ -n "$pr_number" ] || mcp_skip "$pr_unparsed"
 
 # ---- 閉じる Issue の集合（GitHub が解決済みの参照を正本にする）----------------
@@ -1107,7 +1107,7 @@ while IFS= read -r row; do
   issue_state="${issue_state//$'\r'/}"
   [ "$issue_state" = "CLOSED" ] && continue
   issue_body="$(printf '%s' "$issue_json" | jq -r '.body // ""' 2>/dev/null)"
-  issue_body="${issue_body//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+  ff_drop_cr issue_body  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
   [ -n "$issue_body" ] || continue
   if is_effort_unfilled "$issue_body"; then
     if [ "$kind" = "C" ]; then

@@ -6,6 +6,7 @@
 # 空振り検出: G8（別 detach worktree での baseline 実行中は元ツリーを凍結しない）は mutation-harness で 2 変異すべて detected（g8-edit-common-dir-leak=17 fail / g8-bash-collapse-protect-trees=13 fail、SURVIVED 0、対照 98 件 pass、2026-11-21 実測）。
 # 空振り検出: G9（worktree 22 本環境での高速判定・プロセス抑止・symlink 非スキップ・サブディレクトリ symlink フォールバック、Issue `#2918` / `#2954`）は隔離コピーでの 3 変異すべて検出（g9-symlink-skip-leak=1 fail / g9-no-dotgit-cache=1 fail / g9-no-symlink-fallback=1 fail、対照 112 件 pass、2026-11-22 macOS 実測）。
 # 空振り検出: G10（別 worktree 稼働中の非交差早期通過・別 worktree 直接書込/ファイル symlink/スクリプト本文抑止・ACK 高速経路・git check-ignore キャッシュ、Issue `#3040`）は隔離コピーでの 6 変異すべて検出・SURVIVED 0（g10-no-early-exit=rc124 timeout + 2 fail / g10-direct-write-bypass=5 fail / g10-no-symlink-follow=4 fail / g10-no-script-body-check=1 fail / g10-no-ack-fastpath=1 fail / g10-no-check-ignore-cache=1 fail、対照 138 件 pass、2026-11-29 macOS / Bash 3.2 実測）。
+# 空振り検出: G11（長いコマンド。Issue `#3315`）は、記号を空白へ替える 12 連続の置換へ戻すと CPU 時間の上限（6 秒）に当たって赤、区切りを空白だけにすると既存の G2 などが赤、長い本文を空にすると「入力が長い」の検査が赤（2026-12-24 macOS 実測）。引用符と \ を消す 3 連続の置換だけを戻した写しは、この入力では上限に届かず緑のままになる。
 #
 # run-all-required: no — jq / git 不在での skip を許容する
 
@@ -901,6 +902,37 @@ else
 fi
 expect_deny "G10: ignored キャッシュ存在下でも ignored symlink → tracked 脱出は deny" \
   "$(mk_bash_json "$G10_WT_B" "echo 1 > ignored.log; echo 2 > ignored_escape.log")" 1
+
+echo "== G11: 長いコマンドでも、時間切れにならずに判定まで届く（Issue \`#3315\`） =="
+# 直す前は、引用符や記号を含む 16 KB で bash 3.2 が 10 秒以上、64 KB で登録の制限時間（30 秒）を超え、ゲートが
+# 走っていない回まで Bash の呼び出しごと止まっていた。混んだマシンで揺れないよう、上限は CPU 時間で切る。
+G11_CPU=6
+G11_BODY="$(awk 'BEGIN { for (i = 0; i < 1000; i++) printf "<p class=\"c\" data-x='\''1'\''>(a, b); `c` &amp; d|e \\n</p>\n" }')"
+G11_CMD="cat > \"$OUTSIDE/x.html\" <<'HTML'
+${G11_BODY}
+HTML
+"
+[ "${#G11_CMD}" -gt 40000 ] && ok "G11: 入力が長い（${#G11_CMD} 字）" || bad "G11: 長い入力になっていない（${#G11_CMD} 字）"
+g11_seen=""
+for g11_sh in /bin/bash "$(command -v bash)"; do
+  [ -x "$g11_sh" ] && [ "$g11_sh" != "$g11_seen" ] || continue
+  g11_seen="$g11_sh"
+  if ! "$g11_sh" -c "ulimit -t $G11_CPU && [ \"\$(ulimit -t)\" = $G11_CPU ]" 2>/dev/null; then
+    echo "  ○ skip: ulimit -t が効かないため、長い入力の CPU 時間の上限は未検査（${g11_sh}）"
+    continue
+  fi
+  for g11_case in "deny|echo x > \"$G10_WT_B/tracked.sh\"" "allow|echo x > \"$OUTSIDE/y\""; do
+    G11_RC=0
+    G11_OUT="$(mk_bash_json "$G10_WT_B" "${G11_CMD}${g11_case#*|}" | "$g11_sh" -c "ulimit -t $G11_CPU || exit 97; exec \"\$0\" \"\$1\"" "$g11_sh" "$TARGET")" || G11_RC=$?
+    g11_got=allow
+    case "$G11_OUT" in *'"deny"'*'gate-in-flight'*) g11_got=deny ;; ?*) g11_got=other ;; esac
+    if [ "$G11_RC" -eq 0 ] && [ "$g11_got" = "${g11_case%%|*}" ]; then
+      ok "G11: 長い入力の後の書き込みを判定する（${g11_case%%|*}、${g11_sh}）"
+    else
+      bad "G11: 長い入力の後の書き込みを CPU 時間 ${G11_CPU} 秒以内に判定できない（期待 ${g11_case%%|*}、${g11_sh}） — rc=${G11_RC} out=${G11_OUT:0:200}"
+    fi
+  done
+done
 
 ff_gate_marker_remove "$G10_MARKER"
 kill "$G10_PID" 2>/dev/null || true

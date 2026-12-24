@@ -67,10 +67,21 @@
 // Skill tool, so `read_file` / `Read` of exactly
 // `skills/{ace-curate,merge-cleanup,retrospective}/SKILL.md` is
 // skill-execution evidence. Unrecognized transcripts still have no boundary
-// and fail closed. Codex's `model` short-circuit is unchanged: absence of
-// `model` is not a host identity, because Claude Code omits it too.
+// and fail closed. `model` alone is not a host identity in either direction:
+// grok and Claude Code before v2.1.345 omit it, and Claude Code v2.1.345 and
+// later send it on Stop too (Issue `#3323`). See isCodexInput below.
 
 import fs from "node:fs";
+
+// Codex inputs carry `model`. Claude Code v2.1.345 and later carry it as well,
+// together with a `context_window` object and without Codex's `turn_id`; reading
+// those inputs as Codex silenced the automatic retrospective on Claude Code
+// (Issue `#3323`). Same rule as is_claude_code_host in hooks/guard-zsh-glob.sh.
+function isCodexInput(input) {
+  const cw = input.context_window;
+  const claudeCode = cw !== null && typeof cw === "object" && !Array.isArray(cw) && !("turn_id" in input);
+  return typeof input.model === "string" && input.model !== "" && !claudeCode;
+}
 
 const CAP_STAGES = [512 * 1024, 8 * 1024 * 1024];
 
@@ -790,9 +801,8 @@ process.stdin.on("end", () => {
   if (typeof input.stop_hook_active !== "boolean") process.exit(2);
   const message = typeof input.last_assistant_message === "string" ? input.last_assistant_message : "";
   // Codex renders a Stop decision:block reason as a visible HookPrompt, so that
-  // host relies on the UserPromptSubmit pre-injection alone. Codex inputs carry
-  // `model`; Claude Code's do not.
-  const codexStop = typeof input.model === "string" && input.model !== "";
+  // host relies on the UserPromptSubmit pre-injection alone.
+  const codexStop = isCodexInput(input);
   if (input.stop_hook_active || RETROSPECTIVE_DONE.test(message) || codexStop) finish("active");
   finish(reachedChainTail(input.transcript_path));
 });

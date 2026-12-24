@@ -2,8 +2,9 @@
 # zsh の equals 展開を deny、未引用 scalar を警告する。
 # 判定本体は既存 lexer を共有する。入力コマンドは評価しない。
 # Claude Code の Bash は noequals の zsh で動く（2026-12-19 実測。Issue `#3292`）ため、
-# Claude Code（CLAUDECODE=1・GROK_PLUGIN_ROOT 無し・FF_DEV_TOOLKIT_AGY_HOOK_EVENT 無し・
-# 入力に model 無し）では equals を検出・停止しない。素の zsh ホストでは従来どおり停止する。
+# Claude Code（CLAUDECODE=1・GROK_PLUGIN_ROOT 無し・FF_DEV_TOOLKIT_AGY_HOOK_EVENT 無し・入力が Claude Code の形）
+# では equals を検出・停止しない。素の zsh ホストでは従来どおり停止する。入力の形は「model が無い」か、
+# 「context_window がオブジェクトで turn_id が無い」（Claude Code v2.1.345 以降。Issue `#3323`）で見分ける。
 # 値不明の scalar は止めない（利用者の画面へは出さず、エージェントへ PostToolUse で知らせる）。
 # 同一呼び出しの直前代入が一覧を示す形だけ事前停止する。
 # 入力書き換えに対応した Claude Code 環境で permission_mode が bypassPermissions のときだけ、guard-zsh-glob.sh が scalar / scalar-list の呼び出しの先頭へ
@@ -38,9 +39,10 @@ cmd="$(printf '%s' "$input" | jq -r 'select(type == "object" and .tool_name == "
 hook_event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty | select(type == "string")' 2>/dev/null)" || hook_event=""
 # Claude Code の Bash は noequals の zsh で動く（2026-12-19 実測。Issue `#3292`）。
 # CLAUDECODE=1 だけでは決めない（Claude Code から起動した codex / grok / Antigravity を除外）。
+# 入力の形の見分け方と理由は hooks/guard-zsh-glob.sh の is_claude_code_host と同じ（同じ式を保つ）。
 is_claude_code=0
 if [ "${CLAUDECODE:-}" = 1 ] && [ -z "${GROK_PLUGIN_ROOT:-}" ] && [ -z "${FF_DEV_TOOLKIT_AGY_HOOK_EVENT:-}" ]; then
-  if printf '%s' "$input" | jq -e 'type == "object" and (has("model") | not)' >/dev/null 2>&1; then
+  if printf '%s' "$input" | jq -e 'type == "object" and ((has("model") | not) or ((.context_window | type) == "object" and (has("turn_id") | not)))' >/dev/null 2>&1; then
     is_claude_code=1
   fi
 fi

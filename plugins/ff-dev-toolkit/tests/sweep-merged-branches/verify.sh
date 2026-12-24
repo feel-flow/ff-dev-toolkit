@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 空振り検出: 隔離コピーで既定 APPLY=0 を APPLY=1 にした変異は Case 1（dry-run 不変検証）で赤になり、GUARDS_OK 判定を素通しにした変異は Case 5（gh 認証切れ・不在での fail-closed）で赤になり、dirty worktree 除外を無効化した変異は Case 4（dirty worktree 保護）で赤になる（2026-12-02 macOS / Bash 3.2 実測）。
+# 空振り検出: 保護パターンの検証（6.15〜6.20）は、修正前の版で 9 件赤。空白の判定を [[:space:]] へ広げる変異は 6.18a / 6.18b の 2 件、リモートのブランチを見ない変異は 6.18d、未設定でも名指しする変異は 6.20b、--apply でも名指しする変異は 6.19 の各 1 件が赤（2026-12-23 macOS、/bin/bash 3.2 で実測）
+# 空振り検出: Case 8 は、fetch の前の ff_git_network_limits を外した変異が 15 秒の期限で打ち切られる（rc 124）ことを常時実測する（2026-12-24 macOS、/bin/bash 3.2 で実測）
 # run-all-required: yes — PR 番号なしブランチ・worktree 棚卸しの破壊的経路を守るため改名・skip 化を許さない
 #
 # sweep-merged-branches.sh と finish.sh cleanup --sweep の回帰テスト。
@@ -10,7 +12,9 @@
 #   Case 4 (AC 4): prunable / clean / dirty / locked detached / locked prunable / 空白パス / 呼び出し元 worktree の棚卸しと保護境界
 #   Case 5 (AC 5): gh 認証切れ（--prune-worktrees --remove-worktrees 併用含む）・gh 不在・OPEN PR 1000 件打ち切り・不正 JSON の fail-closed、stderr 警告分離
 #   Case 6: -始まりブランチ名 OPEN PR 保護・--recovery-log 副作用前拒否（ツリー内・symlink・既存ファイル）・--help 依存レス・finish.sh cleanup --sweep 連携（git 外 --help 含む）
+#            保護パターンの途中の空白の拒否（rc 1・削除なし）と、どのブランチにも一致しないパターンの dry-run での名指し（6.15〜6.20）
 #   Case 7: 変異注入による空振り検出（上記 3 変異がすべて赤になることを常時実測）
+#   Case 8: --apply --fetch は、応答しないリモートで止まり続けず rc 1 で終わる（上限を付けない変異も常時実測）
 
 set -euo pipefail
 
@@ -628,6 +632,80 @@ RUN_OUT="$(
   && assert_contains "$RUN_OUT" "GH_REPO" "6.14: GH_REPO が origin と別リポジトリなら fail-closed (rc 2) で 1 本も削除しない" \
   || bad "6.14: GH_REPO 不一致が素通りした (rc=$RUN_RC)"
 
+# 保護パターンの区切りは ':'。途中の空白は拒み、カンマなどで一致しないパターンは dry-run で名指しする
+C6P="$WORK/case6p"
+setup_fixture "$C6P"
+run_protect() { # <FF_MERGE_CLEANUP_PROTECT_BRANCHES の値> [args...]
+  local FF_MERGE_CLEANUP_PROTECT_BRANCHES="$1"
+  export FF_MERGE_CLEANUP_PROTECT_BRANCHES
+  shift
+  run_sut "$SUT" "$C6P/repo" "$C6P/state" "$C6P/merged-prs.json" "$C6P/open-prs.json" ok "$@"
+}
+candidate_section() { awk '/^### 削除候補のローカルブランチ/ { f = 1 } /^### SKIP/ { f = 0 } f' <<<"$1"; }
+
+for _p_mode in --dry-run --apply; do
+  run_protect 'release/* feat/merged-oid' "$_p_mode"
+  if [ "$RUN_RC" -eq 1 ] && branch_exists "$C6P/repo" release/1.0 && branch_exists "$C6P/repo" feat/merged-oid \
+    && branch_exists "$C6P/repo" feat/merged-ancestor; then
+    ok "6.15: 途中に空白がある保護パターンは rc 1 で止まり、1 本も削除しない（${_p_mode}）"
+  else
+    bad "6.15: 途中に空白がある保護パターンが素通りした（${_p_mode} rc=${RUN_RC}）"
+  fi
+  assert_contains "$RUN_OUT" "途中に空白があります: 'release/* feat/merged-oid'" "6.15b: 該当のパターンを名指しする（${_p_mode}）"
+  assert_contains "$RUN_OUT" "区切りは ':'" "6.15c: 区切りが ':' だと知らせる（${_p_mode}）"
+done
+unset _p_mode
+
+# 上の --apply が素通りした回でも、以降の判定が fixture の欠けで崩れないよう作り直す
+C6P="$WORK/case6p-notice"
+setup_fixture "$C6P"
+# 比較の基準は「追加の保護なし」。カンマ区切りは release/* の保護も失うので、候補はこれと一致する
+run_protect none
+P_NONE_RC="$RUN_RC"
+P_NONE_CANDIDATES="$(candidate_section "$RUN_OUT")"
+assert_contains "$P_NONE_CANDIDATES" "release/1.0" "6.16: fixture: 追加の保護なしでは release/1.0 が候補になる（self-test）"
+run_protect 'release/*,feat/merged-oid'
+[ "$RUN_RC" -eq "$P_NONE_RC" ] && [ "$(candidate_section "$RUN_OUT")" = "$P_NONE_CANDIDATES" ] \
+  && ok "6.17a: 一致しない保護パターンの名指しは、削除候補と終了コードを変えない" \
+  || bad "6.17a: 名指しで削除候補か終了コードが変わった（rc=${RUN_RC}）"
+assert_contains "$RUN_OUT" "保護パターン 'release/*,feat/merged-oid' に一致するブランチはありません（区切りは ':'" "6.17b: 一致しない保護パターンを dry-run で名指しする"
+# 全角の空白が [[:space:]] に一致するのは UTF-8 ロケールだけなので、あればそれで回す（C では差が出ない）
+P_UTF8="$(locale -a 2>/dev/null | awk '!d && /^(ja_JP|en_US|C)\.(UTF-8|utf8)$/ { print; d = 1 }')"
+if LC_ALL="${P_UTF8:-C}" bash -c 'case "$1" in *[[:space:]]*) exit 0 ;; esac; exit 1' _ 'feat/全　角'; then
+  ok "6.18: fixture: 選んだロケールでは [[:space:]] が全角の空白に一致する（self-test）"
+else
+  bad "6.18: fixture: [[:space:]] が全角の空白に一致するロケールが無く、6.18b が何も確かめていない（${P_UTF8:-UTF-8 ロケールなし}）"
+fi
+# 手元には無く、リモートにだけあるブランチ。これに一致するパターンも名指ししない
+git -C "$C6P/repo" push -q origin develop:refs/heads/keep/remote-only
+LC_ALL="${P_UTF8:-C}" run_protect 'release/*:feat/merged-oid:keep/*:feat/全　角'
+assert_contains "$RUN_OUT" "SKIP: feat/merged-oid: 保護ブランチ" "6.18a: ':' で区切った指定は従来どおり保護する"
+assert_contains "$RUN_OUT" "保護パターン 'feat/全　角' に一致するブランチはありません" "6.18b: ブランチ名に使える全角の空白は拒まない"
+case "$RUN_OUT" in
+  *"保護パターン 'release/*'"*|*"保護パターン 'feat/merged-oid'"*) bad "6.18c: 一致した保護パターンまで名指しした" ;;
+  *) ok "6.18c: 一致した保護パターンは名指ししない" ;;
+esac
+case "$RUN_OUT" in
+  *"保護パターン 'keep/*'"*) bad "6.18d: リモートにだけあるブランチに一致するパターンを名指しした" ;;
+  *) ok "6.18d: リモートにだけあるブランチに一致するパターンは名指ししない" ;;
+esac
+run_protect 'release/*,feat/merged-oid' --apply
+case "$RUN_OUT" in
+  *"一致するブランチはありません"*) bad "6.19: --apply でも試し実行の案内を出した" ;;
+  *) ok "6.19: 一致しない保護パターンの名指しは dry-run だけに出す" ;;
+esac
+# release/* に一致するブランチが無い状態で、明示した release/* は名指しし、未設定の既定は名指ししない
+git -C "$C6P/repo" for-each-ref --format='%(refname:lstrip=2)' refs/heads/release/ | while IFS= read -r _rel; do
+  git -C "$C6P/repo" branch -q -D "$_rel"
+done
+run_protect 'release/*'
+assert_contains "$RUN_OUT" "保護パターン 'release/*' に一致するブランチはありません" "6.20a: 一致しなければ、明示した release/* も名指しする"
+run_protect ''
+case "$RUN_OUT" in
+  *"一致するブランチはありません"*) bad "6.20b: 未設定（空）の既定パターンを名指しした" ;;
+  *) ok "6.20b: 未設定（空）では既定の release/* を名指ししない" ;;
+esac
+
 echo "== Case 7: 空振り検出（mutation probe） =="
 MUT_DIR="$WORK/mutants"
 mkdir -p "$MUT_DIR/scripts"
@@ -679,6 +757,42 @@ if [ "$RUN_RC" -eq 0 ]; then
 else
   bad "7.3: 変異 C が構文エラー等で異常終了した (rc=$RUN_RC)"
 fi
+
+echo "== Case 8: 応答しないリモートでの --fetch =="
+STALL_PY="$SCRIPT_DIR/../lib/stalling-git-server.py"
+C8="$WORK/case8"
+setup_fixture "$C8"
+mkdir -p "$C8/srv/repos"
+echo all > "$C8/srv/mode"
+python3 "$STALL_PY" serve "$C8/srv" &
+STALL_PID=$!
+until [ -s "$C8/srv/port" ]; do
+  kill -0 "$STALL_PID" 2>/dev/null || { bad "8.0: 応答しないサーバーを起動できない"; exit 1; }
+  sleep 0.1
+done
+git -C "$C8/repo" remote set-url origin "http://127.0.0.1:$(cat "$C8/srv/port")/origin.git"
+stall_wrapper() { # <対象のスクリプト>
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "no_proxy=127.0.0.1 GIT_HTTP_LOW_SPEED_TIME=4 exec python3 '$STALL_PY' run 15 bash '$1' \"\$@\"" > "$C8/wrapper.sh"
+}
+stall_wrapper "$SUT"
+run_sut "$C8/wrapper.sh" "$C8/repo" "$C8/state" "$C8/merged-prs.json" "$C8/open-prs.json" ok --apply --fetch
+if [ "$RUN_RC" -eq 1 ] && branch_exists "$C8/repo" feat/merged-oid; then
+  assert_contains "$RUN_OUT" "git fetch --prune origin に失敗しました" "8.1: 応答が無ければ、何も消さずに rc 1 で終わる"
+else
+  bad "8.1: 応答しないリモートの --fetch が期待どおりに終わらない (rc=$RUN_RC)"
+fi
+sed 's/^    ff_git_network_limits$/    :/' "$SUT" > "$MUT_DIR/scripts/mut-no-net-limit.sh"
+! cmp -s "$SUT" "$MUT_DIR/scripts/mut-no-net-limit.sh" || bad "8.2a: 上限を付けない変異の生成に失敗"
+stall_wrapper "$MUT_DIR/scripts/mut-no-net-limit.sh"
+run_sut "$C8/wrapper.sh" "$C8/repo" "$C8/state" "$C8/merged-prs.json" "$C8/open-prs.json" ok --apply --fetch
+if [ "$RUN_RC" -eq 124 ]; then
+  ok "8.2: 上限を付けない変異は、止まり続けて期限で打ち切られる"
+else
+  bad "8.2: 上限を付けない変異を検出できなかった (rc=$RUN_RC)"
+fi
+kill "$STALL_PID" 2>/dev/null || true
+wait "$STALL_PID" 2>/dev/null || true
 
 echo ""
 echo "=== sweep-merged-branches: ${PASS} passed, ${FAIL} failed ==="

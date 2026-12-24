@@ -38,13 +38,22 @@ candidate_name() {
   esac
   return 1
 }
+# ${s//x/} は使わない。bash 3.2 は一致のたびに残りの全体を調べ直すので、所要が長さの 3 乗で伸び、64 KB の
+# HTML を書くコマンドで 40 秒を超えて、集約入口に検査の途中で打ち切られる（Issue `#3315`）。区切り文字での
+# 分割と結合は長さに比例し、外部コマンドも要らず、結果は同じ（空の区間も残り、消えるのは区切り文字だけ）。
+drop_chars() { # <文字列> <消す文字の並び（空白・タブ・改行は不可）> → _ff_dropped
+  local IFS="$2"
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $1
+  set +f
+  IFS=''
+  _ff_dropped="$*"
+}
 candidate() {
   candidate_name "$1" && return 0
-  local probe="$1"
-  probe="${probe//\"/}"
-  probe="${probe//\'/}"
-  probe="${probe//\\/}"
-  candidate_name "$probe"
+  drop_chars "$1" "\"'\\"
+  candidate_name "$_ff_dropped"
 }
 candidate "$input" || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -70,7 +79,8 @@ ${guidance}
 }
 rc=0
 cmd="$(printf '%s' "$input" | jq -r 'select(type == "object" and .tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)" || rc=$?
-cmd="${cmd//$'\r'/}"
+drop_chars "$cmd" $'\r'
+cmd="$_ff_dropped"
 [ "$rc" -eq 5 ] && exit 0
 [ "$rc" -eq 0 ] || deny '判定不能（入力の解析失敗）。toolkit を復旧してください。'
 [ -n "$cmd" ] || exit 0

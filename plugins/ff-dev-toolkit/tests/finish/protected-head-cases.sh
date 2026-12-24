@@ -291,6 +291,24 @@ GH
     bad "P7f: 空白付きパターンの削除 script が違う（rc=${p_rc} out=${p_out} after=${p_after}）: $(cat "$p_err")"
     g --git-dir="$TMP/origin.git" update-ref refs/heads/feature/deletable "$p_develop"
   fi
+  # 途中の空白は区切りの間違い（区切りは ':'）。1 つのパターンになって release/* の保護ごと消える
+  FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/* feature/deletable' run_finish "$WORK" precheck 7
+  if [ "$RC" -eq 2 ] && ! has_text "$OUT" "MERGE_COMMAND_BEGIN" \
+    && has_text "$ERR" "途中に空白があります: 'release/* feature/deletable'" && has_text "$ERR" "区切りは ':'"; then
+    ok "P7g: 途中に空白のある保護パターンは rc 2 で merge コマンドを出さない"
+  else
+    bad "P7g: 途中の空白が fail-open（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  p_rc=0
+  p_out="$(FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/* feature/deletable' bash "$PLUGIN_ROOT/scripts/lib/finish-delete-merged-head.sh" "$WORK" feature/deletable "$p_develop" 2>"$p_err")" || p_rc=$?
+  p_after="$(g --git-dir="$TMP/origin.git" rev-parse --verify refs/heads/feature/deletable 2>/dev/null || true)"
+  if [ "$p_rc" -eq 2 ] && [ "$p_after" = "$p_develop" ] && ! has_text "$p_out" "HEAD_DELETE_RESULT=" \
+    && has_text "$(cat "$p_err")" "途中に空白があります"; then
+    ok "P7h: 途中に空白のある保護パターンの削除 script は rc 2 で feature ブランチも消さない"
+  else
+    bad "P7h: 途中の空白の削除 script が違う（rc=${p_rc} out=${p_out} after=${p_after}）: $(cat "$p_err")"
+    g --git-dir="$TMP/origin.git" update-ref refs/heads/feature/deletable "$p_develop"
+  fi
 
   PR_HEAD_REF='feature/deletable'
   PR_BASE_REF=develop

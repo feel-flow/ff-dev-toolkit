@@ -447,6 +447,10 @@ else
       [[:space:]]*|*[[:space:]])
         die "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンに前後の空白があります: '${PROTECT_ITEM}'"
         ;;
+      *[$' \t\n\r\v\f']*)
+        # ブランチ名に使えない ASCII の空白だけを拒む（全角の空白は使えるので [[:space:]] にしない）
+        die "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンの途中に空白があります: '${PROTECT_ITEM}' — 区切りは ':' です（例: 'release/*:lts/*'）。空白で区切ると全体が 1 つのパターンになり、release/* も含めて何も保護しません"
+        ;;
       *\[*|*\]*)
         die "FF_MERGE_CLEANUP_PROTECT_BRANCHES に文字クラス（[...]）を含むパターンがあります: '${PROTECT_ITEM}'"
         ;;
@@ -468,7 +472,7 @@ SELF_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" \
   || die "スクリプトの配置ディレクトリを解決できません"
 LIB_DIR="${SELF_DIR}/lib"
 
-for _lib_name in shell-quote.sh gh-rest-fallback.sh; do
+for _lib_name in shell-quote.sh gh-rest-fallback.sh git-network-limits.sh; do
   _lib_path="${LIB_DIR}/${_lib_name}"
   [ -f "$_lib_path" ] && [ ! -L "$_lib_path" ] && [ -r "$_lib_path" ] \
     || die "同梱ライブラリを読み込めません: ${_lib_path}"
@@ -585,6 +589,7 @@ SUMMARY_NOTES=()
 
 if [ "$DO_FETCH" = "1" ]; then
   if [ "$APPLY" = "1" ]; then
+    ff_git_network_limits
     echo "⏳ git fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*' を実行しています..."
     if ! FETCH_OUT="$(git fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*' 2>&1)"; then
       die "git fetch --prune origin に失敗しました: ${FETCH_OUT}"
@@ -809,6 +814,22 @@ if ! git for-each-ref \
   refs/heads/ > "$BRANCH_REFS_US"; then
   die "ローカルブランチ一覧の取得に失敗しました"
 fi
+
+# dry-run では、明示した保護パターンのうちどのブランチにも一致しないものを名指しする（区切りの間違いの
+# 手掛かり）。通信はせず、手元のブランチとリモート追跡ブランチだけを見る。読めない回は「無い」と言わない
+if [ "$APPLY" != "1" ] && [ -n "$PROTECT_RAW" ] \
+  && _names="$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ \
+    && git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/)"; then
+  for _pat in ${PROTECT_EXTRA_PATTERNS[@]+"${PROTECT_EXTRA_PATTERNS[@]}"}; do
+    _hit=0
+    while IFS= read -r _name; do
+      # shellcheck disable=SC2254
+      case "$_name" in $_pat) _hit=1; break ;; esac
+    done <<< "$_names"
+    [ "$_hit" = "1" ] || SUMMARY_NOTES+=("保護パターン '${_pat}' に一致するブランチはありません（区切りは ':' です。空白や ',' では区切れません。まだ fetch していないリモートのブランチは見ていません）")
+  done
+fi
+unset _names _pat _hit _name
 
 lookup_branch_ref_info() { # <branch> -> stdout: upstream<US>track<US>oid
   LC_ALL=C BRANCH="$1" awk -F "$(printf '\037')" 'BEGIN { us = sprintf("%c", 31) } $1 == ENVIRON["BRANCH"] { print $2 us $3 us $4; exit }' "$BRANCH_REFS_US"

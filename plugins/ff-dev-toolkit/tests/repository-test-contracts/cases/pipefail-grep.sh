@@ -240,7 +240,7 @@ if [ "$PG_SELFTEST_OK" -eq 1 ]; then
         PG_SKIPPED="$(printf '%s\n' "$PG_SUMMARY" | sed -E 's/.*SKIPPED=([0-9]+).*/\1/')"
         # 走査 0 件は「違反 0 件」の根拠にならないし、下限では対象集合の縮小を捕まえられない
         # （case 43 で実測済み）。対象集合を独立に数えて一致を要求する。予測子は
-        # tests/shellcheck/verify.sh の SHEBANG_RE と同じ形。
+        # tests/shellcheck/scan.sh の SHEBANG_RE と同じ形。
         PG_EXPECT=0
         while IFS= read -r _pg_f; do
           [ -n "$_pg_f" ] || continue

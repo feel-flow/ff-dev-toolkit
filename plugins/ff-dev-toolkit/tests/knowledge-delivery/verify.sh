@@ -6,6 +6,11 @@
 # 空振り検出: 置き場の中のシンボリックリンク（K20）・共通の祖先が複数（K21）・merge が知見の変更を置き場の外へ運ぶ（K22。事前の検査は通り、実際のツリーの検査だけが止める）入力で止まることを実測する
 # 空振り検出: lookup は default の追跡 ref だけが古い（K33）・共通の祖先が 2 つ（K34）・staging のコミットが base の
 # 祖先でない（K35。flush の PR が squash で入った回）入力で、反映済みの知見を未反映と言い切らないことを実測する
+# 空振り検出: ツールキット自体の観測の記録先（toolkit-ledger-cases.sh の TL 43 件）は、登録が無い（TL6d）・登録簿が壊れている・空（TL6d2）・
+# 公開ミラーだけの登録（TL5）・gh が答えられない（TL6c）・remote を読めない（TL6f4）・github.com でない remote（TL6g/TL6h）・実際の push 先が
+# 確認済みのリポジトリと違う（TL5e/TL5f）・開発元を写した別のリポジトリ（TL5g）を、開発元へ書ける側へ倒さない。単独変異 40 種（開発元の目印・PRIVATE・fork・アーカイブ・権限の
+# 各条件、push 先の照合を外す・先頭だけ見る・設定の生の値を見る、push の事前確認、4 ホストのうち置き場を読む 3 つの候補、close が未コミット・
+# 未 push・別の枝のそれぞれを見ない、確認できない状態を未送信と言う ほか）は全件赤、SURVIVED 0、対照 43/0（2026-12-24 に macOS の bash 3.2 で実測）
 # 変異検出（2026-11-08 に macOS の bash 3.2 で実測。変異なしは 79 件緑。変異は 1 件ずつ複製へ当て、39 種すべて赤）:
 #   lookup が default の追跡 ref の古さを見ない（K33）/ 共通の祖先を 1 つだけ使う（K34）/ default の先端と同じ
 #   本文を未反映に数える（K35）/ 追記 0 件の push で元へ戻らない（K25）/ 古い git を版で名指ししない（K27）/ 反映の設定ファイルを範囲外に
@@ -32,7 +37,7 @@ PLUGIN="$(CDPATH='' cd -P -- "$HERE/../.." && pwd -P)"
 FIN="$PLUGIN/scripts/finish.sh"
 LK="$PLUGIN/scripts/knowledge-lookup.sh"
 KD_LIB="$PLUGIN/scripts/lib/knowledge-delivery-functions.sh"
-for file in "$FIN" "$LK" "$KD_LIB" "$PLUGIN/scripts/lib/finish-knowledge-batch-functions.sh" "$PLUGIN/scripts/lib/knowledge-lookup-unreflected.sh"; do
+for file in "$FIN" "$LK" "$KD_LIB" "$PLUGIN/scripts/lib/finish-toolkit-ledger.sh" "$HERE/toolkit-ledger-cases.sh" "$PLUGIN/scripts/lib/finish-knowledge-batch-functions.sh" "$PLUGIN/scripts/lib/knowledge-lookup-unreflected.sh"; do
   if [ ! -f "$file" ] || [ ! -s "$file" ] || [ ! -r "$file" ]; then
     printf '✗ knowledge-delivery: 対象を読めません: %s\n' "$file" >&2; exit 1
   fi
@@ -734,6 +739,11 @@ run "$TMP/k31s" kc status
 check '[ "$T_RC" -eq 2 ] && [ "$RC" -eq 2 ] && [ "$(git branch --show-current)" = develop ]' \
   "K31: 書き込み先の記録が壊れていれば、target と status は判定不能で止まる" "$TMP/k31t.err"
 rm -f "$(git rev-parse --absolute-git-dir)/ff-knowledge-target"
+
+# ── TL: ツールキット自体の観測の記録先（ADR-105） ───────────────────────────
+# shellcheck source=toolkit-ledger-cases.sh
+. "$HERE/toolkit-ledger-cases.sh"
+_ff_toolkit_ledger_cases
 
 FINISHED=1
 printf '\n結果: pass=%s fail=%s\n' "$PASS" "$FAIL"

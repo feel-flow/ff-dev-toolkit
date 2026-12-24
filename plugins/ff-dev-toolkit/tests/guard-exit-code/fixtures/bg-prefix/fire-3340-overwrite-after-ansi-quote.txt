@@ -1,0 +1,2 @@
+date; npm test > /tmp/t.log 2>&1; rc=$?; echo $'done'
+for i in 1 2 3; do rc=0; sleep 5; done; exit $rc

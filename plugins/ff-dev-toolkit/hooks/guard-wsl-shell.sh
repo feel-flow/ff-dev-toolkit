@@ -150,7 +150,7 @@ deny_both() {
 
 rc=0
 cmd="$(printf '%s' "$input" | jq -r 'select(type == "object" and .tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)" || rc=$?
-cmd="${cmd//$'\r'/}"
+ff_drop_cr cmd
 [ "$rc" -eq 5 ] && exit 0
 [ "$rc" -eq 0 ] || deny_unavailable '入力の解析失敗。toolkit を復旧してください'
 [ -n "$cmd" ] || exit 0

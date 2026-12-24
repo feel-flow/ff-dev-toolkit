@@ -246,7 +246,7 @@ node_test_check_tracked() {
       *)
         first=""
         IFS= read -r first < "$repo_root/$file" || true
-        # shebang の集合は tests/shellcheck/verify.sh の SHEBANG_RE と同じ形へ揃える。
+        # shebang の集合は tests/shellcheck/scan.sh の SHEBANG_RE と同じ形へ揃える。
         # 別定義を持つと、片方だけが拾うファイルが静かに無検査になる。
         case "$first" in
           '#!'*[/\ ]sh|'#!'*[/\ ]sh' '*|'#!'*[/\ ]bash|'#!'*[/\ ]bash' '*|'#!'*[/\ ]dash|'#!'*[/\ ]dash' '*|'#!'*[/\ ]ksh|'#!'*[/\ ]ksh' '*) ;;

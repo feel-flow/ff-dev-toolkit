@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # 同じ Issue のブランチ作成と PR 作成を実行前に止める。git と gh は stub（実 git 検査もローカル bare remote のみ）で、ネットワークへ出ない。
 # 空振り検出: hook 不在は赤。判定関数を allow 固定にした写しでは陽性の拒否が消えて赤。書き換え案の生成を外した写しでは抽出検査が赤。作成者・worktree 照会を外した写しでは実 git メタ検査が赤。reopen 照会（ff_ic_query_reopen）を空にした写しでは reopen 通知が消えて赤。
+# 変異検出: 本文ファイル（body-file-cases.sh。Issue `#3316`）は、通常ファイルかの検査を外す（BF-M1）と FIFO を開いて判定が止まり、同じ呼び出しでの
+#   書き出しの検査を外す（BF-M2）と古い中身を確かめたことにして黙って通し、読む量の上限を外す（BF-M3）と通知が消え、未確定のパスの検査を外す
+#   （BF-M4）と理由が食い違い、tee の 2 番目以降の出力先を見ない（BF-M7）と黙って通し、上書きする古い中身を 400 行より後ろまで読む（BF-M8）と
+#   送らない番号で止め、--repo の無い作成を数えない（BF-M9）と案内から今のリポジトリが消えて、それぞれ赤になる（suite の中で毎回写しへ当てる。2026-12-24 macOS 実測）。
+# 変異検出: 止まった判定（BF-M1）の子孫を残さない検査は、見張りの停止をグループごとから先頭の bash だけに替えると赤になる。直す前は、
+#   1 回の実行ごとに bash 2 個と head 1 個が残っていた。終了まで回した回と、BF-M1 の最中に TERM / INT / KILL を先頭だけ・グループへ
+#   送った回は、どれも 3 秒以内に 0 個になる（2026-12-24 macOS 実測）。
+# 空振り検出: 語の全体が $'…' の本文ファイルを読まない形へ戻すと、重複の拒否（bf-ansi-c）が「未確認」の通知に変わって赤（2026-12-24 macOS 実測）。
+# 空振り検出: 本文ファイルが無い・切れたリンク・ディレクトリ・FIFO・権限なし・上限超え・未確定のパスは、どれも黙って通さず理由つきの「未確認」に
+#   することを要求する。直す前の判定では、401 行目より後ろの重複・FIFO・ディレクトリ・上限超え・同じ呼び出しで書き換えるファイルを黙って通していた（2026-12-24 実測）。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -363,6 +373,10 @@ export STUB_GH_BODY='[]'
 
 judge_note unreadable "gh pr create --body-file '$tmp/no-such-body'"
 judge_note unclosed "gh pr create --body 'Closes ${h}9"
+
+# 本文ファイルの読み方と、読めない回の通知（Issue `#3316`）
+# shellcheck source=body-file-cases.sh
+. "$SCRIPT_DIR/body-file-cases.sh"
 
 OUT="$(printf 'not json' | bash "$TARGET")"
 [ -z "$OUT" ]

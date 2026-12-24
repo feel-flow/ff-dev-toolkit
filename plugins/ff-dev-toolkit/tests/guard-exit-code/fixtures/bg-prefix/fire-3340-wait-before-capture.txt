@@ -1,0 +1,1 @@
+bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; n=0; until [ -e /tmp/ok ] || [ "$n" -ge 60 ]; do sleep 5; n=$((n+1)); done; rc=$?; exit $rc

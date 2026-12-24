@@ -26,6 +26,7 @@
 # 変異検出（Issue `#3292` 以降の R22）:
 #   Claude Code は noequals の zsh で動くため、Issue `#2817` 由来の = だけの語の実例はすべて無出力素通しになり、
 #   素の zsh（CLAUDECODE なし）では deny されることを固定する。旧来の「位置引用で書き換え」の変異検査は対象外になった。
+# 変異検出: Issue `#3323` より前の判定（model の有無だけ）では、R7b の model と context_window を持つ入力が書き換えられず deny へ戻り赤になる（2026-12-24 実測）。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 target="${ZSH_REWRITE_TARGET_OVERRIDE:-$root/hooks/guard-zsh-glob.sh}"
@@ -137,6 +138,23 @@ out="$(run 'grep --include=*.md .' FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse)"
 check is_deny "$out"
 out="$(payload 'grep --include=*.md .' | env SHELL=/bin/bash CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
 check test -z "$out"
+# R7b（Issue `#3323`）: model と context_window を持つ Claude Code v2.1.345 以降の入力は、model の無い入力と同じく書き換える。
+# model と turn_id を持つ Codex の入力は、CLAUDECODE=1 を引き継いでいても書き換えずに deny する。集約入口でも同じ。
+with_shape() { payload "$1" | jq -c --argjson x "$2" '. + $x'; }
+cc_shape='{"model":"m","context_window":{"context_window_size":1},"session_id":"r7b"}'
+codex_shape='{"model":"m","turn_id":"t"}'
+for entry in direct batch; do
+  if [ "$entry" = direct ]; then set -- "$target"; else set -- "$batch" "$exit_guard" "$target"; fi
+  out="$(with_shape 'grep --include=*.md .; echo =====' "$cc_shape" | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$@")"
+  check test "$(rewritten "$out")" = 'grep --include="*.md" .; echo ====='
+  out="$(with_shape 'echo =====' "$cc_shape" | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$@")"
+  check test -z "$out"
+  for eq_cmd in 'grep --include=*.md .' 'echo ====='; do
+    out="$(with_shape "$eq_cmd" "$codex_shape" | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$@")"
+    check is_deny "$out"
+  done
+done
+set --
 # R8 集約入口: 全ガード再検査を通った書き換えを採用し、別ガードの deny / ask と書き換え競合は保持する。
 bat() { payload "$1" | env SHELL=/bin/zsh CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "${@:2}"; }
 out="$(bat 'grep -rn foo --include=*.md .; echo ====' "$exit_guard" "$target")"

@@ -727,7 +727,11 @@ command -v jq >/dev/null 2>&1 || die "jq が必要です"
 # 戻り値 0=削除 / 2=既に無い / 3=lease 拒否（競合 push あり） / 1=その他失敗
 delete_remote_branch_with_lease() {
   # $1: branch / $2: expected OID
-  local branch="$1" expected="$2" out="" remote_out="" remote_err="" remote_stderr="" remote_oid=""
+  local branch="$1" expected="$2" out="" remote_out="" remote_err="" push_urls="" url="" found=""
+  # 失敗した後に測る相手。`ls-remote origin` が見るのは取得元なので、push の URL が違えば、送った先
+  # （複数なら全部）へ直接聞く。push の前に控える（pre-push フックなどが送信中に URL を変えることがある）
+  push_urls="$(git remote get-url --push --all origin 2>/dev/null)" || push_urls=""
+  [ "$push_urls" != "$(git remote get-url origin 2>/dev/null)" ] || push_urls=origin
   # エラーメッセージの文言照合があるため LC_ALL=C でロケール固定。
   # フラグ付きとフラグ無しは同じ物理行に git push を置き、片方が欠ける形へ戻さない。
   if [ "${FF_DELETE_PUSH_SKIP_HOOKS-1}" = "1" ]; then
@@ -741,40 +745,37 @@ delete_remote_branch_with_lease() {
       return 0
     fi
   fi
-  if grep -qE 'remote ref does not exist' <<<"$out"; then
-    return 2
-  fi
-  if grep -qE 'stale info|\[rejected\]' <<<"$out"; then
-    # GitHub の merge 時削除などで ref が既に無い場合も、Git は `stale info` を
-    # 返すことがある。ref を再取得し、真の競合 push と削除済みを区別する。
-    remote_err="$WORK_TMP/remote_recheck_error"
-    if remote_out="$(LC_ALL=C git ls-remote --heads origin "refs/heads/$branch" 2>"$remote_err")"; then
-      remote_stderr="$(cat "$remote_err")"
-      if [ -z "$remote_out" ]; then
-        return 2
-      fi
-      remote_oid="$(printf '%s\n' "$remote_out" | awk 'NR == 1 { print $1 }')"
-      if [ "$remote_oid" != "$expected" ]; then
-        printf '%s\nremote re-check:\n%s\n%s\n' \
-          "$out" "$remote_out" "$remote_stderr" > "$WORK_TMP/last_push_error"
-        return 3
-      fi
-      printf '%s\nremote re-check returned the expected OID; deletion failed for an unknown reason:\n%s\n%s\n' \
-        "$out" "$remote_out" "$remote_stderr" > "$WORK_TMP/last_push_error"
+  # 失敗の文言だけでは ref の有無が分からない。通信が切れた回は、サーバーが消した後で応答だけが
+  # 失われることがある（Issue `#3333`）。GitHub の merge 時削除などで既に無い場合も、Git は
+  # `stale info` を返すことがある。どの失敗でも測り直し、無いと確かめた回だけ rc 2 にする。
+  grep -q '[^[:space:]]' <<<"$out" || out='詳細不明'
+  remote_err="$WORK_TMP/remote_recheck_error"
+  : > "$remote_err"
+  while IFS= read -r url; do
+    if ! found="$(LC_ALL=C git ls-remote --heads "$url" "refs/heads/$branch" 2>>"$remote_err")"; then
+      printf '%s\nremote re-check failed（origin に残っているかは判定できません）:\n%s\n' \
+        "$out" "$(cat "$remote_err")" > "$WORK_TMP/last_push_error"
       return 1
     fi
-    remote_stderr="$(cat "$remote_err")"
-    printf '%s\nremote re-check failed:\n%s\n' "$out" "$remote_stderr" > "$WORK_TMP/last_push_error"
-    return 1
+    [ -z "$found" ] || remote_out="${remote_out:+$remote_out$'\n'}$found"
+  done <<<"$push_urls"
+  if [ -z "$remote_out" ]; then
+    echo "  ℹ️  削除 push は失敗しましたが、origin に $branch が無いことを確かめました（push のエラー: $(awk 'NF && !/^(To|warning:) / { print; exit }' <<<"$out")）"
+    return 2
   fi
-  echo "$out" > "$WORK_TMP/last_push_error"
+  printf '%s\nremote re-check:\n%s\n%s\n' "$out" "$remote_out" "$(cat "$remote_err")" > "$WORK_TMP/last_push_error"
+  # 送った先が複数あるとき、期待した OID が 1 つでも残っていれば、削除の失敗として扱う
+  if awk -v oid="$expected" '$1 == oid { hit = 1 } END { exit !hit }' <<<"$remote_out"; then
+    echo 'remote re-check returned the expected OID（origin にまだ残っています）' >> "$WORK_TMP/last_push_error"
+  elif grep -qE 'stale info|\[rejected\]' <<<"$out"; then
+    return 3 # lease 拒否と読むのは、サーバーが拒否し、かつ別の OID へ進んでいた回だけ
+  fi
   return 1
 }
 
 # last_push_error の読み出し。`cat` は空ファイルでも成功するため、`|| echo 詳細不明`
 # では「ファイルはあるが空」で原因欠落のメッセージになる。
-# サイズ検査（-s）でも足りない: 何も出力せずに失敗した push では `echo "$out"` が
-# 改行 1 バイトを書くため -s を通ってしまう。中身に非空白行があるかで判定する。
+# 改行だけのファイルはサイズ検査（-s）も通るので、中身に非空白行があるかで判定する。
 last_push_error_text() {
   if awk 'NF { found = 1 } END { exit !found }' "$WORK_TMP/last_push_error" 2>/dev/null; then
     cat "$WORK_TMP/last_push_error"
@@ -1036,6 +1037,7 @@ _mc_dir="${BASH_SOURCE[0]%/*}/lib"
 MC_PARTS=(
   "${_mc_dir}/shell-quote.sh"
   "${_mc_dir}/gh-rest-fallback.sh"
+  "${_mc_dir}/git-network-limits.sh"
   "${_mc_dir}/merge-cleanup-pre.sh"
   "${_mc_dir}/merge-cleanup-remote.sh"
   "${_mc_dir}/merge-cleanup-local.sh"
@@ -1130,6 +1132,7 @@ if [ "${#SKIPPED_TRANSCRIPTS[@]}" -gt 0 ]; then
 fi
 if [ "$LEFTOVER_CHECK_DONE" = "1" ]; then
   echo "- ${LEFTOVER_LABEL}リモート取り残し: ${#DELETED_LEFTOVERS[@]} 本${DELETED_LEFTOVERS[*]+ (${DELETED_LEFTOVERS[*]})}"
+  [ "$DRY_RUN" != "1" ] || report_protect_patterns "$REMOTE_LIST"
 else
   echo "- リモート取り残し検証: スキップ（ガード情報の取得失敗）"
 fi

@@ -858,6 +858,91 @@ else
   bad "--dry-run のガード発火が期待どおりでない"
 fi
 
+# 46.4b (Issue 3362) 保護パターンの案内。スキルの入口は「## マージ後 Cleanup 結果」より前を
+#       表示しないので、案内はサマリーの中だけで数える（途中のログに出しても利用者には見えない）。
+summary_of() { awk 'index($0, "## マージ後 Cleanup 結果") == 1 { f = 1 } f' "$1"; }
+planned_leftovers() { sed -nE 's/^  ✓ \(dry-run\) 削除対象の取り残し: //p' "$1" | LC_ALL=C sort -u; }
+summary_of "$TMP/run-dry-63.log" > "$TMP/summary-dry-63.txt"
+planned_leftovers "$TMP/run-dry-63.log" > "$TMP/leftovers-unset.txt"
+DRY_LEFTOVER="$(head -n 1 "$TMP/leftovers-unset.txt")"
+# 2 本以上なら、1 本を保護した回にも候補が残り、そのときの案内まで確かめられる
+if [ "$(wc -l < "$TMP/leftovers-unset.txt")" -ge 2 ] \
+  && ! grep -qE 'refs/(heads|remotes/origin)/release/' "$TMP/state-before-dry.txt"; then
+  ok "fixture: 削除候補の取り残しが 2 本以上あり、release/* に一致するブランチは無い（self-test）"
+else
+  bad "fixture: 案内の検証の前提が崩れている (leftover=${DRY_LEFTOVER})"
+fi
+if [ "$(grep -cF "FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/*:<ブランチ>'" "$TMP/summary-dry-63.txt")" -eq 1 ] \
+  && ! grep -qF '一致するブランチはありません' "$TMP/run-dry-63.log"; then
+  ok "削除候補があるとき、候補から外す書き方をサマリーに 1 行出し、未設定の既定パターンは名指ししない"
+else
+  bad "候補から外す書き方の案内が期待どおりでない"
+  { sed 's/^/     /' "$TMP/summary-dry-63.txt" >&2 || true; }
+fi
+
+# カンマはブランチ名に使えるので拒まない。一致しないことを名指しし、候補と終了コードは変えない
+git branch 'keep/a,b'
+set +e
+FF_MERGE_CLEANUP_PROTECT_BRANCHES="release/*,${DRY_LEFTOVER}" \
+  PATH="$MOCK:$PATH" bash "$TARGET" --dry-run "${DRY_WT_ARGS[@]}" 63 > "$TMP/run-dry-comma.log" 2>&1
+EXIT_DRY_COMMA=$?
+FF_MERGE_CLEANUP_PROTECT_BRANCHES="release/*:${DRY_LEFTOVER}:keep/a,b" \
+  PATH="$MOCK:$PATH" bash "$TARGET" --dry-run "${DRY_WT_ARGS[@]}" 63 > "$TMP/run-dry-colon.log" 2>&1
+EXIT_DRY_COLON=$?
+FF_MERGE_CLEANUP_PROTECT_BRANCHES="${DRY_LEFTOVER}:release/*,keep/a,b" \
+  PATH="$MOCK:$PATH" bash "$TARGET" --dry-run "${DRY_WT_ARGS[@]}" 63 > "$TMP/run-dry-mixed.log" 2>&1
+EXIT_DRY_MIXED=$?
+FF_MERGE_CLEANUP_PROTECT_BRANCHES=none \
+  PATH="$MOCK:$PATH" bash "$TARGET" --dry-run "${DRY_WT_ARGS[@]}" 63 > "$TMP/run-dry-none.log" 2>&1
+EXIT_DRY_NONE=$?
+set -e
+git branch -q -D 'keep/a,b'
+summary_of "$TMP/run-dry-comma.log" > "$TMP/summary-dry-comma.txt"
+summary_of "$TMP/run-dry-colon.log" > "$TMP/summary-dry-colon.txt"
+summary_of "$TMP/run-dry-mixed.log" > "$TMP/summary-dry-mixed.txt"
+summary_of "$TMP/run-dry-none.log" > "$TMP/summary-dry-none.txt"
+planned_leftovers "$TMP/run-dry-comma.log" > "$TMP/leftovers-comma.txt"
+planned_leftovers "$TMP/run-dry-colon.log" > "$TMP/leftovers-colon.txt"
+if [ "$EXIT_DRY_COMMA" -eq "$EXIT_DRY" ] \
+  && cmp -s "$TMP/leftovers-unset.txt" "$TMP/leftovers-comma.txt" \
+  && [ "$(grep -cF "保護パターン 'release/*,${DRY_LEFTOVER}' に一致するブランチはありません（区切りは ':'" "$TMP/summary-dry-comma.txt")" -eq 1 ] \
+  && [ "$(grep -cF "FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/*:<ブランチ>'" "$TMP/summary-dry-comma.txt")" -eq 1 ]; then
+  ok "どのブランチにも一致しない保護パターンをサマリーで名指しし、案内には引き継がない。削除候補と終了コードは変えない"
+else
+  bad "一致しない保護パターンの名指しが期待どおりでない (comma=${EXIT_DRY_COMMA}, 未設定=${EXIT_DRY})"
+  { sed 's/^/     /' "$TMP/summary-dry-comma.txt" >&2 || true; }
+fi
+# 案内どおりに ':' でつなぐと、その 1 本だけが候補から外れる。一致したパターンは名指ししない。
+# 次の案内は、一致したパターンに足す形になる（既定へ戻すと、指定済みの保護を落とす）。カンマ入りでも
+# 実在するブランチに一致したパターンはそのまま残す
+if [ "$EXIT_DRY_COLON" -eq "$EXIT_DRY" ] \
+  && ! grep -qxF "$DRY_LEFTOVER" "$TMP/leftovers-colon.txt" \
+  && [ "$(grep -vxF "$DRY_LEFTOVER" "$TMP/leftovers-unset.txt")" = "$(cat "$TMP/leftovers-colon.txt")" ] \
+  && ! grep -qE "保護パターン '(${DRY_LEFTOVER}|keep/a,b)' に一致するブランチはありません" "$TMP/summary-dry-colon.txt" \
+  && [ "$(grep -cF "FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/*:${DRY_LEFTOVER}:keep/a,b:<ブランチ>'" "$TMP/summary-dry-colon.txt")" -eq 1 ]; then
+  ok "案内どおり ':' でつないだ指定は、その取り残しだけを候補から外す"
+else
+  bad "':' でつないだ指定が期待どおりに効いていない (exit=${EXIT_DRY_COLON})"
+  { diff "$TMP/leftovers-unset.txt" "$TMP/leftovers-colon.txt" | sed 's/^/     /' >&2 || true; }
+fi
+# 一致したパターンと間違えた指定が混ざる回。keep/a,b のカンマはブランチ名の一部なので、案内が
+# どこで切るかを推測すると外れる。一致した分だけを残し、release/* を足して書き直してもらう
+if [ "$EXIT_DRY_MIXED" -eq "$EXIT_DRY" ] \
+  && [ "$(grep -cF "保護パターン 'release/*,keep/a,b' に一致するブランチはありません" "$TMP/summary-dry-mixed.txt")" -eq 1 ] \
+  && [ "$(grep -cF "FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/*:${DRY_LEFTOVER}:<ブランチ>'" "$TMP/summary-dry-mixed.txt")" -eq 1 ]; then
+  ok "間違えた指定が混ざる回の案内は、一致したパターンと release/* だけで組み立てる"
+else
+  bad "間違えた指定が混ざる回の案内が期待どおりでない (exit=${EXIT_DRY_MIXED})"
+  { sed 's/^/     /' "$TMP/summary-dry-mixed.txt" >&2 || true; }
+fi
+if [ "$EXIT_DRY_NONE" -eq "$EXIT_DRY" ] \
+  && grep -qF "FF_MERGE_CLEANUP_PROTECT_BRANCHES='<ブランチ>'" "$TMP/summary-dry-none.txt" \
+  && ! grep -qF '一致するブランチはありません' "$TMP/run-dry-none.log"; then
+  ok "'none' では release/* を足さない書き方を案内し、何も名指ししない"
+else
+  bad "'none' のときの案内が期待どおりでない (exit=${EXIT_DRY_NONE})"
+fi
+
 # 46.5 fail-closed な縮退（ガード情報の取得失敗）も実行時と同じ判定になる
 : > "$TMP/ghfail-merged.enabled"
 repo_state_snapshot "$TMP/state-before-failclosed.txt"

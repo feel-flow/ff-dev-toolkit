@@ -1,0 +1,1 @@
+for ((i=0; i<3; i++)) do bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/a.log 2>&1 && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

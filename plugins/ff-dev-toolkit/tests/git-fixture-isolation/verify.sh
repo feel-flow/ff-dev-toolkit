@@ -25,6 +25,10 @@
 #      ローカルへ init.defaultBranch は書かない。commit のあと develop を追加できる。
 #      再初期化は既存の HEAD を変えず、ignored --initial-branch を出さない。
 #      親シェルの GIT_CONFIG_GLOBAL は残す。
+#   7. ヘルパーは新規・再初期化とも gc.auto=0 / maintenance.auto=false をローカルへ書く。
+#      .git/objects/17 に object が 3 個ある状態で commit しても自動整理が始まらず、pack が
+#      作られない。同じ手順で 2 つの設定だけを外した対照は pack が作られる（対照が作られない回は、
+#      整理が起きる条件を作れていないので赤）。
 #   （経路 1 の再現有無は git 版依存のため info 表示のみで、判定に含めない）
 #
 # 一時領域を使うが実 CLI・ネットワーク・課金は伴わない。
@@ -34,6 +38,10 @@
 # 再導入 3 種・対象不在・空集合・読取器異常の 6 件が赤。PATH の実 git dir 除去変異は対象外:
 # CLI 不在検査を守るため固定 PATH 維持を選択し、DEVELOPER_DIR 前置で検証する。
 # 空振り検出: 対象不在・空集合・awk 読取器異常は rc=2。scanner を no-op にする変異でも赤（上記実測）。
+# 空振り検出: 整理が起きる条件を作れない入力（しきい値を下げない設定・objects/17 が 2 個・2 設定を外さない対照）を与えると、3b の対照が赤になる（各 rc=1。2026-12-24 Linux / git 2.47.3 実測）。
+# 変異検出（3b）: 2026-12-24 Linux / git 2.47.3。lib の gc.auto の行・maintenance.auto の行・その両方を外す変異、
+# 値を 1 / true にする変異、それぞれの --replace-all を外す変異・--add に替える変異、commit のある既存リポジトリを飛ばす変異、解決先の確認より前に
+# 書く変異は、いずれも rc=1。無変異は git 2.47.3 と 2.54.0 の両方で 40/40 pass。
 #
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 
@@ -86,11 +94,11 @@ trap _ff_exit_guard EXIT
 OUTER="$TMP/outer"
 mkdir -p "$OUTER"
 "$REAL_GIT" -C "$OUTER" init -q
-# 外側の identity 読み取り。「キーが無い」(rc=1) だけを空として扱い、リポジトリを読めない
+# ヘルパーが書く設定（identity と自動整理の停止）の外側での読み取り。「キーが無い」(rc=1) だけを空として扱い、リポジトリを読めない
 # (rc=128 等) は PROBE-ERROR を返して「無傷」判定を通さない（読めない外側を clean と誤読しない）。
-outer_identity() {
+outer_leaks() {
   local k rc out
-  for k in user.email user.name; do
+  for k in user.email user.name gc.auto maintenance.auto; do
     rc=0
     out="$("$REAL_GIT" -C "$OUTER" config --local --get-all "$k" 2>&1)" || rc=$?
     case "$rc" in
@@ -164,11 +172,11 @@ if [ "$rc" -eq 0 ] && [ -d "$FX/.git" ] \
   && [ "$("$REAL_GIT" -C "$FX" config --local --get user.email)" = fixture@example.invalid ] \
   && [ "$("$REAL_GIT" -C "$FX" config --local --get user.name)" = fixture ] \
   && [ "$("$REAL_GIT" -C "$FX" log -1 --format='%ae')" = fixture@example.invalid ] \
-  && [ -z "$(outer_identity)" ] \
+  && [ -z "$(outer_leaks)" ] \
   && [ -d "$OUTER/.git" ] && [ "$rc_head" -eq 1 ]; then
   ok "GIT_DIR / GIT_WORK_TREE が外側を指していても、identity とコミットは fixture 自身へ入り、外側の設定・履歴は無傷"
 else
-  bad "GIT_DIR export 下で外側が汚れた、または fixture が作れない (rc=$rc, outer identity='$(outer_identity | tr '\n' ' ')')"
+  bad "GIT_DIR export 下で外側が汚れた、または fixture が作れない (rc=$rc, outer 設定='$(outer_leaks | tr '\n' ' ')')"
   sed 's/^/    | /' "$TMP/case2.log" >&2
 fi
 
@@ -202,7 +210,7 @@ if [ "$rc" -eq 0 ] \
   && [ "$("$REAL_GIT" -C "$CLONE" config --local --get user.name)" = someone ] \
   && [ "$("$REAL_GIT" -C "$CLONE" rev-parse HEAD)" = "$SEED_HEAD" ] \
   && [ "$("$REAL_GIT" -C "$CLONE" remote get-url origin)" = "$SEED" ] \
-  && [ -z "$(outer_identity)" ]; then
+  && [ -z "$(outer_leaks)" ]; then
   ok "clone 済み work tree でも identity を書き、remote と HEAD は残る"
 else
   bad "clone 済み work tree で identity が入らない、または remote/HEAD が消えた (rc=$rc)"
@@ -229,11 +237,11 @@ FX3="$TMP/fx3"
 rc=0
 # shellcheck source=../lib/git-fixture.sh
 ( . "$LIB"; export GIT_CONFIG="$OUTER/.git/config" GIT_DIR="$OUTER/.git"; ff_git_fixture_init "$FX3" ) >"$TMP/case-gitconfig.log" 2>&1 || rc=$?
-if [ "$rc" -eq 0 ] && [ -d "$FX3/.git" ] && [ -z "$(outer_identity)" ] \
+if [ "$rc" -eq 0 ] && [ -d "$FX3/.git" ] && [ -z "$(outer_leaks)" ] \
   && [ "$("$REAL_GIT" -C "$FX3" config --local --get user.email)" = fixture@example.invalid ]; then
   ok "source 後に GIT_CONFIG / GIT_DIR を再 export しても、関数内の再 unset で fixture 自身へ入り外側は無傷"
 else
-  bad "GIT_CONFIG / GIT_DIR 再 export 下で外側へ書いた、または fixture が作れない (rc=$rc, outer identity='$(outer_identity | tr '\n' ' ')')"
+  bad "GIT_CONFIG / GIT_DIR 再 export 下で外側へ書いた、または fixture が作れない (rc=$rc, outer 設定='$(outer_leaks | tr '\n' ' ')')"
   sed 's/^/    | /' "$TMP/case-gitconfig.log" >&2
 fi
 
@@ -254,11 +262,11 @@ SUB="$OUTER/sub"
 rc=0
 # shellcheck source=../lib/git-fixture.sh
 ( PATH="$STUB:$PATH"; . "$LIB"; ff_git_fixture_init "$SUB" ) >"$TMP/case3.log" 2>&1 || rc=$?
-if [ "$rc" -ne 0 ] && [ ! -e "$SUB/.git" ] && [ -z "$(outer_identity)" ] \
+if [ "$rc" -ne 0 ] && [ ! -e "$SUB/.git" ] && [ -z "$(outer_leaks)" ] \
   && grep -qF "identity は書かない）: $SUB → $OUTER/.git" "$TMP/case3.log"; then
   ok "git dir が外側（$OUTER/.git）へ解決されるとき、identity を書かずに非 0 で止まる（外側は無傷）"
 else
-  bad "解決先が外側でも identity を書いた、または非 0 にならない (rc=$rc, outer identity='$(outer_identity | tr '\n' ' ')')"
+  bad "解決先が外側でも identity を書いた、または非 0 にならない (rc=$rc, outer 設定='$(outer_leaks | tr '\n' ' ')')"
   sed 's/^/    | /' "$TMP/case3.log" >&2
 fi
 
@@ -269,10 +277,10 @@ WT="$TMP/wt"
 rc=0
 # shellcheck source=../lib/git-fixture.sh
 ( . "$LIB"; ff_git_fixture_init "$WT" ) >"$TMP/case-wt.log" 2>&1 || rc=$?
-if [ "$rc" -ne 0 ] && [ -z "$(outer_identity)" ] && grep -q 'identity は書かない' "$TMP/case-wt.log"; then
+if [ "$rc" -ne 0 ] && [ -z "$(outer_leaks)" ] && grep -q 'identity は書かない' "$TMP/case-wt.log"; then
   ok "linked worktree（gitfile）を DIR に渡すと identity を書かずに非 0（共有 .git/config へ漏らさない）"
 else
-  bad "linked worktree に identity を書いた、または非 0 にならない (rc=$rc, outer identity='$(outer_identity | tr '\n' ' ')')"
+  bad "linked worktree に identity を書いた、または非 0 にならない (rc=$rc, outer 設定='$(outer_leaks | tr '\n' ' ')')"
   sed 's/^/    | /' "$TMP/case-wt.log" >&2
 fi
 "$REAL_GIT" -C "$OUTER" worktree remove --force "$WT" >/dev/null 2>&1 || true
@@ -322,7 +330,7 @@ if [ "$rc" -eq 0 ] && [ -d "$FXD/.git" ] \
   && "$REAL_GIT" -C "$FXD" show-ref --verify --quiet refs/heads/develop \
   && ! grep -qF 'ignored --initial-branch' "$TMP/case-default-branch.log" \
   && [ "${GIT_CONFIG_GLOBAL-}" = "$parent_global" ] \
-  && [ -z "$(outer_identity)" ]; then
+  && [ -z "$(outer_leaks)" ]; then
   ok "init.defaultBranch=develop でも新規 fixture は master のまま develop を追加でき、親の GIT_CONFIG_GLOBAL は漏れない"
 else
   bad "初期ブランチが利用者設定に従った、または develop を追加できない (rc=${rc}, default_rc=${default_rc})"
@@ -357,6 +365,95 @@ if [ "$rc" -eq 0 ] && [ -d "$FXR/.git" ] \
 else
   bad "再初期化が HEAD を変えた、または警告を出した (rc=${rc}, re_default_rc=${re_default_rc})"
   sed 's/^/    | /' "$TMP/case-reinit-branch.log" >&2
+fi
+
+# ---- 3b. 自動整理（gc / maintenance）を止める ----------------------------------
+# commit などの直後に git が裏で object をまとめ直すと、fixture を写す cp -R / git clone が
+# 消えた object を読んで落ちる（Issue `#3382`）。設定の値と、整理が起きる条件での挙動の両方を見る。
+maintenance_off() { # <repo>: 2 つの設定がローカルに 1 値ずつ入っているか
+  [ "$("$REAL_GIT" -C "$1" config --local --get-all gc.auto 2>/dev/null)" = 0 ] \
+    && [ "$("$REAL_GIT" -C "$1" config --local --get-all maintenance.auto 2>/dev/null)" = false ]
+}
+maintenance_values() { # <repo>: 失敗時の表示用
+  printf 'gc.auto=%s maintenance.auto=%s' \
+    "$("$REAL_GIT" -C "$1" config --local --get-all gc.auto 2>&1 | tr '\n' ' ')" \
+    "$("$REAL_GIT" -C "$1" config --local --get-all maintenance.auto 2>&1 | tr '\n' ' ')"
+}
+if maintenance_off "$FX"; then
+  ok "新規 fixture のローカル設定に gc.auto=0 / maintenance.auto=false が入る"
+else
+  bad "新規 fixture で自動整理が止まっていない（$(maintenance_values "$FX")）"
+fi
+
+# 既に .git があるディレクトリ。先に逆の値を 2 つずつ入れておき、1 値へ置き換わることを見る
+# （素の `git config` は複数値の上書きを拒んで非 0 になり、追記は 3 値になる）。
+FXM="$TMP/fx-existing"
+mkdir -p "$FXM"
+"$REAL_GIT" -C "$FXM" init -q
+for _ in 1 2; do
+  "$REAL_GIT" -C "$FXM" config --local --add gc.auto 1
+  "$REAL_GIT" -C "$FXM" config --local --add maintenance.auto true
+done
+rc=0
+# shellcheck source=../lib/git-fixture.sh
+( . "$LIB"; ff_git_fixture_init "$FXM" ) >"$TMP/case-existing.log" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && maintenance_off "$FXM" && maintenance_off "$CLONE"; then
+  ok "既に .git があるディレクトリ（逆の値が 2 つずつ入ったもの・clone 済み）でも同じ 2 設定が 1 値で入る"
+else
+  bad "既に .git があるディレクトリで自動整理が止まっていない (rc=${rc}, 既存: $(maintenance_values "$FXM") / clone: $(maintenance_values "$CLONE"))"
+  sed 's/^/    | /' "$TMP/case-existing.log" >&2
+fi
+
+# 整理が始まる個数は git の版で違う（2.54 の既定は 2 個、2.47 の既定は 28 個）。どの版でも 3 個で
+# 始まるよう利用者側の設定でしきい値を下げ、裏へ回さず commit の中で終わらせて待ち時間を無くす。
+GC_CFG="$TMP/low-threshold.gitconfig"
+printf '%s\n' '[gc]' '	auto = 1' '	autoDetach = false' \
+  '[maintenance]' '	autoDetach = false' '[maintenance "geometric-repack"]' '	auto = 1' >"$GC_CFG"
+# blob の SHA-1 が 17 で始まる中身（末尾改行つき）。個数は commit の前に実物で確かめる。
+GC_BLOBS="gc-probe-63 gc-probe-560 gc-probe-677"
+# auto_maintenance_case <dir> <keep|drop>: ヘルパーで作り、drop なら 2 設定だけを外して commit する。
+# <dir>.n17 に commit 前の objects/17 の個数、<dir>.packs に commit 後の pack の個数を書く。
+auto_maintenance_case() (
+  dir="$1"
+  export GIT_CONFIG_GLOBAL="$GC_CFG" GIT_CONFIG_NOSYSTEM=1 GIT_DEFAULT_HASH=sha1
+  # shellcheck source=../lib/git-fixture.sh
+  . "$LIB"
+  ff_git_fixture_init "$dir" || exit 1
+  if [ "$2" = drop ]; then
+    # 設定が元から無い回（rc=5）も対照としては同じ状態なので通す
+    for k in gc.auto maintenance.auto; do
+      krc=0
+      "$REAL_GIT" -C "$dir" config --local --unset-all "$k" || krc=$?
+      case "$krc" in 0|5) ;; *) exit 1 ;; esac
+    done
+  fi
+  for c in $GC_BLOBS; do
+    printf '%s\n' "$c" >"$dir/$c" || exit 1
+  done
+  "$REAL_GIT" -C "$dir" add -A || exit 1
+  find "$dir/.git/objects/17" -type f | wc -l | tr -d ' ' >"$dir.n17" || exit 1
+  "$REAL_GIT" -C "$dir" commit -q -m probe || exit 1
+  find "$dir/.git/objects/pack" -type f -name '*.pack' | wc -l | tr -d ' ' >"$dir.packs" || exit 1
+)
+gc_ctl_rc=0
+auto_maintenance_case "$TMP/gc-control" drop >"$TMP/case-gc-control.log" 2>&1 || gc_ctl_rc=$?
+gc_ctl_n17="$(cat "$TMP/gc-control.n17" 2>/dev/null || echo 読取不能)"
+gc_ctl_packs="$(cat "$TMP/gc-control.packs" 2>/dev/null || echo 読取不能)"
+if [ "$gc_ctl_rc" -eq 0 ] && [ "$gc_ctl_n17" = 3 ] && [ "$gc_ctl_packs" -ge 1 ] 2>/dev/null; then
+  ok "対照: 2 設定だけを外すと、objects/17 に 3 個ある commit で自動整理が始まり pack ができる"
+else
+  bad "対照で自動整理が始まらない（次の検査が空振りになる。rc=${gc_ctl_rc}, objects/17=${gc_ctl_n17}, pack=${gc_ctl_packs}）"
+  sed 's/^/    | /' "$TMP/case-gc-control.log" >&2
+fi
+gc_fx_rc=0
+auto_maintenance_case "$TMP/gc-fixture" keep >"$TMP/case-gc-fixture.log" 2>&1 || gc_fx_rc=$?
+gc_fx_n17="$(cat "$TMP/gc-fixture.n17" 2>/dev/null || echo 読取不能)"
+gc_fx_packs="$(cat "$TMP/gc-fixture.packs" 2>/dev/null || echo 読取不能)"
+if [ "$gc_fx_rc" -eq 0 ] && [ "$gc_fx_n17" = 3 ] && [ "$gc_fx_packs" = 0 ]; then
+  ok "objects/17 に 3 個ある状態で commit しても自動整理が始まらず、pack が作られない"
+else
+  bad "fixture で自動整理が始まった、または条件を作れない（rc=${gc_fx_rc}, objects/17=${gc_fx_n17}, pack=${gc_fx_packs}）"
+  sed 's/^/    | /' "$TMP/case-gc-fixture.log" >&2
 fi
 
 # ---- 4. 静的照合: identity 非依存。未移行は allowlist のみ。stale allowlist は赤 ----
@@ -537,6 +634,7 @@ merge-cleanup/detached-caller.sh
 merge-cleanup/main-caller.sh
 merge-cleanup/gone-ancestor.sh
 merge-cleanup/long-paths.sh
+merge-cleanup/network-stall.sh
 merge-cleanup/verify.sh
 merge-cleanup/windows-junctions.sh
 multi-agent-critical-marker/merged-shelve-cases.sh

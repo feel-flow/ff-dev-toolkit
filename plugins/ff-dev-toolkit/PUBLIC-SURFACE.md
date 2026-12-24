@@ -58,6 +58,7 @@
 - `init-agents-md`
 - `init-docs`
 - `knowledge-lookup`
+- `long-run`
 - `merge-cleanup`
 - `multi-explore`
 - `multi-implement`
@@ -228,7 +229,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 
 - `FF_EXIT_CODE_GUARD_GATES`（終了コードガードへ追加する導入先ゲート。改行区切りの literal command prefix。hook プロセスの環境へ export する。未設定時は既定互換）
 
-- `FF_DEV_TOOLKIT_STATE_DIR`（工数の実測記録、Antigravity 管理クローンと `auto-update` の日次スタンプ、finish.sh cleanup のログ、finish.sh clean-gate の既定 worktree 親、および `guard-merge-wrapper.sh` のユーザー台帳 `merge-wrappers.json`・宣言キャッシュ `cache/merge-wrapper/`。既定 `$HOME/.config/ff-dev-toolkit`）
+- `FF_DEV_TOOLKIT_STATE_DIR`（工数の実測記録、Antigravity 管理クローンと `auto-update` の日次スタンプ、finish.sh cleanup のログ、finish.sh clean-gate の既定 worktree 親、finish.sh toolkit-ledger の使い捨てクローン、および `guard-merge-wrapper.sh` のユーザー台帳 `merge-wrappers.json`・宣言キャッシュ `cache/merge-wrapper/`。既定 `$HOME/.config/ff-dev-toolkit`）
 - `FF_DEV_TOOLKIT_UPDATE_TTL_NOTIFIED`
 - `FF_LONG_GATE_FOREGROUND_TIMEOUT_MS`
 - `FF_REVIEW_ROUND_LIMIT`（レビュー巡回の上限。既定 2、0 で無効）

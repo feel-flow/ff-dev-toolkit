@@ -28,8 +28,9 @@
 #     ignored --initial-branch の警告が出て、HEAD は変わらない。
 #     続けて DIR/.git が DIR 自身の git dir として解決されることを
 #     `rev-parse --absolute-git-dir` で確認してから、identity（既定
-#     fixture / fixture@example.invalid）を DIR のローカル設定へ書く。解決先が DIR/.git
-#     でなければ**何も書かずに非 0**（fail-closed）。
+#     fixture / fixture@example.invalid）と、自動整理を止める gc.auto=0 / maintenance.auto=false
+#     を DIR のローカル設定へ書く（新規・再初期化とも）。解決先が DIR/.git でなければ
+#     **何も書かずに非 0**（fail-closed）。
 #   ff_git_fixture_unset_env
 #     GIT_DIR 系の環境変数を**現在のシェル**で unset する。source 時に 1 回自動で呼ぶ。
 #
@@ -45,7 +46,15 @@
 #     suite が GIT_DIR 等を再 export しても、init が外側を再初期化する前に中和される
 #   - 新規 fixture の初期ブランチ名は master。ローカルへ init.defaultBranch は書かない。
 #     再初期化は既存の HEAD を変えない
-#   - identity 以外の設定（core.hooksPath 等）はここでは書かない
+#   - ローカルへ書く設定は identity（user.name / user.email）と自動整理の停止（gc.auto=0 /
+#     maintenance.auto=false）の 4 つだけ。それ以外（core.hooksPath 等）はここでは書かない
+#   - 自動整理を止めるのは、commit などの直後に git が裏で object をまとめ直すと、fixture を写す
+#     `cp -R` や `git clone` が消えた object を読んで落ちるため（始まるかは主に .git/objects/17 の
+#     個数で、ほかに pack の数や大きさでも決まる。小さい fixture でも起きる）。明示した `git gc` /
+#     `git repack` は止めない
+#   - 自動整理の停止が届くのは、本ヘルパーを通したリポジトリだけ。`git clone` は写し元の
+#     ローカル設定を引き継がないので、clone 先にも要るなら clone 先でも本ヘルパーを呼ぶ。
+#     `git init --bare` で直接作るリポジトリにも届かない（要る suite が自分で設定する）
 #   - `git -c user.name=… commit` の per-command 形は設定を残さないため対象外だが、
 #     経路 1 では `git -C DIR init` が外側を再初期化し続く commit も外側へ入るので、
 #     init は必ず本ヘルパーを通す
@@ -87,7 +96,11 @@ ff_git_fixture_init() {
     echo "✗ git-fixture: fixture の git dir が自分自身へ解決されない（identity は書かない）: $abs → ${got:-<解決不能>}" >&2
     return 1
   fi
-  git -C "$abs" config --local user.name "$name" && git -C "$abs" config --local user.email "$email"
+  # 既存の .git に同じキーが 2 値以上あると、--replace-all の無い書き込みは上書きを拒んで非 0 になる
+  git -C "$abs" config --local user.name "$name" \
+    && git -C "$abs" config --local user.email "$email" \
+    && git -C "$abs" config --local --replace-all gc.auto 0 \
+    && git -C "$abs" config --local --replace-all maintenance.auto false
 }
 
 ff_git_fixture_unset_env

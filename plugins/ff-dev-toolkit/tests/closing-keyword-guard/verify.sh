@@ -16,6 +16,10 @@
 # 空振り検出: Refs 運用の判定（基準 467 件緑）。判定の節の見出しを変えてフェンスを抜き出せなくすると赤、印の正規表現をチェック済みも数える形・文中の語にも当たる形・字下げを拒む形へ変えるとそれぞれ赤、本文をパイプで grep -q へ渡す形は pipefail と大きな本文の検査で赤、gh の失敗を飲む形・別の Issue を読む形・Refs と Closes を取り違える形もそれぞれ赤、`fix(#N):` を抵触へ倒す検査器と全角括弧が続く `Refs #N（…）` を読めない抽出器も赤になる。bundle の子の扱い・複数 Refs の書き方・gh の無いホストの経路を消す変更も赤。等価な printf への置換と文言の言い換えは緑のまま（2026-11-08 macOS 実測。mutation-harness 29 件で期待 red 27 件を検出、SURVIVED 0）。
 # 空振り検出: MERGE_COMMAND 単独実行と PR なし検証完了 close の節スコープ針（基準 491 件緑）。SKILL / merge-gate の単独呼び出し・読み戻し分離、prless-close 参照・ISSUE_NUMBER 正規化・open PR 照会・既 CLOSED 停止・sub_issues 確認・0 件時スキップ・diff 判定器・sed 禁止・rc 分岐・FRESH_UPDATED_AT・marker・1 件上書き / 2 件以上重複停止・--reason completed・stateReason・404 と API 失敗区別の 20 変異が各 1 件 red（490/1・rc=1）で detected、無害コメント 1 件は green-ok（2026-11-14 macOS 実測、mutation-harness 19 red + 1 green 緑、および FRESH_UPDATED_AT replace-all 単独 1 件 detected、SURVIVED 0 / FALSE-POSITIVE 0）。
 # 変異検出: 引用・散文中の Closes 分離（基準 495 件緑）。merge-message.sh の CLOSES_RAW から P / Q を除外する条件を外して D || P || Q へ戻す単独変異で、judge_refs_sets 3 件と merge hook 引用内 Closes の計 4 件が赤（491/4、rc=1）になる（2026-11-21 macOS 実測）。
+# 変異検出: マージでないことが明らかな操作の判定（Issue `#3316`）は、判定を外す（MC-CLEAR-M1）と PR の状態照会へ通知が戻り、コマンド置換の中を見ない（MC-CLEAR-M2）と
+#   置換に隠れた gh pr merge の通知が消え、単語分割する値を許す（MC-CLEAR-M3）と曖昧な global flag の通知が消え、ブレース展開を 1 語とみなす（MC-CLEAR-M6）と展開後の gh pr merge の通知が消える。どれも suite の中で毎回写しへ当てる（2026-12-24 macOS 実測）。
+# 空振り検出: 同判定の集合は「明らか」28 件（無出力）と「曖昧」41 件（通知が残る）の両側を件数つきで固定する。直す前の hook では計 62 件が赤になった（2026-12-24 macOS 実測）。
+# 空振り検出: 同判定が起動する字句解析の上限（32 回）を外す（MC-CLEAR-M8）と、区間が多い入力を最後まで調べて通知が消える。語と区間の上限（512 個）を外す（MC-CLEAR-M11）と、空行が多い入力で同じになる。起動するプログラムの指定（MC-CLEAR-M9）と zsh の展開フラグ（MC-CLEAR-M10）を見ない形も通知が消える。上限と 2 つの判定を足す前の hook では、変異 3 件の当て損ねを含む 13 件が赤になった（基準 644 件緑、2026-12-24 macOS 実測）。
 #
 # closing keyword 抵触検査の回帰テスト。
 #

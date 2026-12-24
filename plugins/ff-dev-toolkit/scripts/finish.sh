@@ -18,6 +18,7 @@
 #   finish.sh knowledge-commit pr --branch <名> --title <件名> [--body <本文>]
 #   finish.sh knowledge-commit target
 #   finish.sh knowledge-commit flush [--type <type>] [--pr | --branch knowledge/flush-<名>] [--dry-run]
+#   finish.sh toolkit-ledger open | close [--discard] <ROOT>
 #
 # precheck（/close-issue 手順 2 と手順 7 の機械部分。マージ直前にもう一度実行する）:
 #   1. PR を読む（gh）。対象 Issue を Closes 群（closingIssuesReferences ∪ 本文の closing
@@ -233,6 +234,13 @@
 #   戻る。マージごとの push / pr はこの設定のとき止まる。flush は staging を merge commit で base へ
 #   取り込む（--pr は knowledge/flush-<日時> から PR）。本体は lib/finish-knowledge-batch-functions.sh。
 #
+# toolkit-ledger: ツールキット自体の観測を、書き込める人だけが開発元の台帳へ記録するための置き場
+#   （使い捨てクローン）を開く・片付ける。open は TOOLKIT_LEDGER=toolkit（TOOLKIT_LEDGER_ROOT を cwd にして
+#   knowledge-commit を実行する）/ self（作業中のリポジトリが開発元）/ local（TOOLKIT_LEDGER_REASON の理由で
+#   従来どおり作業中のリポジトリの台帳へ）のどれかを出して rc 0。close は送信済みのクローンを消し、
+#   未送信の記録が残る回は消さずに rc 1（--discard で捨てる）。前提崩れは 2。
+#   本体は lib/finish-toolkit-ledger.sh（ADR-105）。
+#
 # 終了コード（cleanup / knowledge-commit）:
 #   委譲先の終了コードをそのまま返す。cleanup の委譲前の前提崩れ（PR 不在 / gh 不通 / 委譲先の
 #   不在）は 1（委譲先の PARTIAL = 2 と重ねない）。knowledge-commit の前提崩れは 2。
@@ -430,6 +438,7 @@ Usage: finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gat
        finish.sh knowledge-commit pr --branch <名> --title <件名> [--body <本文>]
        finish.sh knowledge-commit target
        finish.sh knowledge-commit flush [--type <t>] [--pr | --branch knowledge/flush-<名>] [--dry-run]
+       finish.sh toolkit-ledger open | close [--discard] <ROOT>
 File input: precheck / cleanup / knowledge-commit accept --github-input <absolute index.json>
 USAGE
   exit 2
@@ -898,6 +907,19 @@ case "$cmd" in
     [[ "$_finish_kc_loaded" == "1" ]] || die_env "knowledge-commit 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
     unset _finish_kc_loading _finish_kc_loaded
     cmd_knowledge_commit "$@" ;;
+  toolkit-ledger)
+    for tl_lib in lib/git-network-limits.sh lib/finish-toolkit-ledger.sh; do
+      need_bundled "$tl_lib"
+      assert_bundled_shebang_lf "$plugin_root/scripts/$tl_lib"
+    done
+    # shellcheck source=lib/git-network-limits.sh
+    . "$plugin_root/scripts/lib/git-network-limits.sh" || die_env "通信の上限 helper を読めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    _finish_tl_loading=1; _finish_tl_loaded=0
+    # shellcheck source=lib/finish-toolkit-ledger.sh
+    . "$plugin_root/scripts/lib/finish-toolkit-ledger.sh" || die_env "toolkit-ledger 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    [[ "$_finish_tl_loaded" == "1" ]] || die_env "toolkit-ledger 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    unset _finish_tl_loading _finish_tl_loaded
+    cmd_toolkit_ledger "$@" ;;
   -h|--help) usage ;;
   *) echo "✗ 不明なサブコマンド: $cmd" >&2; usage ;;
 esac

@@ -348,7 +348,7 @@ env_branch_check() {
         first=""
         IFS= read -r first < "$top/$file" || true
         first="${first%$'\r'}"
-        # shebang の集合は dialect-fallback / tests/shellcheck/verify.sh と同じ形
+        # shebang の集合は dialect-fallback / tests/shellcheck/scan.sh と同じ形
         case "$first" in
           '#!'*[/\ ]sh|'#!'*[/\ ]sh' '*|'#!'*[/\ ]bash|'#!'*[/\ ]bash' '*|'#!'*[/\ ]dash|'#!'*[/\ ]dash' '*|'#!'*[/\ ]ksh|'#!'*[/\ ]ksh' '*) ;;
           *) continue ;;

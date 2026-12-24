@@ -1,0 +1,1 @@
+while [ ! -e /tmp/ok ]; do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

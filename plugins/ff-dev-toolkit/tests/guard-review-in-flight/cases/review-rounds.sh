@@ -841,35 +841,19 @@ rm -rf "$N22_OUT" "$N22_PRE"
 n_reset
 
 # (n23) 読むだけのコマンドと巡を始めない単独操作は、巡として記録せず、上限に達したブランチでも止めない。
-# 引用符（単一・二重・$'…'）の中の `|` / `;` / `&&` と改行では区間を分けず、語頭の `#` から行末は
-# コメントとして読む（行頭のコメント行を含む）。heredoc の終端は行全体の一致（`<<-` は行頭のタブを除く）で
-# 見て、同じ行の `))` で閉じる算術の `<<` は heredoc として読まない（閉じ方が算術でない `$((cat <<EOF` …
-# `) )` は heredoc として数える側へ倒す）。`--extract-subagent-response`（委譲レビューの応答の取り出し）と
-# `bash -n`（構文検査）は起動から外す。引用符・コメントの中身は、最初の区切りより前（引数そのもの）を
-# 除いて別に判定する（直前のバックスラッシュがちょうど 1 つの `\|` では分けない）。中身の素の名前（検索語の
-# `multi-agent.sh`）は起動の形ではなく、中身だけにある起動の形は、旧実装（素朴な分割）も数える入力に
-# 限って数える。読むだけの形には、算術に見えて heredoc の `$((cat <<EOF` … `) )`・行継続・`\` で終わる
-# コメント行・字下げした `  EOF` を本文に含む heredoc の後の読み取り、複数行のコミットメッセージの中の
-# 素の名前、検索語の `\|` の後ろのパスと、`$(…)` / バッククォート / `${…}` の値が閉じた後ろの単独操作
-# （`--output-dir "$(mktemp -d)/output"` の後ろの `--task explore` など）、値の中の引用符の中の括弧の後の
-# 読み取り（`"$(echo "(")" --dry-run`）、引用符の外の `$(…)` の中の `--dry-run`（展開の結果が語に分かれて
-# 引数になる）、値の閉じ方を読み違えて最後まで閉じない形（`"$(echo ${x:-(})"` / `"$(echo $'it\'s')"`。
-# 旧実装の読み方で判定し直し、後ろの `--dry-run` を読む）を含む。
-# 本物の起動（multi-review.sh / 既定 task の multi-agent.sh）は従来どおり 3 巡目で止める（緩まないことの
-# 対照）。対照には、分割の読み違いの後ろの起動（二重引用符の中のバッククォート、アポストロフィを含む
-# コメント、括弧や `|` の直後の `#`、行継続、バッククォートの中の引用符、`$(…)` の中の `case`）と、
-# 引用符の中の文字列が実行される起動（`bash -c` / `eval` / `ssh` / シェルへのパイプ・here-string・
-# `<(…)`、書き出して実行する形）、引数の値の中のオプション名（`--description` の `"…"` / `$'…'` /
-# `$(…)` / `${…}` / `<(…)` / バッククォート）、二重引用符の中の `$(…)` とバッククォートでの PATH 上の
-# 素の名前の起動、行末の `\` で終わる起動（閉じない入力）、語頭でない `#` を含む環境代入の後の起動、
-# `$(…)#x` とサブシェルの `)#` の直後の起動、`<(…)` の中の入れ子の `$(…)` や `}` の後と、二重引用符へ戻る値や `"$(…)"` の中の
-# 引用符の中の `)` の後の `--dry-run`、引用符の中の `\\|`・二重引用符の中の `\\\|` / `\\\;`・
-# エスケープした `&` の後の `&` の後ろの起動、ACK の付いた中身の行の後ろにある ACK の無い起動、`\` で
-# 終わるコメント行の次の行の起動、値の中の区切りの後ろに閉じない値がある起動（入力全体を読み直す）、
-# 読み直しで ACK の付いた区間がオプションで起動でなくなる形の後ろの ACK の無い起動、正しく閉じた値
-# （`"$(mktemp -d)/o"` / `"${x:-a (b}"` / `<(echo {)` / `<(echo ')')` / 入れ子の引用符 / バッククォート）の
-# 後ろの値の中のオプション名（`--description "a --dry-run"`。閉じ方を読み違えると旧実装の読み方へ戻って
-# 数えなくなる）、中身の行が引用符で終わらない ACK の行の後ろの ACK の無い起動を含む。
+# 本物の起動は 3 巡目で止める（緩まないことの対照）。区間・語・引用符・置換・コメント・heredoc の読み方は共有の
+# 字句解析（tests/lib/review-shell-lex.sh の ff_lex_commands）が返し、カウンタは「どの語を実行するか」だけを
+# 決める。判定は bash の実際の動きに合わせる（入力ごとの理由）:
+#   - 起動する: コマンド位置にあるスクリプト（`&` / `|&` / `$(…)` の中・前置の代入や `env` の後ろを含む）と、
+#     文字列やファイルの形で実行されるもの（`bash -c` / `eval` / `ssh` / シェルへのパイプ・here-string・
+#     `<(…)` / 書き出したファイルの実行 / 代入した変数）
+#   - 起動しない: 文字を出す・渡すだけの引数（`echo` / `git commit -m` / `gh pr create --body` / 検索語）、
+#     コメント、実行されない heredoc の本文、`--dry-run` などの単独操作のオプション（引用符の外の `$(…)` /
+#     バッククォート / `${…}` が語分割でオプションになるものを含む）、`--extract-subagent-response`（委譲
+#     レビューの応答の取り出し）、`bash -n`（構文検査）
+#   - 引用符や置換が閉じない入力（字句解析が判定不能を返す）は、引用符を見ない素朴な分割の判定へ戻す
+# 配列の後半は、読み方を手書きしていたとき（Issue `#3305`）に取り違えた綴りの回帰で、Issue `#3311` の背景の
+# 16 件と配布シムの `--list-reviewers` は各配列の末尾にまとめる。
 echo "guard-review-in-flight: (n23) 読むだけのコマンド・単独操作を巡に数えない"
 N23_BRANCH_BEFORE="$(git -C "$REPO" symbolic-ref --short HEAD)"
 git -C "$REPO" switch -q -c feature/n23-reads
@@ -916,6 +900,23 @@ N23_READS=(
   'bash /x/scripts/multi-review.sh --base main --description $(echo a --dry-run)'
   'bash /x/scripts/multi-review.sh --base main --description "$(echo ${x:-(})" --dry-run'
   "bash /x/scripts/multi-review.sh --base main --description \"\$(echo \$'it\\'s')\" --dry-run"
+  # Issue `#3311` の背景の表で bash が起動しない 9 件
+  'bash /x/scripts/multi-review.sh --base main --output-dir "$( (cd /tmp; pwd) )/o" --dry-run'
+  'bash /x/scripts/multi-review.sh --base main --description `echo a --dry-run`'
+  'bash /x/scripts/multi-review.sh --base main --description ${x:-a --dry-run}'
+  'bash -c "echo a\\|bash /x/scripts/multi-review.sh --base main"'
+  "bash -c 'echo a\\\\\\|bash /x/scripts/multi-review.sh --base main'"
+  '(true)#x; bash /x/scripts/multi-review.sh --base main'
+  'echo "x; bash /x/scripts/multi-agent.sh --description x --perspective code-review"'
+  'git commit -m "fix: bash -c handling; bash /x/scripts/multi-review.sh --base main is counted"'
+  'gh pr create --body "eval をやめた; bash /x/scripts/multi-review.sh --base develop で確認"'
+  # 同じ種類の別の綴り
+  'bash -c "echo a\|bash /x/scripts/multi-review.sh --base main"'
+  "$(printf '%s\n' "cat > /tmp/n23.md <<'EOF'" 'cd /x && bash /x/scripts/multi-review.sh --base main' 'EOF' 'wc -l /tmp/n23.md')"
+  "$(printf '%s\n' "git commit -F - <<'EOF'" 'fix: x' 'bash /x/scripts/multi-review.sh --base main' 'EOF')"
+  # 観点の一覧を出すだけの配布シムのオプション
+  './scripts/codex-review.sh --list-reviewers'
+  'bash ./scripts/codex-review.sh --list-reviewers | head -20'
 )
 N23_EXTRACTS=(
   'bash "$P/scripts/multi-agent.sh" --extract-subagent-response --agent-id a1b2c3 --output-file /tmp/n23.md'
@@ -963,8 +964,8 @@ N23_PHASE="上限到達"
 N23_HEADS=2
 if [ "$(n_heads)" = "2" ]; then ok "(n23) 上限到達の前提（2 巡を記録済み）"; else bad "(n23) 上限到達の前提が崩れた: heads=[$(n_heads)]"; fi
 n23_all_not_round
-# 針の母集団の下限（配列が縮んで空振りしないこと）: 記録なし・上限到達の 2 回 × 44 件
-[ "$N23_RUN" -eq 92 ] && ok "(n23) 読むだけ・単独操作の針を 92 件当てた" || bad "(n23) 針の件数が違う: ${N23_RUN}（期待 92）"
+# 針の母集団の下限（配列が縮んで空振りしないこと）: 記録なし・上限到達の 2 回 × 60 件
+[ "$N23_RUN" -eq 120 ] && ok "(n23) 読むだけ・単独操作の針を 120 件当てた" || bad "(n23) 針の件数が違う: ${N23_RUN}（期待 120）"
 # 対照: 本物の起動は従来どおり 3 巡目で止める
 N23_LAUNCHES=(
   'bash /x/scripts/multi-review.sh --base main'
@@ -1045,6 +1046,21 @@ N23_LAUNCHES=(
   'bash /x/scripts/multi-review.sh --base main --output-dir <(echo "a\"b)" ) --description "a --dry-run"'
   'bash /x/scripts/multi-review.sh --base main --output-dir "`pwd`/o" --description "a --dry-run"'
   "$(printf '%s\n' "bash -c 'true \\" "FF_REVIEW_ROUND_ACK=1 bash /x/scripts/multi-review.sh --base main; bash /x/scripts/multi-review.sh --base main; true'")"
+  # Issue `#3311` の背景の表で bash が起動する 7 件
+  'echo a & bash /x/scripts/multi-review.sh --base main'
+  'echo a |& bash /x/scripts/multi-review.sh --base main'
+  'echo "$(bash /x/scripts/multi-review.sh --base main)"'
+  'FOO="a b" bash /x/scripts/multi-review.sh --base main'
+  'GH_TOKEN="$(gh auth token)" bash /x/scripts/multi-review.sh --base main'
+  "bash -c 'cd /x;'\"bash /x/scripts/multi-review.sh --base main\""
+  'bash -c "$(true)bash /x/scripts/multi-review.sh --base main"'
+  # 同じ種類の別の綴り
+  'echo a \|& bash /x/scripts/multi-review.sh --base main'
+  'env A="a b" bash /x/scripts/multi-review.sh --base main'
+  "$(printf '%s\n' "cat > /tmp/r.sh <<'EOF'" 'cd /x && bash /x/scripts/multi-review.sh --base main' 'EOF' 'bash /tmp/r.sh')"
+  'CMD="cd /x; bash /x/scripts/multi-review.sh --base main"; eval "$CMD"'
+  # 終端しない heredoc（字句解析は rc 13）の本文は、素朴な分割で読む
+  "$(printf '%s\n' 'cat > /tmp/n23.md <<EOF' 'cd /x && bash /x/scripts/multi-review.sh --base main')"
 )
 N23_DENY_RUN=0
 for N23_C in "${N23_LAUNCHES[@]}"; do
@@ -1052,8 +1068,279 @@ for N23_C in "${N23_LAUNCHES[@]}"; do
   N23_DENY_RUN=$((N23_DENY_RUN + 1))
   assert_n_deny "(n23) 対照: 本物の起動は 3 巡目で止める: ${N23_C%%$'\n'*}"
 done
-[ "$N23_DENY_RUN" -eq 78 ] && ok "(n23) 対照の起動を 78 件当てた" || bad "(n23) 対照の件数が違う: ${N23_DENY_RUN}（期待 78）"
+[ "$N23_DENY_RUN" -eq 90 ] && ok "(n23) 対照の起動を 90 件当てた" || bad "(n23) 対照の件数が違う: ${N23_DENY_RUN}（期待 90）"
 if [ "$(n_heads)" = "2" ]; then ok "(n23) 止めた起動も読むだけのコマンドも巡を増やさない"; else bad "(n23) 巡の記録が増えた: heads=[$(n_heads)]"; fi
+# 字句解析用の awk（FF_LEX_AWK）が起動できない回も、素朴な分割で起動を止める（判定不能を数えない側へ倒さない。
+# 素朴な分割が使う通常の awk は使える）
+run_hook "$(bash_json 'cd /x && bash /x/scripts/multi-review.sh --base main')" "$N_DEF FF_LEX_AWK=$TEST_TMP/no-such-awk"
+assert_n_deny "(n23) 字句解析用の awk が起動できなくても起動は 3 巡目で止める"
 n_reset
 git -C "$REPO" switch -q "$N23_BRANCH_BEFORE"
+
+# (n24) rr_bash_is_launch の直接判定。hook を通すと 1 件ごとに起動の費用がかかるので、文字列やファイルの形で
+# 実行される綴りと、字句解析の判定不能からの戻り先は、ここで判定関数へ直接当てる。期待は L（数える）/ LA（数える・
+# ACK あり）/ n（数えない）
+echo "guard-review-in-flight: (n24) 起動の判定（rr_bash_is_launch）を直接当てる"
+N24_R='bash /x/scripts/multi-review.sh --base main'
+N24_CASES=()
+n24() { N24_CASES[${#N24_CASES[@]}]="$1"$'\t'"$2"; } # <期待> <コマンド>
+# シェルが実行する文字列
+n24 L "dash -c 'cd /x; $N24_R'"
+n24 L "x='cd /x; $N24_R'; bash -c \"\$x\""
+n24 L "x='$N24_R' bash -c 'eval \"\$x\"'"
+n24 L "x='cd /x; $N24_R'; echo \"\$x\" | bash"
+n24 L "bash -c 'eval \"\$1\"' _ 'cd /x; $N24_R'"
+n24 L "set -- 'cd /x; $N24_R'; eval \"\$1\""
+n24 L "for c in 'cd /x; $N24_R'; do eval \"\$c\"; done"
+n24 L "a=('cd /x; $N24_R'); eval \"\${a[0]}\""
+n24 L "cmd=($N24_R); \"\${cmd[@]}\""
+n24 L "eval \"\$(printf '%s' 'cd /x; $N24_R')\""
+n24 L "echo x | xargs -I% sh -c 'cd /x; $N24_R'"
+n24 L "find . -maxdepth 0 -exec $N24_R \\;"
+n24 L "python3 -c 'import os; os.system(\"cd /x; $N24_R\")'"
+n24 L "trap 'cd /x; $N24_R' EXIT"
+# 名前を知らないコマンドは、引数の区切りの後ろ・標準入力の本文を実行しうるものとして数える
+n24 L "some-runner --exec 'cd /x; $N24_R'"
+n24 L "some-runner <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"
+# 書き出してから実行するファイル（名前の付け替え・変数・glob を含む）
+N24_W="cat > /tmp/a.sh <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'
+n24 L "${N24_W}bash /tmp/a.sh"
+n24 L "${N24_W}cat /tmp/a.sh | bash"
+n24 L "${N24_W}mv /tmp/a.sh /tmp/b.sh && bash /tmp/b.sh"
+n24 L "${N24_W}F=/tmp/a.sh; bash \"\$F\""
+n24 L "${N24_W}for f in /tmp/*.sh; do bash \"\$f\"; done"
+n24 L "cat > /tmp/手.sh <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"bash /tmp/?.sh"
+n24 L "${N24_W}bash -c 'bash /tmp/a.sh'"
+n24 L "x='$N24_R'; echo \"\$x\" > /tmp/a.sh; eval \"\$(cat /tmp/a.sh)\""
+N24_M="cat > Makefile <<'EOF'"$'\n'"all:"$'\n\t'"$N24_R"$'\n'"EOF"$'\n'
+n24 L "${N24_M}make"
+n24 n "${N24_M}wc -l Makefile"
+n24 n "${N24_W}wc -l /tmp/a.sh; bash /tmp/other.sh"
+n24 n "B=\"\$(mktemp)\"; S=\"\$(mktemp)\"; cat > \"\$B\" <<EOF"$'\n'"$N24_R"$'\n'"EOF"$'\n'"bash \"\$S\""
+# 文字として扱うだけの本文
+n24 n "python3 - <<'PY'"$'\n'"print('''"$'\n'"$N24_R"$'\n'"''')"$'\n'"PY"
+n24 n "x='cd /x; $N24_R'; echo \"\$x\""
+n24 n "tmux capture-pane -p | grep 'cd /x; $N24_R'"
+n24 n "bash -c 'echo ok' && grep -n 'cd /x; $N24_R' /x/notes.txt"
+# ACK は、起動ごとに見る
+n24 LA "FF_REVIEW_ROUND_ACK=1 $N24_R"
+n24 LA "cd /x && FF_REVIEW_ROUND_ACK=1 $N24_R"
+n24 LA "env FF_REVIEW_ROUND_ACK=1 $N24_R"
+n24 L "FF_REVIEW_ROUND_ACK=1 true; $N24_R"
+n24 L "echo 'FF_REVIEW_ROUND_ACK=1'; $N24_R"
+n24 L "FF_REVIEW_ROUND_ACK=1 $N24_R --dry-run; $N24_R"
+# 通過口は環境として内側の本文へ届く。起動ごとに、その時点の環境で持つかを見る（内側で消す・`=0`・空にする形は ACK なし。
+# 出力やファイルを経て実行する形と ssh の先へは引き継がない）
+N24_K=FF_REVIEW_ROUND_ACK
+n24 L "$N24_K=1 bash -c 'unset $N24_K; $N24_R'"
+n24 L "$N24_K=1 bash -c '$N24_K=0 $N24_R'"
+n24 L "$N24_K=1 bash -c '$N24_K= $N24_R'"
+n24 L "$N24_K=1 bash -c 'eval \"unset $N24_K\"; $N24_R'"
+n24 L "$N24_K=1 bash <<'EOF'"$'\n'"export $N24_K=0"$'\n'"$N24_R"$'\n'"EOF"
+n24 L "$N24_K=1 $N24_K=0 $N24_R"
+n24 L "$N24_K=1 env -u $N24_K $N24_R"
+n24 L "$N24_K=1 bash -c 'env -i $N24_R'"
+n24 L "$N24_K=1 ssh host 'cd /x; $N24_R'"
+n24 L "$N24_K=1 echo '$N24_R' | bash"
+n24 L "${N24_W}$N24_K=1 bash /tmp/a.sh"
+n24 L "export $N24_K=1; $N24_R"
+n24 LA "$N24_K=1 bash -c '$N24_R'"
+n24 LA "$N24_K=1 bash -c 'cd /x; $N24_R'"
+n24 LA "$N24_K=1 bash <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"
+n24 LA "bash -c 'cd /x; $N24_K=1 $N24_R'"
+n24 LA "$N24_K=1 bash -c 'unset $N24_K; $N24_K=1 $N24_R'"
+n24 LA "$N24_R; $N24_K=1 $N24_R"
+# 通過口の値を読むだけの本文は、引き継いだ値のまま
+n24 LA "$N24_K=1 bash -c 'echo \"\$$N24_K\"; $N24_R'"
+n24 LA "$N24_K=1 bash -c 'if [ \$$N24_K = 1 ]; then $N24_R; fi'"
+n24 L "$N24_K=1 bash -c 'echo \"\$$N24_K\"; unset $N24_K; $N24_R'"
+# 標準入力から読むシェルは、流れてくる中身で決める
+n24 n "echo '$N24_R --dry-run' | bash"
+n24 n "grep multi-review.sh notes.txt; bash < /dev/null"
+# 空かもしれない変数の既定値
+n24 L "x=; bash -c \"\${x:-true; $N24_R}\""
+n24 L "x=; eval \"\${x:-$N24_R}\""
+n24 L "x=; c='$N24_R'; bash -c \"\${x:-\$c}\""
+n24 n "x=ls; bash -c \"\${x:-true; $N24_R}\""
+# 実行した文字列の中に書き出し先の名前が出るだけでは、そのファイルを実行したことにならない
+n24 n "bash <<'EOF'"$'\n'"P=/x"$'\n'"grep -c foo \"\$P/scripts/multi-agent.sh\" > /tmp/out.txt"$'\n'"EOF"
+n24 n "P=/x; grep -c foo \"\$P/scripts/multi-agent.sh\" > /tmp/out.txt; bash -c 'cat /tmp/out.txt'"
+n24 n "P=/x; sed s/a/b/ \"\$P/scripts/multi-agent.sh\" > /tmp/c.sh; bash /tmp/c.sh --help"
+n24 n "${N24_W}bash -c 'bash -n /tmp/a.sh && echo ok'"
+n24 n "${N24_W}bash -c 'cat /tmp/a.sh'"
+n24 n "${N24_W}F=/tmp/a.sh; bash -c \"wc -l \$F\""
+n24 n "bash -c 'echo \"$N24_R\" > /tmp/a.sh'; wc -l /tmp/a.sh"
+n24 L "${N24_W}bash -c 'cat /tmp/a.sh | bash'"
+n24 L "${N24_W}F=/tmp/a.sh; bash -c \"bash \$F\""
+n24 L "${N24_W}x='bash /tmp/a.sh'; eval \"\$x\""
+n24 L "${N24_W}echo 'bash /tmp/a.sh' > /tmp/b.sh; bash /tmp/b.sh"
+n24 L "${N24_W}bash -c 'mv /tmp/a.sh /tmp/b.sh; bash /tmp/b.sh'"
+n24 L "${N24_W}bash -c 'cat /tmp/a.sh > /tmp/b.sh'; bash /tmp/b.sh"
+n24 L "bash -c 'echo \"$N24_R\" > /tmp/a.sh'; bash /tmp/a.sh"
+n24 L "bash -c 'echo \"$N24_R\" > /tmp/a.sh'; bash -c 'bash /tmp/a.sh'"
+n24 L "bash <<'EOF'"$'\n'"echo \"$N24_R\" > /tmp/a.sh"$'\n'"EOF"$'\n'"bash /tmp/a.sh"
+# 置換で受けた変数を実行する（中身の分からない文字列なので、本文にある文字列が実行されうるものとして読む）
+N24_X="x=\"\$(cat <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'")\"; "
+n24 L "${N24_X}eval \"\$x\""
+n24 L "${N24_X}bash <<<\"\$x\""
+n24 L "${N24_X}printf '%s\\n' \"\$x\" | bash"
+n24 L "x=\"\$(printf '%s' 'cd /x; $N24_R')\"; bash -c \"\$x\""
+n24 L "${N24_X}y=\"\$x\"; bash -c \"\$y\""
+n24 n "${N24_X}echo \"\$x\" > /tmp/b.md; wc -l /tmp/b.md"
+n24 n "x=\"\$(date)\"; bash -c \"echo \$x\"; git commit -m 'a; $N24_R'"
+# 書き出したファイルを、名前を知らないコマンド越しに実行する
+n24 L "${N24_W}caffeinate -i /tmp/a.sh"
+n24 L "${N24_W}/usr/bin/time /tmp/a.sh"
+n24 L "${N24_W}find /tmp -name a.sh -exec /tmp/a.sh \\;"
+n24 L "f() { caffeinate -i /tmp/a.sh; }"$'\n'"${N24_W}f"
+n24 L "D=/tmp; N=a.sh; cat > \"\$D/\$N\" <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"\"\$D/\$N\""
+n24 n "cat > /tmp/a.md <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"some-lint /tmp/a.md"
+n24 n "${N24_W}ls -l /tmp/a.sh; caffeinate -i true"
+# 起こしたシェルが最初に読むファイル（`BASH_ENV` / `ENV` / `--rcfile`）
+n24 L "${N24_W}BASH_ENV=/tmp/a.sh bash -c true"
+n24 L "${N24_W}export BASH_ENV=/tmp/a.sh; bash -c true"
+n24 L "${N24_W}env BASH_ENV=/tmp/a.sh bash -c true"
+n24 L "${N24_W}ENV=/tmp/a.sh sh -i -c true"
+n24 L "${N24_W}bash --rcfile /tmp/a.sh -i </dev/null"
+n24 n "${N24_W}BASH_ENV=/tmp/other.sh bash -c true"
+# 文書の拡張子は、語の綴りではなく、変数へ値を入れた後の名前で見る
+N24_T="cat > /tmp/a.md <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'
+n24 n "${N24_T}for f in /tmp/*.md; do some-lint \"\$f\"; done"
+n24 L "${N24_T}cat /tmp/a.md | bash"
+# `exec` だけのリダイレクト・まとまりのリダイレクト・`read` が受ける本文・置換の出力をたどる `for`
+n24 L "${N24_W}exec < /tmp/a.sh; bash"
+n24 L "${N24_W}{ bash; } < /tmp/a.sh"
+n24 n "${N24_W}{ wc -l; } < /tmp/a.sh"
+n24 L "exec > /tmp/a.sh; echo '$N24_R'; bash /tmp/a.sh"
+n24 L "read -r -d '' x <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"echo \"\$x\" | bash"
+n24 n "read -r -d '' x <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"git commit -m \"\$x\""
+n24 L "${N24_W}for f in \$(ls /tmp/*.sh); do bash \$f; done"
+n24 n "${N24_W}for f in \$(ls /tmp/*.sh); do bash -n \$f; done"
+n24 n "${N24_T}for f in \$(ls /x/*.sh); do bash \$f; done"
+# git のうち、引数をシェルで実行するもの
+n24 L "git submodule foreach 'cd /x && $N24_R'"
+n24 L "git -C /x submodule --quiet foreach --recursive $N24_R"
+n24 L "git bisect run $N24_R"
+n24 L "git bisect run sh -c 'cd /x; $N24_R'"
+n24 L "git rebase -i --exec '$N24_R' main"
+n24 L "git rebase -x '$N24_R' main"
+n24 L "git rebase --exec='$N24_R' main"
+n24 L "${N24_W}git bisect run /tmp/a.sh"
+n24 n "git commit -m 'submodule foreach; $N24_R'"
+n24 n "git log --grep 'rebase --exec; $N24_R'"
+n24 n "git submodule foreach 'git log --oneline'; git commit -m 'a; $N24_R'"
+# `${x:-$(…)}`: 値が確定していて空でなければ、採用されない既定値の中のコマンドは数えない。分からなければ両方を読む
+N24_D="echo \"\${x:-\$($N24_R)}\""
+n24 n "x=ok; $N24_D"
+n24 n "x=ok && (${N24_D})"
+n24 n "x=ok; : \"\${x:=\`$N24_R\`}\""
+n24 L "$N24_D"
+n24 L "x=; $N24_D"
+n24 L "x=ok; x=; $N24_D"
+n24 L "x=\"\$(true)\"; $N24_D"
+n24 L "false && x=ok; $N24_D"
+n24 L "false &&"$'\n'"x=ok; $N24_D"
+n24 L "x=ok | true; $N24_D"
+n24 L "x=ok & $N24_D"
+n24 L "x=ok true; $N24_D"
+n24 L "(x=ok); $N24_D"
+n24 L "if false; then x=ok; fi; $N24_D"
+n24 L "x=ok; unset x; $N24_D"
+n24 L "x=ok; read x </dev/null; $N24_D"
+n24 L "x=ok; f() { x=; }; f; $N24_D"
+n24 L "x=ok; for i in 1 2; do $N24_D; x=; done"
+n24 L "cat <<EOF; x=ok"$'\n'"\${x:-\$($N24_R)}"$'\n'"EOF"
+n24 L "x=ok; echo \"\${x[1]:-\$($N24_R)}\""
+n24 L "x=ok; echo \"\${x:+\$($N24_R)}\""
+# 配列への追記は、必ず通る所にあるときだけ前の値につなぐ
+n24 n "c=($N24_R); c+=(--dry-run); \"\${c[@]}\""
+n24 L "c=($N24_R); [ -n \"\$z\" ] && c+=(--dry-run); \"\${c[@]}\""
+n24 L "c=($N24_R); \"\${c[@]}\"; c+=(--dry-run)"
+# 実行したファイルを名前で決められない形・シェル以外の処理系が書き出す形・パイプの前の段が書き出す形
+n24 L "${N24_W}find /tmp -type f | xargs bash"
+n24 L "g() { cat > \"\$1\" <<'EOF'"$'\n'"$N24_R"$'\n'"EOF"$'\n'"bash \"\$1\"; }; g /tmp/a.sh"
+n24 L "python3 -c 'open(\"/tmp/a.sh\", \"w\").write(\"\"\""$'\n'"$N24_R"$'\n'"\"\"\")'; bash /tmp/a.sh"
+n24 L "cat <<'EOF' | sed s/A/B/ > /tmp/a.sh"$'\n'"$N24_R"$'\n'"EOF"$'\n'"bash /tmp/a.sh"
+# 字句解析が判定不能を返す入力（rc 12: 引用符・置換が閉じない / rc 13: heredoc が終端しない）は素朴な分割で読む
+N24_12_L="echo \"a; $N24_R"
+N24_12_N="echo \"a $N24_R"
+N24_12_O="$N24_R --dry-run --description \"a"
+N24_13_L="cat > /tmp/a.md <<EOF"$'\n'"cd /x && $N24_R"
+N24_13_N="cat > /tmp/a.md <<EOF"$'\n'"see /x/scripts/multi-review.sh"
+n24 L "$N24_12_L"
+n24 n "$N24_12_N"
+n24 n "$N24_12_O"
+n24 L "$N24_13_L"
+n24 n "$N24_13_N"
+# 読む文字列の数の上限（RR_BUDGET）を越えた本文: 後ろの起動を落とさない。素朴な分割で読む数も越えたら数える
+N24_B=""
+for N24_I in 1 2 3 4 5 6 7 8 9 10; do
+  N24_B="${N24_B}bash -c 'cat multi-review.sh'; bash -c 'wc multi-review.sh'; bash -c 'ls multi-review.sh'; bash -c 'stat multi-review.sh'; "
+done
+n24 n "${N24_B}true"
+n24 L "${N24_B}${N24_B}bash -c 'cd /x; $N24_R'"
+n24 L "${N24_B}${N24_B}${N24_B}${N24_B}${N24_B}${N24_B}${N24_B}${N24_B}${N24_B}true"
+n24_run() { # <判定する入力の配列を \036 で終えたファイル> [環境代入...] — 1 行 1 件で L / LA / n
+  local in="$1"
+  shift
+  env ${@+"$@"} bash -c '
+    . "$1/tests/lib/review-round-counter.sh" || exit 9
+    while IFS= read -r -d "$(printf "\\036")" t; do
+      if rr_bash_is_launch "$t"; then
+        if [ "$RR_ACK" -eq 1 ]; then echo LA; else echo L; fi
+      else
+        echo n
+      fi
+    done < "$2"' _ "$PLUGIN_ROOT" "$in"
+}
+N24_IN="$TEST_TMP/n24.in"
+for N24_C in "${N24_CASES[@]}"; do printf '%s\036' "${N24_C#*$'\t'}"; done > "$N24_IN"
+N24_OUT=()
+while IFS= read -r N24_L; do N24_OUT[${#N24_OUT[@]}]="$N24_L"; done <<EOF
+$(n24_run "$N24_IN" || true)
+EOF
+N24_I=0
+for N24_C in "${N24_CASES[@]}"; do
+  N24_L="${N24_C#*$'\t'}"
+  if [ "${N24_OUT[$N24_I]:-}" = "${N24_C%%$'\t'*}" ]; then
+    ok "(n24) ${N24_C%%$'\t'*}: ${N24_L%%$'\n'*}"
+  else
+    bad "(n24) 判定が違う: 期待 ${N24_C%%$'\t'*} / 実際 [${N24_OUT[$N24_I]:-}] cmd=[$N24_L]"
+  fi
+  N24_I=$((N24_I + 1))
+done
+[ "$N24_I" -eq 159 ] && [ "${#N24_OUT[@]}" -eq 159 ] && ok "(n24) 直接の判定を 159 件当てた" \
+  || bad "(n24) 直接の判定の件数が違う: 入力 ${N24_I} 出力 ${#N24_OUT[@]}（期待 159）"
+# 上の判定不能の入力が、実際に rc 12 / 13 の経路を通ること（字句解析が読めるようになると、戻り先の針が空振りする）
+n24_lex_rc() { # <本文> — ff_lex_commands の rc
+  local rc=0
+  bash -c '. "$1/tests/lib/review-shell-lex.sh" || exit 9; ff_lex_commands "$2" >/dev/null' _ "$PLUGIN_ROOT" "$1" 2>/dev/null || rc=$?
+  printf '%s' "$rc"
+}
+N24_RCS="$(n24_lex_rc "$N24_12_L") $(n24_lex_rc "$N24_12_N") $(n24_lex_rc "$N24_12_O") $(n24_lex_rc "$N24_13_L") $(n24_lex_rc "$N24_13_N") $(n24_lex_rc "$N24_R")"
+if [ "$N24_RCS" = "12 12 12 13 13 0" ]; then
+  ok "(n24) 判定不能の入力は字句解析の rc 12 / 13 を通る（読める入力は 0）"
+else
+  bad "(n24) 判定不能の入力の rc が違う: [$N24_RCS]（期待 12 12 12 13 13 0）"
+fi
+# 字句解析用の awk（FF_LEX_AWK）が起動しない回も、素朴な分割で起動を数える（通常の awk は使える）
+printf '%s\036' "cd /x && $N24_R" "FF_REVIEW_ROUND_ACK=1 $N24_R" "$N24_R --dry-run" "grep -n multi-review.sh /x/notes.txt" > "$N24_IN"
+N24_L="$(n24_run "$N24_IN" "FF_LEX_AWK=$TEST_TMP/no-such-awk" | tr '\n' ' ')" || true
+if [ "$N24_L" = "L LA n n " ]; then
+  ok "(n24) 字句解析用の awk が起動しなくても、素朴な分割で起動を数える"
+else
+  bad "(n24) 字句解析用の awk が起動しない回の判定が違う: [$N24_L]（期待 L LA n n）"
+fi
+# `--raw`（multi-agent.sh が受けた argv の判定）は `--list-reviewers`（配布シムだけのオプション）を見ない
+N24_L="$(bash -c '
+  . "$1/tests/lib/review-round-counter.sh" || exit 9
+  j() { if rr_args_are_launch "$@"; then printf "L "; else printf "n "; fi; }
+  j --raw --base main; j --raw --dry-run; j --raw --task explore; j --raw --description "a --dry-run"; j --raw --list-perspectives
+  j --raw --list-reviewers; j --list-reviewers; j --base main' _ "$PLUGIN_ROOT")" || true
+if [ "$N24_L" = "L n n L n L n L " ]; then
+  ok "(n24) --raw の判定は従来どおりで、--list-reviewers は hook の判定だけが数えない"
+else
+  bad "(n24) 引数の判定が違う: [$N24_L]（期待 L n n L n L n L）"
+fi
+rm -f "$N24_IN"
 # suite-cases-end: review-rounds.sh

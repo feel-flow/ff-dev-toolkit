@@ -1,0 +1,1 @@
+n=0; while [ ! -e /tmp/ok ] && [ "$n" -lt 60 ]; do sleep 5; echo "n++"; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

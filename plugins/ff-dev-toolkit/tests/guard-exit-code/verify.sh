@@ -72,6 +72,7 @@
 # 空振り検出: 背景実行の判定が、準備の行・表示だけの行を足しても変わらないことの検査は prefix-invariance.sh が持つ（Issue `#2832`）。行の集合・本文の集合・検査した件数が下限を割る、検出器が無い・読めない・awk の失敗で判定を返さない、行を差し込めず基準と同じ本文を比べている、変異の置換が当たらない、のいずれも赤。このスクリプトを Issue `#2672` の修正前（84db5538）・Issue `#2813` の修正前（607494bc）の版のツリーへ置いて回すと、どちらも 9 件失敗（rc=1。2026-11-17 macOS 実測）。
 # 空振り検出: Issue `#2907`（`#2837` 1 行引用符付き exit / `#2816` `|| { echo/printf ...; exit N; }` / `#2839` 前処理・ログ要約 / 閉じたトップレベル if・heredoc 準備行）は bg-prefix.sh（BM29〜BM33）・prefix-invariance.sh（PS の quoted-exit 復帰・PM2）・静的走査の self-test probe が持つ。各規則を単独で外す変異 BM29〜BM33・PM2 が該当 pass/fire 集合を反転させて赤になる（2026-11-29 macOS 実測）。
 # 空振り検出: 終了コードを返している背景実行の本文を、知らない語が前後にあっても止めない規則（Issue `#3322`。検出器の bg_propagates）は prefix-invariance.sh（PU / PN）と bg-prefix.sh（pass-3322-* / fire-3322-*・BM34〜BM58、宣言したゲートの BG）が持つ。検出器を修正前の版（origin/develop 436b051b0）へ戻したツリーでは、prefix-invariance.sh が 2 件失敗（PU は 144 件中 142 件で止める）、bg-prefix.sh が 47 件失敗する（2026-12-22 macOS 実測。正常は 33/0 と 494/0）。
+# 空振り検出: 上限つきで待つ繰り返しとゲートを 1 行に書いた背景実行の本文を止めない規則（Issue `#3340`。検出器の bg_cut_waits）は bg-prefix.sh（pass-3340-* / fire-3340-*・宣言したゲートの curl・上限の無い待ちの BU・BM59〜BM80）が持つ。pass-3340 の until / while / for の 3 本が集合に無い、expect.tsv と fire-*.txt の数が合わない、変異の置換が当たらない、のいずれも赤。検出器を修正前の版（origin/develop 9a16edf86）へ戻したツリーでは bg-prefix.sh が 63 件失敗し、本文の判定で外れるのは pass-3340-* の 8 本だけで、fire-3340-* の 35 本は同じタグ・同じ行で止まる（2026-12-24 macOS 実測。正常は 679/0）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/*.sh hooks/asdd-feature.mjs hooks/hooks.json scripts/asdd/config.mjs

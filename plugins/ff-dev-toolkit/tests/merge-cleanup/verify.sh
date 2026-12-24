@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 空振り検出: cases の読み込み（tests/lib/suite-cases.sh。Issue `#2697`）は、一覧の source 行を消す・最終行を切る・ファイルを消す・完了印だけの空ファイルにする各変異が、隔離コピーで rc=1 と狙いの診断になる（2026-11-08 macOS / Bash 3.2 実測）。
+# 空振り検出: 保護パターンの検証と案内（42.3b / 46.4b）は修正前の版で 6 件赤。サマリーからの呼び出しを消す変異は 5 件、未設定でも名指しする変異は 1 件、リモートの一覧を見ない変異は 2 件が赤になる。案内の組み立ては、一致したパターンを落として既定の形へ固定する変異が 3 件、一致しないパターンを引き継ぐ変異と release/* を補わない変異が各 2 件で赤（2026-12-23 macOS、/bin/bash 3.2 で実測）。
 #
 # merge-cleanup.sh の破壊的経路の回帰テスト。
 # 空振り検出: detached linked caller の判定を除いた mutant は独立 fixture の dry-run 検査で赤になる。
@@ -8,6 +9,7 @@
 # 空振り検出: agent branch専用fixtureが削除処理の欠落・祖先判定欠落・worktree判定欠落・remote判定欠落を赤にする。
 # 空振り検出: gone ancestor専用fixture（gone-ancestor.sh）が、祖先削除の欠落（no-ancestor）・取得不能/3値判定の祖先誤認（fetch-fail-as-ancestor）・複数同名PR緩和（allow-multi-pr）・dry-run本体リポジトリ汚染（dry-pollutes-repo）の各変異を赤にする（2026-11-18 macOS / Bash 3.2 実測）。
 # 空振り検出: GraphQL 403 時 REST フォールバック専用 fixture（graphql-rest.sh）が、フォールバック無効化（no-fallback）・head.repo=null の false 化（head-repo-null-false）・open PR 一覧上限打ち切りの素通し（open-list-truncate-ok）・merged PR 一覧要求件数未満打ち切りの素通し（merged-list-truncate-ok）・open ガード空化（open-guard-empty）の 5 変異を赤にする（2026-11-25 macOS / Bash 3.2 実測）。
+# 空振り検出: 応答しないサーバー専用 fixture（network-stall.sh）が、上限を付けない（no-limit。40 秒の期限で打ち切り）・上限を付ける呼び出しの欠落（no-call）・フックの中の別のリポジトリの core.sshCommand に勝つ（hook-leak）・失敗後に測り直さない（no-recheck）・残っているのに無いと読む（remaining-as-missing）・測れない回を無いと読む（unknown-as-missing）・push 先が別でも取得元を測る（split-as-missing）・push の後に push 先を読む（url-after-push）・先頭の push 先の OID だけを見る（first-oid-only）の 9 変異を、それぞれ狙いの理由で赤にする。修正前の版は「止まり続けた」で赤。書き換えが 1 箇所に当たらない変異、python3 の不在、途中で死んだ回も赤（2026-12-24 macOS、/bin/bash 3.2 で実測、Issue `#3333`）。
 # 空振り検出: msys の core.longpaths=true を外した mutant は long-paths.sh の呼び出し記録の照合で赤になる。Windows の実機では、深い node_modules の削除が git の「Filename too long」で失敗して赤になる（2026-10-30 実測、Issue `#2479`）。
 # 空振り検出: msys で ignored のリンクを外す工程を除いた mutant は、long-paths.sh の「worktree remove の時点のリンク数」が 1 になって赤になる（リンクを数えられない回は印の行で 0 にならない）。Windows の実機では windows-junctions.sh の outside の回が参照先の keep.txt の消失で、pnpm の回が単独でも「Directory not empty」で赤になる。残ったリンクの確認を除いた mutant は long-paths.sh の hidden-untracked の回が赤にする。ジャンクションを作れない回と、登録の照合が実行前に当たらない回も赤（2026-10-31 実測、Issue `#2557`）。
 # 空振り検出: 入口の「ファイルが無い」分岐を外した写しを与えると、「構成ファイルを読めない入口が削除前に止まっていない（mode=missing）」の 1 件だけが赤になる（2026-10-21 実測。成功は残り全部。判定は exit 1 のまま、針「がありません」が外れ、次の分岐の「が 0 バイトです」になる。削除へは進まない）。
@@ -190,8 +192,8 @@
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: scripts/merge-cleanup.sh scripts/lib/merge-cleanup-*.sh scripts/lib/shell-quote.* scripts/lib/gh-rest-fallback.*
-# run-all-depends: tests/lib/git-fixture.sh tests/lib/mbcs-guard.sh tests/lib/suite-cases.sh
+# run-all-depends: scripts/merge-cleanup.sh scripts/lib/merge-cleanup-*.sh scripts/lib/shell-quote.* scripts/lib/gh-rest-fallback.* scripts/lib/git-network-limits.* scripts/lib/git-ssh-limited.*
+# run-all-depends: tests/lib/stalling-git-server.py tests/lib/git-fixture.sh tests/lib/mbcs-guard.sh tests/lib/suite-cases.sh
 # run-all-not-depends: tests/run-all/verify.sh 同じ検出器を使う別 suite の説明
 # run-all-not-depends: /README.md fixture リポジトリへ書くファイル名
 # run-all-not-depends: /.claude/settings.json 運用の説明（読まない）
@@ -309,6 +311,7 @@ mbcs_assert_clean "$TARGET" "merge-cleanup.sh"
 mbcs_assert_clean "$SCRIPT_DIR/verify.sh" "本 suite (tests/merge-cleanup/verify.sh)"
 mbcs_assert_clean "$SCRIPT_DIR/gone-ancestor.sh" "本 suite の gone-ancestor.sh"
 mbcs_assert_clean "$SCRIPT_DIR/graphql-rest.sh" "本 suite の graphql-rest.sh"
+mbcs_assert_clean "$SCRIPT_DIR/network-stall.sh" "本 suite の network-stall.sh"
 _mc_cases=0
 for _mc_case in "$SCRIPT_DIR"/cases/*.sh; do
   [ -f "$_mc_case" ] || continue
@@ -319,6 +322,7 @@ done
 MC_PARTS=(
   "$PLUGIN_ROOT/scripts/lib/shell-quote.sh"
   "$PLUGIN_ROOT/scripts/lib/gh-rest-fallback.sh"
+  "$PLUGIN_ROOT/scripts/lib/git-network-limits.sh"
   "$PLUGIN_ROOT/scripts/lib/merge-cleanup-pre.sh"
   "$PLUGIN_ROOT/scripts/lib/merge-cleanup-remote.sh"
   "$PLUGIN_ROOT/scripts/lib/merge-cleanup-local.sh"
@@ -343,7 +347,7 @@ done
 stage_cleanup_mutant() { # <dir>
   mkdir -p "$1/lib"
   cp "$TARGET" "$1/merge-cleanup.sh"
-  cp "${MC_PARTS[@]}" "$1/lib/"
+  cp "${MC_PARTS[@]}" "$PLUGIN_ROOT/scripts/lib/git-ssh-limited.sh" "$1/lib/"
 }
 refuse_cleanup_unreadable() { # <mode> <needle>
   local mode="$1" needle="$2" dir entry rc before
@@ -365,6 +369,7 @@ refuse_cleanup_unreadable() { # <mode> <needle>
   if [ "$mode" != missing ]; then
     cp "$PLUGIN_ROOT/scripts/lib/shell-quote.sh" "$dir/lib/shell-quote.sh"
     cp "$PLUGIN_ROOT/scripts/lib/gh-rest-fallback.sh" "$dir/lib/gh-rest-fallback.sh"
+    cp "$PLUGIN_ROOT/scripts/lib/git-network-limits.sh" "$dir/lib/git-network-limits.sh"
   fi
   case "$mode" in
     missing) ;;
@@ -933,5 +938,137 @@ for gr_mut in no-fallback head-repo-null-false open-list-truncate-ok merged-list
   fi
 done
 
+# Issue `#3333`: 削除 push の応答が返らないとき、止まり続けず、測り直した状態で分ける。
+# 待つ時間が大半なので、原本と変異を同時に走らせる（各回は自分のサーバーとリポジトリを持つ）
+NS_DIR="$TMP/network-stall"
+ns_start() { # <変異名> <回> <書き換えるファイル> <元の文字列> <置き換え>
+  local name="$1" cases="$2" file="$NS_DIR/$1/$3"
+  stage_cleanup_mutant "$NS_DIR/$name"
+  NS_OLD="$4" NS_NEW="$5" awk '
+    BEGIN { old = ENVIRON["NS_OLD"]; new = ENVIRON["NS_NEW"] }
+    (i = index($0, old)) { $0 = substr($0, 1, i - 1) new substr($0, i + length(old)); n++ }
+    { print }
+    END { exit n == 1 ? 0 : 1 }
+  ' "$file" > "$file.new" || { bad "network-stall mutant ${name} の書き換えが 1 箇所に当たらない（空振り）"; exit 1; }
+  mv "$file.new" "$file"
+  NS_DEADLINE=40 NS_CASES="$cases" bash "$SCRIPT_DIR/network-stall.sh" "$NS_DIR/$name/merge-cleanup.sh" > "$NS_DIR/$name.log" 2>&1 &
+  NS_PIDS+=("$!")
+}
+ns_expect_red() { # <変異名> <赤になる理由>
+  local pid="${NS_PIDS[$NS_NEXT]}"
+  NS_NEXT=$((NS_NEXT + 1))
+  if wait "$pid"; then
+    bad "network-stall mutant ${1} が生き残った"
+  elif grep -qF -- "$2" "$NS_DIR/$1.log"; then
+    ok "network-stall mutant ${1} を fixture が赤にする"
+  else
+    bad "network-stall mutant ${1} が別の理由で落ちた"
+    tail -3 "$NS_DIR/$1.log" >&2
+  fi
+}
+mkdir -p "$NS_DIR"
+NS_PIDS=()
+NS_NEXT=0
+# 上限を付けない / 上限を付ける呼び出しが無い / フックの中の別のリポジトリの ssh の設定に勝つ
+ns_start no-limit push-done lib/git-network-limits.sh 'export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME="$secs"' ':'
+ns_start no-call normal lib/merge-cleanup-pre.sh 'ff_git_network_limits' ':'
+ns_start hook-leak normal lib/git-network-limits.sh 'export GIT_SSH=' 'export GIT_SSH_COMMAND='
+# 失敗の後に測り直さない / 残っているのに無いと読む / 測れない回を無いと読む / push 先が別でも取得元を測る
+ns_start no-recheck push-done merge-cleanup.sh "grep -q '[^[:space:]]' <<<\"\$out\" || out='詳細不明'" 'echo "$out" > "$WORK_TMP/last_push_error"; return 1'
+ns_start remaining-as-missing push-lost merge-cleanup.sh 'if [ -z "$remote_out" ]; then' 'if :; then'
+ns_start unknown-as-missing dark merge-cleanup.sh 'if ! found="$(LC_ALL=C git ls-remote --heads "$url" "refs/heads/$branch" 2>>"$remote_err")"; then' 'found="$(LC_ALL=C git ls-remote --heads "$url" "refs/heads/$branch" 2>>"$remote_err")" || :; if false; then'
+ns_start split-as-missing split merge-cleanup.sh '[ "$push_urls" != "$(git remote get-url origin 2>/dev/null)" ] || push_urls=origin' 'push_urls=origin'
+# push の後に push 先を読む / 先頭の push 先の OID だけを見る
+ns_start url-after-push multi merge-cleanup.sh 'done <<<"$push_urls"' 'done <<<"$(git remote get-url --push --all origin)"'
+ns_start first-oid-only multi merge-cleanup.sh "'\$1 == oid { hit = 1 }" "'NR == 1 && \$1 == oid { hit = 1 }"
+if bash "$SCRIPT_DIR/network-stall.sh" "$TARGET"; then
+  ok "応答しないサーバーでも止まり続けず、消えた / 残っている / 測れない / push 先が別・複数、の各回を分ける"
+else
+  bad "応答しないサーバーでの削除 push の回帰"
+fi
+ns_expect_red no-limit 'push-done: 止まり続けた'
+ns_expect_red no-call '既定の 60 秒が削除 push に届いていない'
+ns_expect_red hook-leak '別のリポジトリの core.sshCommand が使われていない'
+ns_expect_red no-recheck '消えたことを確かめた回を成功にしていない'
+ns_expect_red remaining-as-missing '残っている回を PARTIAL にしていない'
+ns_expect_red unknown-as-missing '判定できないと表示していない'
+ns_expect_red split-as-missing '取得元に無いことを、削除済みと読んだ'
+ns_expect_red url-after-push '送っていない場所を測って、削除済みと読んだ'
+ns_expect_red first-oid-only '残っている push 先があるのに、競合として読んだ'
+
+# 秒数と ssh の指定（使えない値は既定の 60 へ戻す。利用者が決めた ssh には触らない）。変数の値ではなく、
+# git が実際に呼んだ ssh の名前と引数で見る
+ns_limits() { # <GIT_HTTP_LOW_SPEED_TIME> [環境変数=値...]
+  local secs="$1"
+  shift
+  : > "$NS_DIR/ssh.log"
+  (cd "$NS_DIR/repo" && env -u GIT_SSH_COMMAND -u GIT_SSH PATH="$NS_DIR/bin:$PATH" NS_SSH_LOG="$NS_DIR/ssh.log" \
+    GIT_HTTP_LOW_SPEED_TIME="$secs" "$@" bash -euc '. "$1"; ff_git_network_limits; git ls-remote ssh://x.invalid/a >/dev/null 2>&1 || :
+      printf "%s|%s\n" "$GIT_HTTP_LOW_SPEED_TIME" "$(cat "$NS_SSH_LOG")"' \
+    _ "$NS_LIMITS_LIB" 2>"$NS_DIR/limits.err")
+}
+NS_LIMITS_LIB="$PLUGIN_ROOT/scripts/lib/git-network-limits.sh"
+ff_git_fixture_init "$NS_DIR/repo"
+mkdir -p "$NS_DIR/bin"
+for ns_ssh in ssh mine; do
+  printf '#!/bin/sh\ncase " $* " in *" -G "*) exit 0 ;; esac\necho "%s $*" >> "$NS_SSH_LOG"\nexit 1\n' "$ns_ssh" > "$NS_DIR/bin/$ns_ssh"
+  chmod +x "$NS_DIR/bin/$ns_ssh"
+done
+for ns_value in 7 99999; do
+  ns_got="$(ns_limits "$ns_value")"
+  case "$ns_got" in
+    "${ns_value}|ssh -o ConnectTimeout=${ns_value} -o ServerAliveInterval=$(((ns_value + 3) / 4)) -o ServerAliveCountMax=3 "*" x.invalid git-upload-pack "*)
+      if [ ! -s "$NS_DIR/limits.err" ]; then
+        ok "GIT_HTTP_LOW_SPEED_TIME=${ns_value} をそのまま使う"
+      else
+        bad "GIT_HTTP_LOW_SPEED_TIME=${ns_value} で警告が出た"
+      fi
+      ;;
+    *) bad "GIT_HTTP_LOW_SPEED_TIME=${ns_value} が使われていない（${ns_got}）" ;;
+  esac
+done
+for ns_value in 0 -5 1.5 abc 100000; do
+  ns_got="$(ns_limits "$ns_value")"
+  if [ "${ns_got%%|*}" = 60 ] && grep -qF -- "'${ns_value}'" "$NS_DIR/limits.err"; then
+    ok "GIT_HTTP_LOW_SPEED_TIME=${ns_value} は名指しして 60 へ戻す"
+  else
+    bad "GIT_HTTP_LOW_SPEED_TIME=${ns_value} が 60 へ戻っていない（${ns_got}）"
+  fi
+done
+for ns_owner in GIT_SSH_COMMAND GIT_SSH core.sshCommand; do
+  if [ "$ns_owner" = core.sshCommand ]; then
+    git -C "$NS_DIR/repo" config core.sshCommand mine
+    ns_got="$(ns_limits 7)"
+  else
+    ns_got="$(ns_limits 7 "$ns_owner=mine")"
+  fi
+  case "$ns_got" in
+    *ConnectTimeout*) bad "利用者が ${ns_owner} で決めた ssh に、指定を足した（${ns_got}）" ;;
+    "7|mine "*) ok "利用者が ${ns_owner} で決めた ssh には触らない" ;;
+    *) bad "利用者が ${ns_owner} で決めた ssh が使われていない（${ns_got}）" ;;
+  esac
+done
+git -C "$NS_DIR/repo" config --unset core.sshCommand
+# 実行できない git-ssh-limited.sh を渡すと、git は通信ごと失敗する。渡さずに、理由を表示する
+mkdir -p "$NS_DIR/noexec"
+cp "$NS_LIMITS_LIB" "$PLUGIN_ROOT/scripts/lib/git-ssh-limited.sh" "$NS_DIR/noexec/"
+chmod -x "$NS_DIR/noexec/git-ssh-limited.sh"
+NS_LIMITS_LIB="$NS_DIR/noexec/git-network-limits.sh"
+ns_got="$(ns_limits 7)"
+case "$ns_got" in
+  "7|ssh "*)
+    if grep -qF 'git-ssh-limited.sh を実行できないため' "$NS_DIR/limits.err"; then
+      ok "git-ssh-limited.sh を実行できない配置では、理由を表示して素の ssh で通信する"
+    else
+      bad "git-ssh-limited.sh を実行できないことを表示していない"
+    fi
+    ;;
+  *) bad "git-ssh-limited.sh を実行できない配置で、通信できない（${ns_got}）" ;;
+esac
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "✗ merge-cleanup verify: ${FAIL} 件 fail" >&2
+  exit 1
+fi
 echo "✓ merge-cleanup verify: 全 $PASS 件 pass"
 FF_REACHED_END=1

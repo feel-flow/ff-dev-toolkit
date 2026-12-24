@@ -26,7 +26,15 @@
 #     skip にすると第 1 部の結果まで報告から消える。run-all.sh の skip 契約）
 #   - 第 2 部: compare URL 末尾 garbage は形式不正で fail
 #   - 第 2 部: compare 端点タグが公開側に無い場合は fetch 失敗として fail
-#     （冒頭の ls-remote は通るので、この経路でしか本体の fetch 失敗分岐に入らない）
+#     （冒頭の ls-remote は通り、本物の git の fetch が失敗する経路）
+#   - ls-remote と fetch のそれぞれで、転送の停滞・切断で 1 回目だけが失敗 → 2 回目で照合が進んで合格。
+#     2 回とも停滞・切断は fail（3 回目は無い。接続不可の文言と重なっても skip にしない）。
+#     認証の失敗・HTTP 403・タグの不在はやり直さずに fail。
+#     どのケースも起動回数まで照合する（回数を見ないと、やり直さない赤とやり直した赤を区別できない）
+#
+# 変異検出（やり直し。2026-12-24 に macOS / bash 3.2.57 で実測、対照 65/0）: やり直しを外すと fetch で 3 検査・
+#   ls-remote で 23 検査、3 回まで増やすと 1 検査・11 検査、どの失敗もやり直すと認証の失敗・HTTP 403・タグの不在・接続不可の
+#   7 検査、切断より接続不可を先に見ると「接続不可の文言と重なる切断」の 1 検査が赤になる。
 #
 # 書き込み不可の環境（read-only チェックアウト等）では skip して成功扱いにする。
 #
@@ -565,15 +573,76 @@ run_case "tree に無い path は skip で green" "$TMP/attr_missing_path.md" "$
 run_case "compare リンク無しは帰属検査だけ部分 skip" "$TMP/attr_no_compare.md" "$ATTR_REPO" partial-skip \
   'compare リンク行が無い'
 run_case "到達不能 URL は skip" "$TMP/attr_good.md" "https://127.0.0.1:1/no-such-repo.git" skip
-# NO_TAGS_REPO は冒頭の ls-remote で短絡するため、上の「実タグ0件は fail」と同じ経路に
-# なる。ここは ls-remote を通過したうえで fetch だけが失敗する経路を踏ませる。
-run_case "compare 端点タグが公開側に無い場合は fetch 失敗で fail" "$TMP/attr_missing_endpoint.md" "$ATTR_REPO" fail \
-  '帰属検査: タグ v0\.9\.9 / v0\.2\.0 の取得に失敗'
 # 分類不能（存在しないローカル path）は skip に落とさず fail（ACE-164-1）
 run_case "分類不能エラー（存在しないローカル path）は fail" "$TMP/attr_good.md" "$TMP/does-not-exist" fail \
   '取得に失敗'
 run_case "compare URL 末尾 garbage は fail" "$TMP/attr_bad_compare.md" "$ATTR_REPO" fail \
   '形式ではありません'
+
+# ---- 転送の停滞・切断だけ、ls-remote と fetch を 1 回やり直す ----------------------
+# PATH の先頭に置いた git が、FX_OP（ls-remote か fetch）の起動を数え、始めの FX_FAILS 回だけ FX_TEXT の文言で失敗する。
+# 文言は git 2.54.0 と、応答の途中で止める・切る・エラーを返す手元のサーバー（HTTP/1.1・HTTPS・HTTP/2）で採ったもの
+# （curl 56 の Operation timed out だけは未実測。切断と接続不可の両方の文言に当たる形）。
+FX_REAL_GIT="$(command -v git)"; FX_COUNT="$TMP/fx.count"; FX_BIN="$TMP/fx-bin"
+export FX_REAL_GIT FX_COUNT
+mkdir -p "$FX_BIN"
+cat > "$FX_BIN/git" <<'FX'
+#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "$FX_OP" ]; then
+    echo x >> "$FX_COUNT"
+    if [ "$(wc -l < "$FX_COUNT")" -le "$FX_FAILS" ]; then printf '%s\n' "$FX_TEXT" >&2; exit 128; fi
+    break
+  fi
+done
+exec "$FX_REAL_GIT" "$@"
+FX
+chmod +x "$FX_BIN/git"
+cut_case() {
+  # $1=ls-remote か fetch $2=label $3=changelog $4=失敗させる回数 $5=失敗の文言 $6=期待する回数 残り=run_case の期待と pattern
+  local op="$1" label="$2" cl="$3" fails="$4" text="$5" want="$6" old_path="$PATH" got
+  shift 6
+  : > "$FX_COUNT"
+  export FX_OP="$op" FX_FAILS="$fails" FX_TEXT="$text" PATH="$FX_BIN:$PATH"
+  run_case "$label" "$cl" "$ATTR_REPO" "$@"
+  export PATH="$old_path"
+  got="$(wc -l < "$FX_COUNT" | tr -d ' ')"
+  if [[ "$got" == "$want" ]]; then ok "${label}: ${op} は ${want} 回"; else bad "${label}: ${op} の回数が ${got}（期待 ${want}）"; fi
+}
+FX_AUTH="fatal: could not read Username for 'https://example.com': terminal prompts disabled"
+FX_STALL='error: RPC failed; curl 28 Operation too slow. Less than 1000 bytes/sec transferred the last 20 seconds
+error: 15041 bytes of body are still expected
+fetch-pack: unexpected disconnect while reading sideband packet
+fatal: early EOF'
+cut_case ls-remote "一覧の取得が 1 回目だけ停滞" "$TMP/attr_no_paths.md" 1 "$FX_STALL" 2 pass 'タグの一覧の取得が.*1 回だけやり直します' 'path-like マーカー無し'
+cut_case ls-remote "一覧の取得が 2 回とも停滞" "$TMP/attr_no_paths.md" 9 "$FX_STALL" 2 fail 'からのタグ取得に失敗しました' 'Operation too slow'
+# 見分けは ls-remote と fetch で共通の関数が行う。文言ごとの確認は、取得の後の照合に CPU を使わない ls-remote の側で、
+# やり直した回数（2 回）を見る
+while IFS='|' read -r fx_label fx_text; do
+  cut_case ls-remote "2 回とも${fx_label}" "$TMP/attr_no_paths.md" 9 "$fx_text" 2 fail '1 回だけやり直します' 'からのタグ取得に失敗しました'
+done <<'FX'
+応答の頭で停滞|fatal: unable to access 'https://example.com/r.git/': Operation too slow. Less than 1000 bytes/sec transferred the last 10 seconds
+本体の途中で切断|error: RPC failed; curl 18 end of response with 150203 bytes missing
+応答の頭で切断|fatal: unable to access 'https://example.com/r.git/': end of response with 86 bytes missing
+接続のリセット|fatal: unable to access 'https://example.com/r.git/': Recv failure: Connection reset by peer
+接続不可の文言と重なる切断|error: RPC failed; curl 56 Recv failure: Operation timed out
+ HTTP/2 の本体の途中で切断|error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)
+ HTTP/2 の応答の頭で切断|fatal: unable to access 'https://example.com/r.git/': HTTP/2 stream 1 was not closed cleanly: CANCEL (err 8)
+ HTTP/2 の接続が応答の途中で切断|fatal: unable to access 'https://example.com/r.git/': Transferred a partial file
+ HTTP/2 の接続が応答の前に切断|fatal: unable to access 'https://example.com/r.git/': Error in the HTTP2 framing layer
+ HTTP/2 の接続が本体の前に切断|error: RPC failed; curl 16 Error in the HTTP2 framing layer
+FX
+cut_case ls-remote "一覧の取得で認証の失敗" "$TMP/attr_no_paths.md" 9 "$FX_AUTH" 1 fail 'からのタグ取得に失敗しました' 'could not read Username'
+cut_case fetch "1 回目だけ転送が停滞" "$TMP/attr_good.md" 1 "$FX_STALL" 2 pass '1 回だけやり直します' '新規追加' '内容が変更'
+cut_case fetch "2 回とも転送が停滞" "$TMP/attr_good.md" 9 "$FX_STALL" 2 fail '帰属検査: タグ .* の取得に失敗しました.*Operation too slow'
+cut_case fetch "認証の失敗" "$TMP/attr_good.md" 9 "$FX_AUTH" 1 fail \
+  '帰属検査: タグ .* の取得に失敗しました.*could not read Username'
+cut_case fetch "HTTP 403" "$TMP/attr_good.md" 9 'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403' 1 fail \
+  '帰属検査: タグ .* の取得に失敗しました.*error: 403'
+# NO_TAGS_REPO は冒頭の ls-remote で短絡するため、上の「実タグ0件は fail」と同じ経路に
+# なる。ここは ls-remote を通過したうえで、本物の git の fetch が失敗する経路を踏ませる。
+cut_case fetch "compare 端点タグが公開側に無い場合は fetch 失敗で fail" "$TMP/attr_missing_endpoint.md" 0 '' 1 fail \
+  '帰属検査: タグ v0\.9\.9 / v0\.2\.0 の取得に失敗しました.*find remote ref'
 
 echo ""
 if [[ "$FAIL" -gt 0 ]]; then

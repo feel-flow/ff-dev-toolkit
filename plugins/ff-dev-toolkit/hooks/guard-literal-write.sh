@@ -198,8 +198,8 @@ deny_unavailable() { # <理由>
 
 jq_rc=0
 # 空の区切り語で閉じる heredoc があるので、コマンド末尾の改行を保持する。
-# has("model")（1 文字目）と CR 有無（2 文字目）を同じ 1 回の jq で取り出し、後段の jq 再起動を避ける。
-jq_out="$(printf '%s' "$input" | jq -j 'if type == "object" then (if has("model") then "1" else "0" end) + (if .tool_name == "Bash" then ((.tool_input // {}) | if type == "object" then (.command // "") else "" end) | if type == "string" then (if contains("\r") then "1" else "0" end) + . else "0" end else "0" end) else "00" end + "."' 2>/dev/null)" || jq_rc=$?
+# Claude Code の形でない入力か（1 文字目）と CR 有無（2 文字目）を同じ 1 回の jq で取り出し、後段の jq 再起動を避ける。
+jq_out="$(printf '%s' "$input" | jq -j 'if type == "object" then (if ((has("model") | not) or ((.context_window | type) == "object" and (has("turn_id") | not))) then "0" else "1" end) + (if .tool_name == "Bash" then ((.tool_input // {}) | if type == "object" then (.command // "") else "" end) | if type == "string" then (if contains("\r") then "1" else "0" end) + . else "0" end else "0" end) else "00" end + "."' 2>/dev/null)" || jq_rc=$?
 if [ "$jq_rc" -ne 0 ]; then
   # rc=5 は入力が JSON でない（対象外として素通し）。それ以外はフィルタ自体の失敗。
   [ "$jq_rc" -eq 5 ] && exit 0
@@ -207,11 +207,11 @@ if [ "$jq_rc" -ne 0 ]; then
 fi
 case "$jq_out" in
   [01][01]*.)
-    has_model="${jq_out:0:1}"
+    other_host="${jq_out:0:1}"
     has_cr="${jq_out:1:1}"
     cmd="${jq_out#??}"
     cmd="${cmd%.}"
-    cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+    ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
     ;;
   *)
     deny_unavailable "コマンド本文の取り出し（jq）の出力が想定形式と一致しません"
@@ -259,10 +259,10 @@ esac
 [ -n "$hits" ] || exit 0
 # 述語 D・Q の前提（コマンド文字列の `\\` が bash へ渡る前に `\` へ縮む）は Claude Code の Bash ツール固有なので、
 # Claude Code 以外のホストでは D・Q の検出を落とす（Codex / grok では書いたとおりに届く）。Claude Code の判定は
-# 書き換え系の hook（guard-exit-code.sh / guard-zsh-glob.sh）と同じく CLAUDECODE=1・grok root 無し・入力に model が
-# 無いこと — Claude Code の Bash ツールから起動した codex exec は CLAUDECODE=1 を受け継ぐので、CLAUDECODE だけで決めない。
+# 書き換え系の hook（guard-exit-code.sh / guard-zsh-glob.sh）と同じく CLAUDECODE=1・grok root 無し・入力が Claude Code の
+# 形（model が無いか、context_window があって turn_id が無い。Issue `#3323`）であること — Claude Code の Bash ツールから起動した codex exec は CLAUDECODE=1 を受け継ぐので、CLAUDECODE だけで決めない。
 d_host="${CLAUDECODE:-}"
-if [ -n "${GROK_PLUGIN_ROOT:-}" ] || [ "$has_model" = 1 ]; then
+if [ -n "${GROK_PLUGIN_ROOT:-}" ] || [ "$other_host" = 1 ]; then
   d_host=""
 fi
 if [ "$d_host" != 1 ]; then

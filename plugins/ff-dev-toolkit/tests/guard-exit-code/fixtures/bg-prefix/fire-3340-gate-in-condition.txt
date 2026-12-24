@@ -1,0 +1,1 @@
+n=0; until npm run lint || [ "$n" -ge 3 ]; do sleep 5; n=$((n+1)); done; bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

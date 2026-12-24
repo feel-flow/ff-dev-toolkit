@@ -427,8 +427,8 @@ if mode == '--manifest':
     for raw_line in pathlib.Path(manifest_path).read_text(encoding='utf-8').splitlines():
         if not raw_line.strip():
             continue
-        token, issue_repo, number, json_path = raw_line.split('\t', 3)
-        body = json.load(open(json_path, encoding='utf-8'))['body']
+        token, issue_repo, number, json_name = raw_line.split('\t', 3)
+        body = json.loads(pathlib.Path(manifest_path).with_name(json_name).read_text(encoding='utf-8'))['body']
         slices, owner_descendants = extract_issue_slices(body)
         if not slices:
             notes.append(f'review.ac.issue {token}: AC / DoD section なし（対象コンテキストなし）; この Issue の AC なしで継続')
@@ -515,7 +515,8 @@ if mode == '--manifest':
 
     with open(ctx_out_path, 'ab') as f:
         f.write(''.join(out_chunks).encode('utf-8'))
-    pathlib.Path(notes_out_path).write_text('\n'.join(notes) + ('\n' if notes else ''), encoding='utf-8')
+    # write_text は Windows で改行を CRLF にし、知らせの行末に CR が残る。
+    pathlib.Path(notes_out_path).write_bytes(('\n'.join(notes) + ('\n' if notes else '')).encode('utf-8'))
 PY
 }
 
@@ -581,6 +582,8 @@ review_ac_acquire() {
   if [[ -z "$tokens" ]]; then review_ac_note "review.ac.pr ${REVIEW_AC_REPOSITORY}: referenced Issue なし; AC なしで継続"; fi
   : > "$REVIEW_AC_TMP/issues.manifest" || return 1
   local issue_idx=0 issue_json_path
+  # 一覧に書くのは一覧と同じフォルダーのファイル名だけにする。Git Bash は引数のパスを Windows の形へ直すが、
+  # ファイルの中身は直さないので、そこに書いた /tmp/… は Windows の Python から開けない。
   while IFS= read -r token; do
     [[ -n "$token" ]] || continue
     issue_repo="${token%#*}"; number="${token##*#}"; url="$host/$issue_repo"
@@ -597,7 +600,7 @@ review_ac_acquire() {
       ' "$issue_json_path" >/dev/null 2>&1; then
       review_ac_note "review.ac.issue ${token}: missing / invalid fields or Issue identity; この Issue の AC なしで継続"; continue
     fi
-    printf '%s\t%s\t%s\t%s\n' "$token" "$issue_repo" "$number" "$issue_json_path" >> "$REVIEW_AC_TMP/issues.manifest" || return 1
+    printf '%s\t%s\t%s\t%s\n' "$token" "$issue_repo" "$number" "${issue_json_path##*/}" >> "$REVIEW_AC_TMP/issues.manifest" || return 1
   done <<< "$tokens"
   if [[ -s "$REVIEW_AC_TMP/issues.manifest" ]]; then
     if ! _review_ac_python_extract --manifest "$REVIEW_AC_TMP/issues.manifest" "$REVIEW_AC_TMP/context.txt" "$REVIEW_AC_TMP/issue-notes.txt"; then

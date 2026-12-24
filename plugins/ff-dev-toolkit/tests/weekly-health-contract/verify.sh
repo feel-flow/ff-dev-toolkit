@@ -38,6 +38,7 @@
 # （公開リポジトリ等）では ○ skip。
 #
 # gh は PATH 先頭のスタブへ差し替えるため、本 suite はネットワークに触れない。
+# 空振り検出: 2026-12-23 Issue `#3306`。run の run_started_at が欠落・空文字・null・非 ISO 8601・UTC 以外の fixture は各 exit 2（判定不能）で赤側へ倒れることを測る。修正前の判定器（updated_at 順・updated_at で鮮度）へ戻すと 14 件が赤（84 件中 70 pass）、並べ替えを created_at へ戻す変異で re-run 系 2 件、鮮度を updated_at へ戻す変異で期限切れ単独 1 件、同時刻の id 決着を外す変異で 2 件、進行中 run の並べ替えを updated_at へ戻す変異で 1 件、run_started_at の UTC の検査を外す変異で 1 件が赤、無変異 84 件 rc=0。
 
 set -uo pipefail
 
@@ -224,9 +225,11 @@ if [ "$_canary" != "stub-selfcheck/ok" ]; then
   exit 1
 fi
 
-mkrun() { # id status conclusion(JSON) branch created updated event
-  printf '{"id":%s,"status":"%s","conclusion":%s,"head_branch":"%s","created_at":"%s","updated_at":"%s","event":"%s","html_url":"https://example.invalid/runs/%s"}' \
-    "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$1"
+mkrun() { # id status conclusion(JSON) branch created updated event [run_started_at（既定は created）]
+  # run_started_at は実 API と同じく、初回の試行では created_at と同じ値になる。re-run は created_at を
+  # 保ったまま run_started_at を進め、ログの保持期限切れは updated_at だけを動かす（Issue `#3306` で実測）。
+  printf '{"id":%s,"status":"%s","conclusion":%s,"head_branch":"%s","created_at":"%s","updated_at":"%s","run_started_at":"%s","event":"%s","html_url":"https://example.invalid/runs/%s"}' \
+    "$1" "$2" "$3" "$4" "$5" "$6" "${8:-$5}" "$7" "$1"
 }
 
 OUT=""
@@ -274,19 +277,21 @@ D3="$(iso_ago 3)"
 D8="$(iso_ago 8)"
 D30="$(iso_ago 30)"
 D40="$(iso_ago 40)"
+D90="$(iso_ago 90)"
+D100="$(iso_ago 100)"
 
 SCHED_FAIL_FRESH="[$(mkrun 111 completed '"failure"' develop "$D2" "$D2" schedule)]"
 SCHED_OK_FRESH="[$(mkrun 112 completed '"success"' develop "$D2" "$D2" schedule)]"
 SCHED_FAIL_STALE="[$(mkrun 113 completed '"failure"' develop "$D40" "$D40" schedule)]"
 SCHED_RUNNING="[$(mkrun 114 in_progress null develop "$D1" "$D1" schedule)]"
 DISPATCH_OK_FRESH="[$(mkrun 221 completed '"success"' develop "$D1" "$D1" workflow_dispatch)]"
-# 完了時刻が最新の schedule 失敗（採用されるべき側）。created_at / updated_at は同じ。
+# 開始時刻（run_started_at）が最新の schedule 失敗（採用されるべき側）。created_at / run_started_at / updated_at は同じ。
 SCHED_FAIL_NEWEST="[$(mkrun 115 completed '"failure"' develop "$D0" "$D0" schedule)]"
-# re-run の再現: created_at は 8 日前のまま、updated_at（完了時刻）だけが今日になる。
-SCHED_RERUN_FAIL="[$(mkrun 900 completed '"failure"' develop "$D8" "$D0" schedule)]"
+# re-run の再現: created_at は 8 日前のまま、run_started_at（試行の開始）と updated_at（完了時刻）が今日になる。
+SCHED_RERUN_FAIL="[$(mkrun 900 completed '"failure"' develop "$D8" "$D0" schedule "$D0")]"
 DISPATCH_OK_3D="[$(mkrun 901 completed '"success"' develop "$D3" "$D3" workflow_dispatch)]"
-# cron は created_at（発火）で 30 日前 = stale、成功実績は updated_at（完了）で 1 日前 = 鮮度内。
-SCHED_OLD_FIRE_NEW_FINISH="[$(mkrun 902 completed '"success"' develop "$D30" "$D1" schedule)]"
+# cron は created_at（発火）で 30 日前 = stale、成功実績は run_started_at（1 日前に re-run）で鮮度内。
+SCHED_OLD_FIRE_NEW_FINISH="[$(mkrun 902 completed '"success"' develop "$D30" "$D1" schedule "$D1")]"
 # 古い順に並んだ 2 run（無ソートで .[0] を採る変異を殺す）。
 SCHED_TWO_OLD_FIRST="[$(mkrun 903 completed '"success"' develop "$D8" "$D8" schedule),$(mkrun 904 completed '"success"' develop "$D1" "$D1" schedule)]"
 
@@ -422,26 +427,121 @@ else
   bad "古い dispatch 成功が新しい schedule 失敗を上書きした (rc=$RC): $(dump)"
 fi
 
-# 完了 run の並べ替えは updated_at（完了時刻）で行う。GitHub の re-run は元 run の created_at を
-# 保持するため、created_at 順だと「古い run を re-run して今日 failure」が数日前の success に
-# 負けて healthy へ倒れる。
+# 完了 run の並べ替えは run_started_at（直近の試行の開始時刻）で行う。GitHub の re-run は元 run の
+# created_at を保持するため、created_at 順だと「古い run を re-run して今日 failure」が数日前の
+# success に負けて healthy へ倒れる（ADR-045。Issue `#3306` の受け入れ条件 2）。
 STUB_SCHEDULE_RUNS="$SCHED_RERUN_FAIL" STUB_DISPATCH_RUNS="$DISPATCH_OK_3D" run_checker
 if [ "$RC" -eq 1 ] && has_line 'HEALTH=failed' && has_line 'EVIDENCE_RUN_ID=900' \
   && has_line 'EVIDENCE_CREATED_AT='"$D8" && has_line 'EVIDENCE_UPDATED_AT='"$D0" \
   && ! has_line 'EVIDENCE_RUN_ID=901'; then
-  ok "完了 run の選択は updated_at 順（re-run で created_at が古いままの失敗を取り逃がさない）"
+  ok "完了 run の選択は run_started_at 順（re-run で created_at が古いままの失敗を取り逃がさない）"
 else
   bad "created_at 順で古い成功を拾った (rc=$RC): $(dump)"
 fi
 
-# cron 生存は created_at（発火）、成功実績の鮮度は updated_at（完了）— 2 つの基準が
-# 取り違えられていないことを、両者が食い違う単一 run で固定する。
+# cron 生存は created_at（発火）、成功実績の鮮度は run_started_at（直近の試行の開始）— 2 つの基準が
+# 取り違えられていないことを、両者が食い違う単一 run（re-run 済み）で固定する。
 STUB_SCHEDULE_RUNS="$SCHED_OLD_FIRE_NEW_FINISH" STUB_LOG_TOTALS="902=77" run_checker
 if [ "$RC" -eq 1 ] && has_line 'CRON=stale' && has_line 'CRON_AGE_DAYS=30' \
   && has_line 'EVIDENCE=satisfied' && has_line 'EVIDENCE_AGE_DAYS=1'; then
-  ok "cron は created_at 基準、成功実績の鮮度は updated_at 基準（基準の取り違えを固定）"
+  ok "cron は created_at 基準、成功実績の鮮度は run_started_at 基準（基準の取り違えを固定）"
 else
   bad "cron / 成功実績の時刻基準が入れ替わっている (rc=$RC): $(dump)"
+fi
+
+# --- Issue `#3306`: ログの保持期限切れで updated_at だけが動いた古い run を成功実績に選ばない ---------
+# 実測（run 34063370686）: created_at / run_started_at は 3 か月前・run_attempt 1・failure のまま、
+# updated_at だけがログの期限切れで今日へ動いた。updated_at 順だと、この古い run が「最新の完了 run」に
+# 化けて誤った failed になる。fixture は created_at / run_started_at / updated_at を軸ごとに分ける
+# （ACE-1172-4）。
+SCHED_EXPIRED_OLD_FAIL_AND_NEW_OK="[$(mkrun 950 completed '"failure"' develop "$D90" "$D0" schedule "$D90"),$(mkrun 951 completed '"success"' develop "$D2" "$D2" schedule)]"
+STUB_SCHEDULE_RUNS="$SCHED_EXPIRED_OLD_FAIL_AND_NEW_OK" STUB_LOG_TOTALS="951=55 950=1" run_checker
+if [ "$RC" -eq 0 ] && has_line 'HEALTH=healthy' && has_line 'EVIDENCE=satisfied' \
+  && has_line 'EVIDENCE_RUN_ID=951' && has_line 'EVIDENCE_RUN_STARTED_AT='"$D2" \
+  && has_line 'CRON_RUN_ID=951' && ! has_line 'EVIDENCE_RUN_ID=950' && ! has_line 'RUN_ID=950'; then
+  ok "ログ期限切れで updated_at だけ動いた 3 か月前の failure を成功実績に選ばない（誤った failed にならない）"
+else
+  bad "ログ期限切れの古い failure を成功実績に選んだ (rc=$RC): $(dump)"
+fi
+
+# 逆向き（fail-open）: 期限切れで浮いた古い success が、新しい failure を隠して healthy に倒れない。
+SCHED_EXPIRED_OLD_OK_AND_NEW_FAIL="[$(mkrun 952 completed '"success"' develop "$D90" "$D0" schedule "$D90"),$(mkrun 953 completed '"failure"' develop "$D2" "$D2" schedule)]"
+STUB_SCHEDULE_RUNS="$SCHED_EXPIRED_OLD_OK_AND_NEW_FAIL" STUB_LOG_TOTALS="952=55" run_checker
+if [ "$RC" -eq 1 ] && has_line 'HEALTH=failed' && has_line 'EVIDENCE=failed' \
+  && has_line 'EVIDENCE_RUN_ID=953' && ! has_line 'EVIDENCE_RUN_ID=952' && ! has_line 'HEALTH=healthy'; then
+  ok "ログ期限切れで浮いた古い success が新しい failure を隠さない（healthy へ倒れない）"
+else
+  bad "ログ期限切れの古い success が新しい failure を隠した (rc=$RC): $(dump)"
+fi
+
+# dispatch の期限切れ run も並べ替えで選ばれない（event で基準を分けない）。
+DISPATCH_EXPIRED_ONLY_OK="[$(mkrun 954 completed '"success"' develop "$D100" "$D0" workflow_dispatch "$D100")]"
+STUB_SCHEDULE_RUNS="$SCHED_OK_FRESH" STUB_DISPATCH_RUNS="$DISPATCH_EXPIRED_ONLY_OK" STUB_LOG_TOTALS="112=12 954=1" run_checker
+if [ "$RC" -eq 0 ] && has_line 'HEALTH=healthy' && has_line 'EVIDENCE_RUN_ID=112' && ! has_line 'EVIDENCE_RUN_ID=954'; then
+  ok "期限切れで updated_at だけ動いた古い dispatch success も、新しい schedule run を差し置いて選ばれない"
+else
+  bad "期限切れの古い dispatch run を成功実績に選んだ (rc=$RC): $(dump)"
+fi
+# 期限切れの古い run しか無い回: 鮮度も run_started_at で測るので「今日の updated_at」で鮮度内に化けない。
+SCHED_EXPIRED_ONLY_OK="[$(mkrun 955 completed '"success"' develop "$D90" "$D0" schedule "$D90")]"
+STUB_SCHEDULE_RUNS="$SCHED_EXPIRED_ONLY_OK" STUB_LOG_TOTALS="955=1" run_checker
+if [ "$RC" -eq 1 ] && has_line 'CRON=stale' && has_line 'EVIDENCE=stale' \
+  && has_line 'EVIDENCE_RUN_ID=955' && has_line 'EVIDENCE_AGE_DAYS=90' && ! has_line 'HEALTH=healthy'; then
+  ok "期限切れの古い run だけの回は、鮮度を run_started_at で測って EVIDENCE=stale（updated_at で鮮度内に化けない）"
+else
+  bad "期限切れの古い run が updated_at で鮮度内に化けた (rc=$RC): $(dump)"
+fi
+
+# re-run は従来どおり拾う（受け入れ条件 2）: 3 か月前の run を今日 re-run して failure。created_at は
+# 古いまま、run_started_at と updated_at が今日へ進む。数日前の success より新しい証拠として採る。
+SCHED_RERUN_OLD_FAIL="[$(mkrun 956 completed '"failure"' develop "$D90" "$D0" schedule "$D0"),$(mkrun 957 completed '"success"' develop "$D3" "$D3" schedule)]"
+STUB_SCHEDULE_RUNS="$SCHED_RERUN_OLD_FAIL" STUB_LOG_TOTALS="957=57" run_checker
+if [ "$RC" -eq 1 ] && has_line 'HEALTH=failed' && has_line 'EVIDENCE=failed' \
+  && has_line 'EVIDENCE_RUN_ID=956' && has_line 'EVIDENCE_AGE_DAYS=0' \
+  && has_line 'EVIDENCE_CREATED_AT='"$D90" && has_line 'EVIDENCE_RUN_STARTED_AT='"$D0" \
+  && ! has_line 'EVIDENCE_RUN_ID=957'; then
+  ok "3 か月前の run を今日 re-run した failure は成功実績に選ばれる（ADR-045 の re-run 検出を保つ）"
+else
+  bad "今日 re-run した古い run の failure を取り逃がした (rc=$RC): $(dump)"
+fi
+
+# 同じ run_started_at の 2 run は id の大きい方を採る（入力順に左右されない）。schedule と dispatch に分けた回と、
+# 同じ配列で並びを入れ替えた回の両方を測る（id での決着を外すと、安定ソートの reverse で小さい id が勝つ）。
+STUB_SCHEDULE_RUNS="[$(mkrun 961 completed '"failure"' develop "$D2" "$D2" schedule "$D1")]" \
+  STUB_DISPATCH_RUNS="[$(mkrun 960 completed '"success"' develop "$D2" "$D2" workflow_dispatch "$D1")]" \
+  STUB_LOG_TOTALS="960=60" run_checker
+if [ "$RC" -eq 1 ] && has_line 'EVIDENCE_RUN_ID=961' && has_line 'EVIDENCE=failed'; then
+  ok "同時刻の run_started_at は event をまたいでも id の大きい方を採る"
+else
+  bad "同時刻の run_started_at の決め方が id 順になっていない (rc=$RC): $(dump)"
+fi
+_tie_same="[$(mkrun 962 completed '"failure"' develop "$D2" "$D2" schedule "$D1"),$(mkrun 963 completed '"success"' develop "$D2" "$D2" schedule "$D1")]"
+_tie_same_rev="[$(mkrun 963 completed '"success"' develop "$D2" "$D2" schedule "$D1"),$(mkrun 962 completed '"failure"' develop "$D2" "$D2" schedule "$D1")]"
+for _arr in "$_tie_same" "$_tie_same_rev"; do
+  STUB_SCHEDULE_RUNS="$_arr" STUB_LOG_TOTALS="963=63" run_checker
+  if [ "$RC" -eq 0 ] && has_line 'EVIDENCE_RUN_ID=963' && ! has_line 'EVIDENCE_RUN_ID=962'; then
+    ok "同時刻の run_started_at は配列の並びによらず id の大きい run を採る"
+  else
+    bad "同時刻の run の採否が配列の並びに左右される (rc=$RC): $(dump)"
+  fi
+done
+
+# 進行中 run のフォールバック側も run_started_at 順。先に始まった側の updated_at を新しくし、古い順に並べる。
+SCHED_TWO_RUNNING="[$(mkrun 964 in_progress null develop "$D3" "$D0" schedule "$D3"),$(mkrun 965 in_progress null develop "$D2" "$D1" schedule "$D1")]"
+STUB_SCHEDULE_RUNS="$SCHED_TWO_RUNNING" run_checker
+if [ "$RC" -eq 0 ] && has_line 'EVIDENCE=running' && has_line 'EVIDENCE_RUN_ID=965' && ! has_line 'EVIDENCE_RUN_ID=964'; then
+  ok "進行中 run の名指しも run_started_at 順（updated_at 順・無ソートに戻らない）"
+else
+  bad "進行中 run の名指しが run_started_at 順になっていない (rc=$RC): $(dump)"
+fi
+
+# 長時間 run の扱い: 先に始まって後に終わった run（updated_at が新しい）より、後に始まった run を採る。
+SCHED_LONG_RUN="[$(mkrun 958 completed '"failure"' develop "$D3" "$D0" schedule "$D3"),$(mkrun 959 completed '"success"' develop "$D2" "$D1" schedule "$D2")]"
+STUB_SCHEDULE_RUNS="$SCHED_LONG_RUN" STUB_LOG_TOTALS="959=59" run_checker
+if [ "$RC" -eq 0 ] && has_line 'EVIDENCE_RUN_ID=959' && ! has_line 'EVIDENCE_RUN_ID=958'; then
+  ok "長時間 run: 完了順ではなく開始順で、後に始まった run を採る"
+else
+  bad "長時間 run の扱いが run_started_at 順になっていない (rc=$RC): $(dump)"
 fi
 
 # schedule run が古い順に並んだ応答でも、cron 行は最新 run を指す（無ソートで .[0] を
@@ -521,23 +621,44 @@ STUB_BROKEN_SCHEDULE=1 run_checker; unavailable_case "壊れた JSON（run 一�
 
 # 必須フィールド欠落（head_branch を落とす）— 「該当なし」と読んで受理側にも
 # 非受理側にも黙って倒れないこと。
-NO_BRANCH='[{"id":331,"status":"completed","conclusion":"success","created_at":"'"$D1"'","updated_at":"'"$D1"'","event":"workflow_dispatch","html_url":"https://example.invalid/runs/331"}]'
+NO_BRANCH='[{"id":331,"status":"completed","conclusion":"success","created_at":"'"$D1"'","updated_at":"'"$D1"'","run_started_at":"'"$D1"'","event":"workflow_dispatch","html_url":"https://example.invalid/runs/331"}]'
 STUB_SCHEDULE_RUNS="$SCHED_FAIL_FRESH" STUB_DISPATCH_RUNS="$NO_BRANCH" run_checker
 unavailable_case "run の必須フィールド欠落（head_branch）"
 
 # 時刻フィールドが空文字（型は string なので型検査だけでは通る）。GNU date は `date -d ""` を
 # 「今日 0 時」として受理するため、素通しすると Linux でだけ「今日 = 鮮度内」の success に化ける。
-EMPTY_UPDATED='[{"id":907,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"","event":"schedule","html_url":"https://example.invalid/runs/907"}]'
+EMPTY_UPDATED='[{"id":907,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"","run_started_at":"'"$D1"'","event":"schedule","html_url":"https://example.invalid/runs/907"}]'
 STUB_SCHEDULE_RUNS="$EMPTY_UPDATED" run_checker
 unavailable_case "run の updated_at が空文字（型は string）"
 
-EMPTY_CREATED='[{"id":908,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"","updated_at":"'"$D1"'","event":"schedule","html_url":"https://example.invalid/runs/908"}]'
+EMPTY_CREATED='[{"id":908,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"","updated_at":"'"$D1"'","run_started_at":"'"$D1"'","event":"schedule","html_url":"https://example.invalid/runs/908"}]'
 STUB_SCHEDULE_RUNS="$EMPTY_CREATED" run_checker
 unavailable_case "run の created_at が空文字（型は string）"
 
-NON_ISO='[{"id":909,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"yesterday","updated_at":"yesterday","event":"schedule","html_url":"https://example.invalid/runs/909"}]'
+NON_ISO='[{"id":909,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"yesterday","updated_at":"yesterday","run_started_at":"yesterday","event":"schedule","html_url":"https://example.invalid/runs/909"}]'
 STUB_SCHEDULE_RUNS="$NON_ISO" run_checker
 unavailable_case "run の時刻が ISO 8601 でない文字列"
+
+# run_started_at は成功実績の順序と鮮度の基準（Issue `#3306`）。欠落・空文字を created_at / updated_at で
+# 代替すると、それぞれ re-run の失敗の取り逃がし・ログ期限切れの誤判定へ戻るので、判定不能へ倒す。
+NO_STARTED='[{"id":910,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"'"$D1"'","event":"schedule","html_url":"https://example.invalid/runs/910"}]'
+STUB_SCHEDULE_RUNS="$NO_STARTED" STUB_LOG_TOTALS="910=10" run_checker
+unavailable_case "run の run_started_at が欠落"
+EMPTY_STARTED='[{"id":911,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"'"$D1"'","run_started_at":"","event":"schedule","html_url":"https://example.invalid/runs/911"}]'
+STUB_SCHEDULE_RUNS="$EMPTY_STARTED" STUB_LOG_TOTALS="911=10" run_checker
+unavailable_case "run の run_started_at が空文字（型は string）"
+NULL_STARTED='[{"id":912,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"'"$D1"'","run_started_at":null,"event":"schedule","html_url":"https://example.invalid/runs/912"}]'
+STUB_SCHEDULE_RUNS="$NULL_STARTED" STUB_LOG_TOTALS="912=10" run_checker
+unavailable_case "run の run_started_at が null"
+NONISO_STARTED='[{"id":913,"status":"completed","conclusion":"success","head_branch":"develop","created_at":"'"$D1"'","updated_at":"'"$D1"'","run_started_at":"yesterday","event":"schedule","html_url":"https://example.invalid/runs/913"}]'
+STUB_SCHEDULE_RUNS="$NONISO_STARTED" STUB_LOG_TOTALS="913=10" run_checker
+unavailable_case "run の run_started_at だけが ISO 8601 でない文字列"
+# 並べ替えは文字列順なので、UTC 以外のオフセットが混ざると時刻順とずれる。下の 2 run は failure の方が
+# 1 時間新しいが、文字列順では +09:00 の success が勝ち、受理すると healthy へ倒れる。
+_day2="${D2%%T*}"
+OFFSET_STARTED="[$(mkrun 914 completed '"success"' develop "$D2" "$D2" schedule "${_day2}T10:00:00+09:00"),$(mkrun 915 completed '"failure"' develop "$D2" "$D2" schedule "${_day2}T02:00:00Z")]"
+STUB_SCHEDULE_RUNS="$OFFSET_STARTED" STUB_LOG_TOTALS="914=10" run_checker
+unavailable_case "run の run_started_at が UTC 以外のオフセット（文字列順が時刻順とずれる）"
 
 # workflow 側の created_at も同じ基準で検査する（未発火判定の分母になるため）。
 STUB_WORKFLOW_CREATED="" run_checker

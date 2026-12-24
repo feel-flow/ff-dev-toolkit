@@ -1170,7 +1170,7 @@ cmd_precheck() {
     if ! declare -F ff_protect_branch_prepare >/dev/null 2>&1 || ! declare -F ff_is_protected_branch >/dev/null 2>&1; then
       die_env "head 削除の保護判定が同梱 script にありません。merge コマンドを生成しない" "ff-dev-toolkit を再導入してから skill を呼び直す"
     fi
-    ff_protect_branch_prepare || die_env "保護ブランチの設定を解釈できません。merge コマンドを生成しない" "FF_MERGE_CLEANUP_PROTECT_BRANCHES の値を直して finish.sh precheck を再実行する（空要素・前後の空白・文字クラスは不可。追加の保護を無くす場合は none）"
+    ff_protect_branch_prepare || die_env "保護ブランチの設定を解釈できません。merge コマンドを生成しない" "FF_MERGE_CLEANUP_PROTECT_BRANCHES の値を直して finish.sh precheck を再実行する（区切りは ':'。空要素・前後や途中の空白・文字クラスは不可。追加の保護を無くす場合は none）"
     if ff_is_protected_branch "$head_ref"; then
       DELETE_FLAG=""
       # HEAD_DELETE の値は同一リポジトリの回だけ変える（fork / 判定不能の HEAD_DELETE 契約は従来どおり）

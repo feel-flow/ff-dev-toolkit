@@ -333,7 +333,7 @@ if [ "$NT_SELFTEST_OK" -eq 1 ]; then
         NT_SCANNED="$(printf '%s\n' "$NT_SUMMARY" | sed -E 's/.*SCANNED=([0-9]+).*/\1/')"
         # 走査 0 件は「違反 0 件」の根拠にならないし、**下限では対象集合の縮小を捕まえられない**
         # （shebang 判定を落とす変異で 282 → 255 になっても、緩い下限なら通る。実測で生存した）。
-        # 対象集合を**独立に数えて一致**を要求する。予測子は tests/shellcheck/verify.sh の
+        # 対象集合を**独立に数えて一致**を要求する。予測子は tests/shellcheck/scan.sh の
         # SHEBANG_RE と同じ形で、2 つのガードが同じ集合を別定義で持つ drift もここで赤になる。
         NT_EXPECT=0
         while IFS= read -r _nt_f; do

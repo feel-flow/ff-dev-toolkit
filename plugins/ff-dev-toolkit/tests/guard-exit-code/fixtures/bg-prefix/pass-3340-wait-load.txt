@@ -1,0 +1,1 @@
+cd /repo || exit 2; for ((i=0; i<60; i++)); do l="$(uptime | awk '{print int($10)}')"; [ "$l" -lt 8 ] && break; [ "$i" -ge 59 ] && exit 1; sleep 30; done; bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

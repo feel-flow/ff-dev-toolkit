@@ -6,11 +6,11 @@
 #
 # 固定するもの:
 #   A. 静的検査（実 tree）: route.sh --check が緑（各ノードに問い + 閉じた答え + none、葉は実在する
-#      skills/<名>/SKILL.md / hooks/<名>.sh / doc、深さ ≤ 4、葉 ≤ 64、木に載っていないスキル・hook
+#      skills/<名>/SKILL.md / hooks/<名>.sh / doc、深さ ≤ 4、葉 ≤ 65、木に載っていないスキル・hook
 #      無し）。葉の内訳がスキル実体・hooks.json の登録と一致する。hooks.json の UserPromptSubmit /
 #      Stop へ配線され、既存の retrospective hook が外れていない
 #   B. 検出力（合成 plugin root への変異注入）: 実在しない葉 / 到達不能ノード / 木に載っていない
-#      スキル・hook / 未登録の hook（command 欄の無い登録を含む）/ 深さ 5 / none の欠落 / 葉 64 / doc の見出しの降格・不在 / criteria fixture
+#      スキル・hook / 未登録の hook（command 欄の無い登録を含む）/ 深さ 5 / none の欠落 / 葉 66 / doc の見出しの降格・不在 / criteria fixture
 #      の option 不一致 / 循環 / 書式違反 / security-glob の欠落・空、のそれぞれで --check が赤になる
 #   C. 空振り: 木データの不在・空・コメントだけ・区切りの書式変更・母集団（skills / hooks.json）が
 #      空、のいずれも緑へ倒さない
@@ -21,6 +21,9 @@
 #      references / tree.tsv / Jev fixture / HOST-PARITY）は 1 行でも full。差分モードは git fixture で
 #      fast / full に加え、untracked の行数加算・バイナリ差分の行数 `-`・共通祖先なしの exit 2 を実測
 #      セキュリティ分類は媒体の拡張子、RBAC の語境界、認証コードと明示 glob の検出を確かめる。
+#      --route-only は経路と理由を変えずに untracked を数え終え（合計が上限を超えたとき・バイナリがあったとき）、
+#      既定と Jev の回の行数は変えない。--scratch は index の写しを読み、本物とサブモジュールの index を書き直さず、
+#      日時だけの違い・同時刻の編集・index の無い作業ツリーでも既定と同じ答えになる。写せない回は判定不能
 #   E. FF_JEV_MODE=on: 偽 jev-decide.sh で exit 0（採用）/ 10（閾値未満 → none）/ 11（失敗 → none）/
 #      12（名簿外 → 規則）/ 2（入力不正 → exit 2）と、state に変更ファイル一覧と Issue 本文が載り
 #      criteria が root.json であることを固定。実物の jev-decide.sh は FF_JEV_ENABLED 無しで
@@ -31,7 +34,9 @@
 #      Skill ツールの tool_use とスラッシュコマンドの 2 形だけを採り、本文の文字列では採らない。
 #      痕跡の無い transcript・記録先が書けない・repo を引けない・session_id が不正・無効化 env・
 #      対象外イベントは止めずに無出力（fail-soft は stderr の (unmeasured) で区別）。
-#      ASDD ゲートの早期終了経路でも stdin を読み切る
+#      ASDD ゲートの早期終了経路でも stdin を読み切る。ルータが終わらない回は hooks.json の timeout より
+#      短い上限で子の git ごと止めて (unmeasured) を残し、hook が先に止められた回も後に何も残さない。同じセッションの
+#      hook が重なった回と、記録の置き場がリポジトリの中にある回も、正しい経路を記録する
 #   G. 読み手（effort-report.sh --unreached-leaves）: 記録が無い・読めない・repo を引けないは
 #      (unmeasured)、供給源が未配線の葉（decision-tree 以外の hook と doc）は (unavailable)、repo 列が
 #      --repo-dir と一致する行だけを採り、期間内に到達した葉は列挙から外れ、期間外の記録は数えず、
@@ -58,6 +63,22 @@
 # 空振り検出: Git の表示用引用符を付けたまま判定すると D37 / D38 が赤になる（2026-11-29 実測）。
 # 空振り検出: Git の内側のエスケープを復号せず、直接指定で改行を分割すると D39 / D40 / D42 が赤になる（2026-11-29 実測）。
 # 空振り検出: 改行を含む実パスを表示用の引用付きで経路判定へ渡すと、契約パスと docs-only の判定が外れる（D45〜D47、2026-11-29 実測）。
+#
+# 空振り検出: 時間の上限（Issue `#3344`。2026-12-23 に Linux で実測、対照 206/0、29 変異すべて赤）。上限なしでルータを
+#   呼ぶ / ルータだけを止めると F17・F18、監督役を hook と同じグループに置くと F18、見張りを止めない / その sleep を
+#   残すと F19、上限を hooks.json の timeout と同じにすると F20、残り時間が無くても起動すると F21、経過時間を
+#   差し引かない / 単位を取り違えると F17a が赤になる。作業用の置き場を消さないと F17〜F19、セッションで共有すると
+#   F22、権限を絞らないと F22a、記録の置き場の中に作ると F23 が赤になる。
+#   --route-only で数え終えない / 途中の行数を出すと D51、バイナリを 0 行と数えると D53、追跡済みを数えないと D54、
+#   Jev の回も数え終えると D52、既定の回も数え終えると D50 が赤になる。
+#   写しを git に渡さないと D55、写しの代わりに diff.autoRefreshIndex=false を使うと D56、写しの日時を保たないと D57、
+#   GIT_OPTIONAL_LOCKS を外すと D58、写せない回も本物の index で続けると D59、index の無い作業ツリーを判定不能に
+#   すると D60 が赤になる。
+# 空振り検出: F22 のやり直し（Issue `#3371`。2026-12-24 に macOS / bash 3.2.57 で F22 の塊だけを回して実測、対照 6/0、9 変異すべて赤）。hook の時間切れの文言を変えると F22b（上限で止めた側）/ F22c（残り時間が足りない側）、空の記録を記録なしと数えると F22e が赤になる。
+#   やり直しを外すと F22b・F22c、時間切れ以外もやり直すと F22d、時間切れを合格に数えると F22b・F22c、4 回まで増やすと F22c、
+#   記録の破損を見ずに時間切れと数えると F22e が赤になる。写しの置き場をセッションで共有した hook は、やり直しを入れた後も F22 が赤のまま。
+#   待たせた側を決まった 1.5 秒で起こす形へ戻すと、先に走る側を 2 秒遅らせた回（HOOK_INPUT_DELAY=2）に F22 が赤になる。
+#   やり直しの回も実物の hook で回す形へ戻すと、実物の上限を 250〜450 ミリ秒に縮めた回に F22 が 3 回とも時間切れで赤になる。
 #
 # J の sandbox 再現（2026-10-28、bash 5.2.37 で実測）:
 #   書き込み不可の TMPDIR だけでは here-document は落ちない。bash は TMPDIR が書けないと
@@ -226,7 +247,7 @@ n_hook_leaves="$(printf '%s\n' "$LEAVES" | awk -F'\t' '$1 == "hook" { n++ } END 
 n_doc_leaves="$(printf '%s\n' "$LEAVES" | awk -F'\t' '$1 == "doc" { n++ } END { print n + 0 }')"
 n_skills_actual="$(find "$PLUGIN_ROOT/skills" -mindepth 2 -maxdepth 2 -name SKILL.md -type f | wc -l | tr -d ' ')"
 n_hooks_actual="$(grep -oE 'hooks/[A-Za-z0-9_.-]+\.sh' "$HOOKS_JSON" | LC_ALL=C sort -u | wc -l | tr -d ' ')"
-if [ "$n_leaves" -gt 0 ] && [ "$n_leaves" -le 64 ]; then ok "A2 葉 ${n_leaves} 件（上限 64）"; else bad "A2 葉の件数が範囲外: ${n_leaves}"; fi
+if [ "$n_leaves" -gt 0 ] && [ "$n_leaves" -le 65 ]; then ok "A2 葉 ${n_leaves} 件（上限 65）"; else bad "A2 葉の件数が範囲外: ${n_leaves}"; fi
 if [ "$n_skill_leaves" -eq "$n_skills_actual" ] && [ "$n_skill_leaves" -gt 0 ]; then ok "A3 skill の葉 ${n_skill_leaves} 件 = skills/*/SKILL.md の実体数"; else bad "A3 skill の葉 ${n_skill_leaves} 件 ≠ 実体 ${n_skills_actual} 件"; fi
 if [ "$n_hook_leaves" -eq "$n_hooks_actual" ] && [ "$n_hook_leaves" -gt 0 ]; then ok "A4 hook の葉 ${n_hook_leaves} 件 = hooks.json の登録実体数"; else bad "A4 hook の葉 ${n_hook_leaves} 件 ≠ 登録 ${n_hooks_actual} 件"; fi
 if [ "$n_doc_leaves" -eq 1 ]; then ok "A5 「熟慮へ」の doc の葉が 1 件"; else bad "A5 doc の葉が 1 件ではない: ${n_doc_leaves}"; fi
@@ -315,8 +336,8 @@ make_fixture_root "$FIX"
 T="$(mut b6)"; sed -i.bak 's/^answer\thk\tone\thook:h1$/answer\thk\tone\tnode:deep1/' "$T"; printf 'node\tdeep1\tselect\tQ\nanswer\tdeep1\tgo\tnode:deep2\nanswer\tdeep1\tnone\tnone\nnode\tdeep2\tselect\tQ\nanswer\tdeep2\tgo\thook:h1\nanswer\tdeep2\tnone\tnone\n' >> "$T"
 run_check "$T" "$FIX"; assert_check_red "B6 深さ 5 の葉（root/f/hk/deep1/deep2/h1）" "深さ 5"
 T="$(mut b7)"; sed -i.bak '/^answer\tfull\tnone\tnone$/d' "$T"; run_check "$T" "$FIX"; assert_check_red "B7 none の無いノード" "none がちょうど 1 本ではありません"
-T="$(mut b8)"; i=1; while [ "$i" -le 64 ]; do mkdir -p "$FIX/skills/s$i"; printf '%s\n' '---' "name: s$i" '---' > "$FIX/skills/s$i/SKILL.md"; printf 'answer\tfull\ts%s\tskill:s%s\n' "$i" "$i" >> "$T"; i=$((i + 1)); done
-run_check "$T" "$FIX"; assert_check_red "B8 葉が 65 件以上" "上限 64 を超えています"
+T="$(mut b8)"; i=1; while [ "$i" -le 65 ]; do mkdir -p "$FIX/skills/s$i"; printf '%s\n' '---' "name: s$i" '---' > "$FIX/skills/s$i/SKILL.md"; printf 'answer\tfull\ts%s\tskill:s%s\n' "$i" "$i" >> "$T"; i=$((i + 1)); done
+run_check "$T" "$FIX"; assert_check_red "B8 葉が 66 件以上" "上限 65 を超えています"
 make_fixture_root "$FIX"
 printf '%s\n' '# doc' 'no heading' > "$FIX/docs-template/x.md"; run_check "$BASE_TREE" "$FIX"; assert_check_red "B9 doc の葉の見出しが本文に無い" "本文にありません"
 make_fixture_root "$FIX"
@@ -577,6 +598,119 @@ run_router -- --git --base HEAD~1 --lines 1
 assert_route "D47 改行を含む契約パスの Git 差分は full" full "contract-change:$workflow_record" rules
 cd "$d37_prev_pwd"
 
+# --route-only（Issue `#3344`）: 経路だけを読む呼び出し元（hook）は、untracked の行数が fast-max-lines を
+# 超えた時点で数え終える。git の起動回数は、引数を書き残して本物へ渡す git で数える
+ROUTEFIX="$TEST_TMP/route-only"
+ff_git_fixture_init "$ROUTEFIX" >/dev/null
+( cd "$ROUTEFIX" && git checkout -q -b main && printf 'x\n' > x.sh && git add . && git commit -q -m init ) || bad "route-only fixture の構築に失敗"
+REAL_GIT="$(command -v git)"
+COUNT_BIN="$TEST_TMP/count-bin"; GIT_CALLS="$TEST_TMP/git.calls"
+mkdir -p "$COUNT_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$GIT_CALLS" "$REAL_GIT" > "$COUNT_BIN/git"
+chmod +x "$COUNT_BIN/git"
+no_index_calls() { awk '/--no-index/ { n++ } END { print n + 0 }' "$GIT_CALLS"; }
+d48_prev_pwd="$PWD"
+cd "$ROUTEFIX"
+printf 'a\nb\n' > small.sh
+run_router -- --git --base main; D48_PLAIN="$OUT"
+run_router -- --git --base main --route-only
+assert_route "D48 --route-only: 上限以下の untracked は行数を数え切って small-diff" fast small-diff rules
+[ "$OUT" = "$D48_PLAIN" ] && ok "D49 --route-only: 上限を超えない差分では出力がバイト同一" || bad "D49 出力が違う: [$D48_PLAIN] vs [$OUT]"
+rm -f small.sh
+for ((i = 0; i < 40; i++)); do printf 'a\nb\n' > "u$i.sh"; done
+: > "$GIT_CALLS"
+run_router "PATH=$COUNT_BIN:$PATH" -- --git --base main
+D50_ROUTE="$(kv DT_ROUTE)/$(kv DT_REASON)"; D50_LINES="$(kv DT_LINES)"; D50_CALLS="$(no_index_calls)"
+[ "$D50_LINES" = "80" ] && [ "$D50_CALLS" -eq 40 ] && ok "D50 --route-only なしは 40 件すべてを数える（80 行 / 起動 40 回）" || bad "D50 既定の行数: lines=$D50_LINES calls=$D50_CALLS"
+: > "$GIT_CALLS"
+run_router "PATH=$COUNT_BIN:$PATH" -- --git --base main --route-only
+D51_CALLS="$(no_index_calls)"
+if [ "$RC" -eq 0 ] && [ "$(kv DT_ROUTE)/$(kv DT_REASON)" = "$D50_ROUTE" ] && [ "$(kv DT_LINES)" = "-" ] && [ "$D51_CALLS" -eq 6 ]; then
+  ok "D51 --route-only は上限を超えた 6 件目（12 行）で止まり、経路と理由は変わらない（${D50_ROUTE}）"
+else
+  bad "D51 --route-only: rc=$RC route=[$(kv DT_ROUTE)/$(kv DT_REASON)] 期待=[$D50_ROUTE] lines=[$(kv DT_LINES)] calls=$D51_CALLS"
+fi
+write_stub 0 fast; rm -f "$MARK"
+mkdir -p "$TEST_TMP/scratch"
+run_router FF_JEV_MODE=on -- --git --base main --route-only --scratch "$TEST_TMP/scratch" --jev-decide "$STUB"
+if [ "$(kv DT_LINES)" = "80" ] && grep -F "Changed lines (added + deleted): 80" "$TEST_TMP/jev-state" >/dev/null \
+  && grep -F "$TEST_TMP/scratch/" "$MARK" >/dev/null; then
+  ok "D52 FF_JEV_MODE=on では --route-only でも Jev へ渡す行数を打ち切らず、--scratch の回は一時ファイルもそこへ置く"
+else
+  bad "D52 on の行数: lines=[$(kv DT_LINES)] state=[$(tr '\n' ' ' < "$TEST_TMP/jev-state" 2>/dev/null)]"
+fi
+rm -f u*.sh
+# 行数を数えなくても答えが決まる形では、上限の行数を超えるのを待たない
+for ((i = 0; i < 12; i++)); do printf '\000%s' "$i" > "b$i.bin"; done
+: > "$GIT_CALLS"
+run_router "PATH=$COUNT_BIN:$PATH" -- --git --base main --route-only
+[ "$(kv DT_ROUTE)/$(kv DT_REASON)/$(kv DT_LINES)" = "full/implementation/-" ] && [ "$(no_index_calls)" -eq 1 ] \
+  && ok "D53 --route-only はバイナリを 1 件見つけた時点で数え終える" || bad "D53 バイナリ: route=[$(kv DT_ROUTE)/$(kv DT_REASON)/$(kv DT_LINES)] calls=$(no_index_calls)"
+awk 'BEGIN { for (i = 0; i < 11; i++) print "y" }' >> x.sh
+: > "$GIT_CALLS"
+run_router "PATH=$COUNT_BIN:$PATH" -- --git --base main --route-only
+[ "$(kv DT_ROUTE)/$(kv DT_REASON)" = "full/implementation" ] && [ "$(no_index_calls)" -eq 0 ] \
+  && ok "D54 --route-only は追跡済みの差分だけで上限を超えていれば untracked を数えない" || bad "D54 追跡済み 11 行: route=[$(kv DT_ROUTE)/$(kv DT_REASON)] calls=$(no_index_calls)"
+rm -f b*.bin; git checkout -q -- x.sh
+
+# --scratch: 途中で強制終了されうる呼び出し元（hook）用。index を写しで読み、本物の index（と index.lock）に触らない。
+# 素の git diff が index を書き直す形（内容は同じで日時だけが違う契約 path とバイナリ）で、答えが既定と同じことも見る。
+# 既定の実行は index を直してしまうので、--scratch を先に走らせる
+mkdir -p hooks "$TEST_TMP/scratch"; echo '{}' > hooks/hooks.json; printf '\000\001' > data.bin
+git add hooks data.bin; git commit -q -m contract
+git checkout -q -b probe; echo y >> x.sh
+stale_index() { touch -t 202001010000 hooks/hooks.json data.bin; git update-index --refresh >/dev/null 2>&1 || true; touch -t 202101010000 hooks/hooks.json data.bin; }
+stale_index; d55_before="$(cksum < .git/index)"
+run_router -- --git --base main --scratch "$TEST_TMP/scratch"
+D55_OUT="$OUT"; d55_scratch="$(cksum < .git/index)"
+run_router -- --git --base main
+d55_plain="$(cksum < .git/index)"
+if [ "$d55_before" != "$d55_plain" ] && [ "$d55_before" = "$d55_scratch" ]; then
+  ok "D55 --scratch は本物の index を書き直さない（既定は同じ形で書き直す）"
+else
+  bad "D55 index: 前=[$d55_before] --scratch の後=[$d55_scratch] 既定の後=[$d55_plain]"
+fi
+[ "$D55_OUT" = "$OUT" ] && assert_route "D56 --scratch の出力は既定とバイト同一で、日時だけの違いを変更に数えない" fast small-diff rules \
+  || bad "D56 出力が違う: [$D55_OUT] vs [$OUT]"
+# 写しの日時が新しいと、index と同じ時刻に編集されたファイルを git が確かめ直さず、変更を見落とす
+git checkout -q -- x.sh; printf 'x\n' > x.sh; touch -t 202201010000 x.sh; git update-index --refresh >/dev/null 2>&1 || true
+printf 'z\n' > x.sh; touch -t 202201010000 x.sh .git/index
+run_router -- --git --base main --scratch "$TEST_TMP/scratch"
+[ "$(kv DT_FILES)" = "1" ] && ok "D57 --scratch の写しは日時を保ち、index と同じ時刻の編集を見落とさない" || bad "D57 同時刻の編集: files=[$(kv DT_FILES)] route=[$(kv DT_ROUTE)/$(kv DT_REASON)]"
+git checkout -q -f -- .
+# サブモジュールの中で git が起動する git status も、index を書き直さない
+SUBSRC="$TEST_TMP/subsrc"
+ff_git_fixture_init "$SUBSRC" >/dev/null
+( cd "$SUBSRC" && git checkout -q -b main && echo s > s.txt && git add . && git commit -q -m sub ) || bad "submodule の元の構築に失敗"
+if git -c protocol.file.allow=always submodule add -q "$SUBSRC" sm >/dev/null 2>&1 && git commit -q -m sm; then
+  d58_index="$(git -C sm rev-parse --path-format=absolute --git-path index)"
+  touch -t 202001010000 sm/s.txt; git -C sm update-index --refresh >/dev/null 2>&1 || true; touch -t 202101010000 sm/s.txt
+  d58_before="$(cksum < "$d58_index")"
+  run_router -- --git --base main --scratch "$TEST_TMP/scratch"; d58_rc=$RC; d58_scratch="$(cksum < "$d58_index")"
+  run_router -- --git --base main; d58_plain="$(cksum < "$d58_index")"
+  if [ "$d58_rc" -eq 0 ] && [ "$d58_before" != "$d58_plain" ] && [ "$d58_before" = "$d58_scratch" ]; then
+    ok "D58 --scratch はサブモジュールの index も書き直さない（既定は同じ形で書き直す）"
+  else
+    bad "D58 サブモジュールの index: rc=$d58_rc 前=[$d58_before] --scratch の後=[$d58_scratch] 既定の後=[$d58_plain]"
+  fi
+else
+  bad "D58 submodule fixture の構築に失敗"
+fi
+run_router -- --git --base main --scratch "$TEST_TMP/no-such-dir"
+[ "$RC" -eq 2 ] && [ "$(kv DT_ROUTE)" = "none" ] && ok "D59 --scratch へ写せなければ本物の index で続けず、判定不能（none + exit 2）" || bad "D59 写せない回: rc=$RC route=[$(kv DT_ROUTE)]"
+# HEAD はあるが index がまだ無い作業ツリーは、既定と同じく空の index として読む
+if git worktree add -q --no-checkout --detach "$TEST_TMP/no-index" main >/dev/null 2>&1; then
+  cd "$TEST_TMP/no-index"
+  run_router -- --git --base main; D60_PLAIN="$RC:$OUT"
+  mkdir "$TEST_TMP/scratch60"; run_router -- --git --base main --scratch "$TEST_TMP/scratch60"
+  [ "$RC:$OUT" = "$D60_PLAIN" ] && [ "$RC" -eq 0 ] && [ ! -e "$(git rev-parse --git-path index)" ] \
+    && ok "D60 --scratch は index がまだ無い作業ツリーでも既定とバイト同一" || bad "D60 index なし: 既定=[$D60_PLAIN] --scratch=[$RC:$OUT]"
+  cd "$ROUTEFIX"
+else
+  bad "D60 worktree fixture の構築に失敗"
+fi
+cd "$d48_prev_pwd"
+
 # ============================================================================
 echo "decision-tree E: FF_JEV_MODE=on（二段構え）"
 printf 'Issue body probe text\n' > "$TEST_TMP/issue.md"
@@ -624,7 +758,7 @@ STATE="$TEST_TMP/state"
 run_hook() { # <json> [NAME=VALUE ...]
   local json="$1"; shift
   RC=0
-  OUT="$(printf '%s' "$json" | env -u FF_JEV_MODE -u FF_JEV_POINTS -u FF_JEV_ENABLED -u FF_DEV_TOOLKIT_SKIP FF_DEV_TOOLKIT_STATE_DIR="$STATE" WORKFLOW_TIER_BASE=main "$@" bash "$HOOK" 2>"$TEST_TMP/hook.err")" || RC=$?
+  OUT="$({ [ -z "${HOOK_INPUT_DELAY:-}" ] || sleep "$HOOK_INPUT_DELAY"; printf '%s' "$json"; } | env -u FF_JEV_MODE -u FF_JEV_POINTS -u FF_JEV_ENABLED -u FF_DEV_TOOLKIT_SKIP FF_DEV_TOOLKIT_STATE_DIR="$STATE" WORKFLOW_TIER_BASE=main "$@" bash "$HOOK" 2>"$TEST_TMP/hook.err")" || RC=$?
   ERR="$(cat "$TEST_TMP/hook.err" 2>/dev/null || true)"
 }
 json_ups() { jq -nc --arg sid "$1" --arg cwd "$2" '{hook_event_name: "UserPromptSubmit", session_id: $sid, cwd: $cwd, prompt: "x"}'; }
@@ -718,6 +852,210 @@ if command -v node >/dev/null 2>&1; then
 else
   echo "  ○ skip: node が無いため features.hooks=false 経路は未検査"
 fi
+
+# 時間の上限（Issue `#3344`）。ls-files だけ 60 秒眠る git を PATH の先頭に置き、ルータが終わらない形を作る。
+# 眠る前に自分・親（route.sh）・sleep の pid を残すので、hook の後にどれも生きていないことを直接見る
+SLOW_BIN="$TEST_TMP/slow-bin"; SLOW_PIDS="$TEST_TMP/slow.pids"; HOOK_TMP="$TEST_TMP/hook-tmp"
+mkdir -p "$SLOW_BIN" "$HOOK_TMP"
+printf '#!/usr/bin/env bash\ncase " $* " in\n  *" ls-files "*) sleep 60 & echo "$$ $PPID $!" >> "%s"; wait ;;\nesac\nexec "%s" "$@"\n' "$SLOW_PIDS" "$REAL_GIT" > "$SLOW_BIN/git"
+chmod +x "$SLOW_BIN/git"
+slow_alive() { # 残した pid のうち 1 つでも生きていれば 0
+  local pid
+  for pid in $(cat "$SLOW_PIDS" 2>/dev/null); do kill -0 "$pid" 2>/dev/null && return 0; done
+  return 1
+}
+slow_gone_within() { # $1=秒
+  local tries=$(($1 * 10))
+  while slow_alive; do
+    [ "$tries" -gt 0 ] || return 1
+    tries=$((tries - 1)); sleep 0.1
+  done
+}
+: > "$SLOW_PIDS"
+f17_started=$SECONDS
+HOOK_INPUT_DELAY=1.2
+run_hook "$(json_ups s17 "$GITFIX")" "PATH=$SLOW_BIN:$PATH" "TMPDIR=$HOOK_TMP"
+HOOK_INPUT_DELAY=""
+f17_took=$((SECONDS - f17_started))
+f17_limit="$(printf '%s\n' "$ERR" | awk '!done && match($0, /[0-9]+\.[0-9]+ 秒/) { print substr($0, RSTART, RLENGTH) + 0; done = 1 }')"
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "${ERR#*"(unmeasured)"}" != "$ERR" ] && [ ! -e "$STATE/metrics/sessions/s17.route" ] \
+  && [ -z "$(ls -A "$HOOK_TMP")" ] && [ -s "$SLOW_PIDS" ] && [ "$f17_took" -lt 30 ] && slow_gone_within 5; then
+  ok "F17 ルータが終わらない回は自分で打ち切り、(unmeasured) を残して route.sh・git・作業用の写しを残さない（${f17_took} 秒）"
+else
+  bad "F17 時間の上限: rc=$RC out=[$OUT] err=[$ERR] took=${f17_took} pids=[$(tr '\n' ' ' < "$SLOW_PIDS")] 残り=$(slow_alive && echo あり || echo なし) 写し=[$(ls -A "$HOOK_TMP" | tr '\n' ' ')]"
+fi
+awk -v v="${f17_limit:-0}" 'BEGIN { exit !(v > 0.5 && v <= 3.5) }' \
+  && ok "F17a ルータの持ち時間は、入力待ちの 1.2 秒を差し引いた値になる（${f17_limit} 秒）" || bad "F17a 持ち時間: [${f17_limit:-なし}] 秒（期待は 0.5 より大きく 3.5 以下）err=[$ERR]"
+for pid in $(cat "$SLOW_PIDS"); do kill -KILL "$pid" 2>/dev/null || true; done
+
+# ホストが先に hook をプロセスグループごと止めた回。見張りは別のグループなので、残ったルータを片付ける。
+# 止めた直後にルータが生きていた回だけを採る（先に上限が来た回は前提が崩れているので撮り直す）
+# 監督役（route.sh の親）が hook と別のグループにいることも見る。同じグループだと、ルータを起動してから見張りを
+# 起動するまでの間に止められた回に、ルータだけが残る（一瞬なので、結果からは見分けられない）
+json_ups s18 "$GITFIX" > "$TEST_TMP/s18.json"
+supervisor_pgid() { # $1=偽の git の pid → 祖先のうち一番上の route.sh の親が属するグループ
+  local pid="$1" parent sup=""
+  while [ "${pid:-1}" -gt 1 ]; do
+    parent="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"/route.sh --git"*) sup="$parent" ;; esac
+    pid="$parent"
+  done
+  [ -z "$sup" ] || ps -o pgid= -p "$sup" 2>/dev/null | tr -d ' '
+}
+hook_tmp_empty_within() { # $1=秒
+  local tries=$(($1 * 10))
+  while [ -n "$(ls -A "$HOOK_TMP")" ]; do [ "$tries" -gt 0 ] || return 1; tries=$((tries - 1)); sleep 0.1; done
+}
+f18_premise=0
+f18_pgid=""
+for ((f18_try = 0; f18_try < 3 && f18_premise == 0; f18_try++)); do
+  : > "$SLOW_PIDS"
+  set -m
+  env -u FF_JEV_MODE -u FF_DEV_TOOLKIT_SKIP FF_DEV_TOOLKIT_STATE_DIR="$STATE" WORKFLOW_TIER_BASE=main "PATH=$SLOW_BIN:$PATH" "TMPDIR=$HOOK_TMP" \
+    bash "$HOOK" < "$TEST_TMP/s18.json" >/dev/null 2>&1 &
+  f18_pid=$!
+  set +m
+  for ((i = 0; i < 200; i++)); do [ ! -s "$SLOW_PIDS" ] || break; sleep 0.1; done
+  f18_pgid="$(supervisor_pgid "$(awk 'NR == 1 { print $1 }' "$SLOW_PIDS")" || true)"
+  kill -KILL -- "-$f18_pid" 2>/dev/null || true
+  { wait "$f18_pid"; } 2>/dev/null || true
+  if [ -s "$SLOW_PIDS" ] && slow_alive; then f18_premise=1; fi
+done
+if [ "$f18_premise" -eq 1 ] && [ -n "$f18_pgid" ] && [ "$f18_pgid" != "$f18_pid" ] && slow_gone_within 15 && hook_tmp_empty_within 5; then
+  ok "F18 hook がグループごと先に止められても、別グループの監督役が残り、route.sh・git・作業用の写しは上限の後に消える"
+else
+  bad "F18 先に止められた回: 前提=$f18_premise 監督役のグループ=[$f18_pgid]（hook は ${f18_pid}） pids=[$(tr '\n' ' ' < "$SLOW_PIDS")] 残り=$(slow_alive && echo あり || echo なし) 写し=[$(ls -A "$HOOK_TMP" | tr '\n' ' ')]"
+fi
+for pid in $(cat "$SLOW_PIDS"); do kill -KILL "$pid" 2>/dev/null || true; done
+
+# 時間内に終わった回は、見張りの sleep を残さない
+SLEEP_BIN="$TEST_TMP/sleep-bin"; REAL_SLEEP="$(command -v sleep)"
+mkdir -p "$SLEEP_BIN"
+printf '#!/usr/bin/env bash\necho "$$" >> "%s"\nexec "%s" "$@"\n' "$SLOW_PIDS" "$REAL_SLEEP" > "$SLEEP_BIN/sleep"
+printf '#!/usr/bin/env bash\ncase " $* " in *" ls-files "*) "%s" 0.5 ;; esac\nexec "%s" "$@"\n' "$REAL_SLEEP" "$REAL_GIT" > "$SLEEP_BIN/git"
+chmod +x "$SLEEP_BIN/sleep" "$SLEEP_BIN/git"
+: > "$SLOW_PIDS"
+run_hook "$(json_ups s19 "$GITFIX")" "PATH=$SLEEP_BIN:$PATH" "TMPDIR=$HOOK_TMP"
+sleep 1
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ -z "$ERR" ] && [ -s "$STATE/metrics/sessions/s19.route" ] && [ -z "$(ls -A "$HOOK_TMP")" ] \
+  && [ -s "$SLOW_PIDS" ] && ! slow_alive; then
+  ok "F19 時間内に終わった回は根の答えを記録し、見張りの sleep も作業用の写しも残さない"
+else
+  bad "F19 時間内の回: rc=$RC out=[$OUT] err=[$ERR] pids=[$(tr '\n' ' ' < "$SLOW_PIDS")] 残り=$(slow_alive && echo あり || echo なし)"
+fi
+f20_deadline="$(awk -F'[= ]' '!done && /^ROUTE_DEADLINE_MS=[0-9]+/ { print $2; done = 1 }' "$HOOK" | tr -d '\r')"
+f20_timeout="$(jq -r '[.hooks[][].hooks[] | select(.command | test("decision-tree\\.sh")) | .timeout] | min // empty' "$HOOKS_JSON" | tr -d '\r')"
+if [ -n "$f20_deadline" ] && [ -n "$f20_timeout" ] && [ "$f20_deadline" -lt "$((f20_timeout * 1000))" ]; then
+  ok "F20 ルータの上限（起動から ${f20_deadline} ミリ秒）は hooks.json の timeout（${f20_timeout} 秒）より短い"
+else
+  bad "F20 上限の大小: ROUTE_DEADLINE_MS=[$f20_deadline] timeout=[$f20_timeout]"
+fi
+
+# 残り時間が足りない回は、ルータを起動せずに抜ける（起動すると hooks.json の timeout を越える）。上限だけを縮めた複製で測る
+SHORT_ROOT="$TEST_TMP/short-root"; mkdir -p "$SHORT_ROOT/hooks" "$SHORT_ROOT/scripts"
+cp "$PLUGIN_ROOT/hooks/asdd-hook-gate.sh" "$SHORT_ROOT/hooks/"; cp -R "$PLUGIN_ROOT/scripts/decision-tree" "$PLUGIN_ROOT/scripts/lib" "$SHORT_ROOT/scripts/"
+sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=50/' "$HOOK" > "$SHORT_ROOT/hooks/decision-tree.sh"
+: > "$SLOW_PIDS"
+f21_hook="$HOOK"; HOOK="$SHORT_ROOT/hooks/decision-tree.sh"
+run_hook "$(json_ups s21 "$GITFIX")" "PATH=$SLOW_BIN:$PATH" "TMPDIR=$HOOK_TMP"
+HOOK="$f21_hook"
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "${ERR#*"(unmeasured) 残り時間が足りない"}" != "$ERR" ] && [ ! -s "$SLOW_PIDS" ] \
+  && [ ! -e "$STATE/metrics/sessions/s21.route" ] && [ -z "$(ls -A "$HOOK_TMP")" ]; then
+  ok "F21 残り時間が足りない回はルータを起動せず (unmeasured)"
+else
+  bad "F21 残り時間なし: rc=$RC out=[$OUT] err=[$ERR] pids=[$(tr '\n' ' ' < "$SLOW_PIDS")]"
+fi
+
+# 同じセッションの hook が重なっても、互いの写しを消し合わない。後から読む側を git diff HEAD の直前で待たせ、もう 1 本の
+# 記録を読み終えてから起こす（写しを共有していると、index が空になって全ファイルが削除扱いになる）。決まった秒数だけ
+# 待たせると、混んだ回に順番が入れ替わり、時間切れでもないのに片方の記録を取りこぼす
+LAG_BIN="$TEST_TMP/lag-bin"; LAG_MARK="$TEST_TMP/lag.mark"; LAG_GO="$TEST_TMP/lag.go"; mkdir -p "$LAG_BIN"
+printf '#!/usr/bin/env bash\ncase " $* " in *" --name-only HEAD "*) ls -ld "$TMPDIR" >> "%s"; n=0; while [ ! -e "%s" ] && [ "$n" -lt 300 ]; do "%s" 0.1; n=$((n + 1)); done ;; esac\nexec "%s" "$@"\n' "$LAG_MARK" "$LAG_GO" "$REAL_SLEEP" "$REAL_GIT" > "$LAG_BIN/git"
+chmod +x "$LAG_BIN/git"
+json_ups s22 "$GITFIX" > "$TEST_TMP/s22.json"
+# やり直しの判定を測るための複製。上限を縮めたもの・延ばしたもの（混雑に左右されない）・写しの置き場をセッションで共有するもの
+F22_CUT="$SHORT_ROOT/hooks/f22-cut.sh"; F22_LONG="$SHORT_ROOT/hooks/f22-long.sh"; F22_SHARED="$SHORT_ROOT/hooks/f22-shared.sh"
+sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=1000/' "$HOOK" > "$F22_CUT"
+sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=30000/' "$HOOK" > "$F22_LONG"
+sed -e 's/ff-decision-tree\.\$\$\.\$RANDOM/ff-decision-tree.${session_id}/' -e 's/umask 077 && mkdir "/umask 077 \&\& mkdir -p "/' "$F22_LONG" > "$F22_SHARED"
+f22_want="fast	docs-only"
+f22_read() { # 記録の経路と理由を出して、記録を消す。記録が無い回は -、中身の無い記録は ?（壊れた記録として扱う）
+  local file="$STATE/metrics/sessions/s22.route" value
+  [ -e "$file" ] || { echo "-"; return; }
+  value="$(cut -f3,4 "$file" 2>/dev/null)"; rm -f "$file"
+  printf '%s\n' "${value:-?}"
+}
+f22_judge() { # late = 時間切れの文言があり、書けた記録はどれも正しい回。記録が壊れた回は、時間切れと重なっても bad にする
+  f22_result=bad
+  case "$f22_first/$f22_second" in
+    "$f22_want/$f22_want") if [ -s "$LAG_MARK" ] && [ -z "$(ls -A "$HOOK_TMP")" ]; then f22_result=ok; fi ;;
+    "$f22_want/-" | "-/$f22_want" | "-/-")
+      case "$f22_err" in *"秒で終わらないため止めました"* | *"残り時間が足りないためルータを起動しません"*) f22_result=late ;; esac ;;
+  esac
+}
+f22_round() { # $1=hook。1 回分を走らせ、f22_first（先に終わる側）・f22_second（待たせた側）・f22_err・f22_result を置く
+  local HOOK="$1" pid i
+  rm -f "$LAG_MARK" "$LAG_GO" "$STATE/metrics/sessions/s22.route"
+  env -u FF_JEV_MODE -u FF_DEV_TOOLKIT_SKIP FF_DEV_TOOLKIT_STATE_DIR="$STATE" WORKFLOW_TIER_BASE=main "PATH=$LAG_BIN:$PATH" "TMPDIR=$HOOK_TMP" \
+    bash "$HOOK" < "$TEST_TMP/s22.json" >/dev/null 2>"$TEST_TMP/s22.err" &
+  pid=$!
+  # 待たせた側が git diff まで進まずに時間切れで終わった回は、印を待たない。待つ上限は、延ばした複製の 30 秒より長くする
+  for ((i = 0; i < 400; i++)); do
+    if [ -s "$LAG_MARK" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  run_hook "$(json_ups s22 "$GITFIX")" "TMPDIR=$HOOK_TMP"
+  f22_first="$(f22_read)"
+  # 上限を縮めた複製の回は、起こさずに時間切れまで待たせる
+  [ "$HOOK" = "$F22_CUT" ] || : > "$LAG_GO"
+  wait "$pid" || true
+  f22_second="$(f22_read)"
+  f22_err="${ERR}$(cat "$TEST_TMP/s22.err")"
+  f22_judge
+}
+f22_measure() { # $1..=各回の hook（足りない回は最後のものを使う）。late の回だけ、合わせて 3 回まで回す。f22_seq に各回の結果を並べる
+  local n
+  f22_seq=""
+  for n in 1 2 3; do
+    f22_round "$1"; f22_seq="${f22_seq:+$f22_seq }$f22_result"
+    [ "$f22_result" = late ] || break
+    [ $# -le 1 ] || shift
+  done
+}
+# 待たせた側の時間には、もう 1 本の hook の所要も入る。混んだ環境では実物の上限に続けて届かないので、やり直しの回は
+# 上限だけを延ばした複製で回す（ここで見るのは写しの消し合いで、上限そのものは F17〜F21 が測る）
+f22_measure "$HOOK" "$F22_LONG"
+if [ "$f22_result" = ok ]; then
+  ok "F22 同じセッションの hook が重なっても、どちらも正しい経路を記録する（各回: ${f22_seq}）"
+else
+  bad "F22 重なった回（各回: ${f22_seq}。late は時間切れ）: 先=[$f22_first] 後=[$f22_second] err=[$f22_err] 写し=[$(ls -A "$HOOK_TMP" | tr '\n' ' ')]"
+fi
+case "$(awk 'NR == 1 { print $1 }' "$LAG_MARK" 2>/dev/null)" in
+  drwx------*) ok "F22a 作業用の置き場（index の写しが入る）は、ほかの利用者から読めない" ;;
+  *) bad "F22a 置き場の権限: [$(head -1 "$LAG_MARK" 2>/dev/null)]" ;;
+esac
+# F22 のやり直しは、時間切れの回だけに効く
+f22_measure "$F22_CUT" "$F22_LONG"
+[ "$f22_seq" = "late ok" ] && ok "F22b 1 回目だけ時間切れなら、やり直した回の記録で判定する" || bad "F22b 1 回目だけ時間切れ: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
+f22_measure "$SHORT_ROOT/hooks/decision-tree.sh"
+[ "$f22_seq" = "late late late" ] && ok "F22c 3 回とも時間切れなら、合格にしない" || bad "F22c 3 回とも時間切れ: 各回=[$f22_seq] err=[$f22_err]"
+f22_measure "$F22_SHARED"
+if [ "$f22_seq" = bad ] && [ "$f22_first" = "$f22_want" ] && [ "$f22_second" != "-" ] && [ "$f22_second" != "$f22_want" ]; then
+  ok "F22d 互いの写しを消して記録が壊れた回は、やり直さずに赤にする（後=[${f22_second}]）"
+else
+  bad "F22d 写しを共有した回: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
+fi
+f22_err="ルータが 4.300 秒で終わらないため止めました"; f22_seq=""
+for f22_broken in "full	implementation" ""; do
+  f22_first="$f22_want"; [ -z "$f22_broken" ] || f22_broken="t	1	$f22_broken"
+  printf '%s' "$f22_broken" > "$STATE/metrics/sessions/s22.route"; f22_second="$(f22_read)"
+  f22_judge; f22_seq="${f22_seq:+$f22_seq }$f22_result"
+done
+[ "$f22_seq" = "bad bad" ] && ok "F22e 違う経路の記録と空の記録は、時間切れと重なっても、やり直しに回さない" || bad "F22e 時間切れと重なった破損: [$f22_seq]"
+# 記録の置き場がリポジトリの中にあっても、作業用の写しを変更に数えない
+run_hook "$(json_ups s23 "$GITFIX")" "FF_DEV_TOOLKIT_STATE_DIR=$GITFIX/.state"
+f23="$(cut -f3,4 "$GITFIX/.state/metrics/sessions/s23.route" 2>/dev/null || true)"; rm -rf "$GITFIX/.state"
+[ "$f23" = "fast	docs-only" ] && ok "F23 記録の置き場がリポジトリの中でも、作業用の写しは判定に入らない" || bad "F23 リポジトリの中の置き場: [$f23] err=[$ERR]"
 
 # ============================================================================
 echo "decision-tree G: 読み手（effort-report.sh --unreached-leaves）"

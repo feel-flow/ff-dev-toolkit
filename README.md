@@ -38,7 +38,7 @@ codex plugin add ff-dev-hooks@ff-dev-toolkit
 bash <ff-dev-toolkit のパス>/scripts/check-codex-hooks-setup.sh
 ```
 
-旧版からの移行・互換性の版組み合わせ（`ff-dev-hooks` 1.0.x ⇔ `ff-dev-toolkit` `>=4.2.0 <5.0.0`）・切り戻し手順は `plugins/ff-dev-hooks/README.md` を参照してください。
+`ff-dev-hooks` 1.0.x と組み合わせて使えるのは、フックを分離した `ff-dev-toolkit` です。公開版では 4.4.0 以降・5.0.0 未満が該当します。それより前の公開版はフックを分離する前の版です。たとえば 2.8.1〜4.2.1 は Codex 向けのフック定義を本体に持つので、`ff-dev-hooks` と一緒に入れるとフックが二重に登録されます。診断が照合する範囲（`>=4.2.1 <5.0.0`）の説明と、旧版からの移行・切り戻しの手順は `plugins/ff-dev-hooks/README.md` を参照してください。
 
 ### Google Antigravity での導入
 
@@ -70,7 +70,7 @@ Claude（Web / デスクトップ）の管理画面にある「GitHubから同�
 
 ## 収録内容
 
-### Skills（30）
+### Skills（31）
 
 | スキル | 用途 |
 |---|---|
@@ -102,10 +102,11 @@ Claude（Web / デスクトップ）の管理画面にある「GitHubから同�
 | `/ace-setup` | ACE（Agentic Context Engineering）フレームワークのセットアップ |
 | `/ace-curate` | マージ済み PR から原則から推論で導けない知見（A〜D の B / C）がある回だけ抽出・プレイブック追記 |
 | `/ace-refine` | ACE Playbook の定期整理（stale アーカイブ・長大エントリ圧縮・重複統合）。dry-run → 承認 → 適用の 3 フェーズで原文を保全する |
-| `/retrospective` | ワークフローチェーン末尾（既定: `/merge-cleanup` → `/retrospective`。B / C 知見がある PR だけ前に `/ace-curate`）のセッション振り返り。対応ホストでは UserPromptSubmit で応答前に注入し、Stop hook は実行漏れ時だけ継続する（`RETROSPECTIVE_MODE=ask\|off` で制御）。実測した手戻り・無駄時間・Keep・過剰動作を作業中リポジトリの観測台帳（無ければテンプレートから作成）へ記録し、閾値に到達した再発からプロセス/ツール改善を最大 3 件提案（該当なしなら 1 行報告）。起票は同一 private 確認済み repo では既定で自動実行する（`RETROSPECTIVE_FILING=ask` で承認待ち式）。外部・公開・未確認の送り先は完成本文・送信先・公開範囲の承認後に書き込む（外部公開の承認境界） |
+| `/retrospective` | ワークフローチェーン末尾（既定: `/merge-cleanup` → `/retrospective`。B / C 知見がある PR だけ前に `/ace-curate`）のセッション振り返り。対応ホストでは UserPromptSubmit で応答前に注入し、Stop hook は実行漏れ時だけ継続する（`RETROSPECTIVE_MODE=ask\|off` で制御）。実測した手戻り・無駄時間・Keep・過剰動作を作業中リポジトリの観測台帳（無ければテンプレートから作成）へ記録し（ツールキット自体の観測は、開発元のリポジトリへ書き込める環境でだけ開発元の台帳へ）、閾値に到達した再発からプロセス/ツール改善を最大 3 件提案（該当なしなら 1 行報告）。起票は同一 private 確認済み repo では既定で自動実行する（`RETROSPECTIVE_FILING=ask` で承認待ち式）。外部・公開・未確認の送り先は完成本文・送信先・公開範囲の承認後に書き込む（外部公開の承認境界） |
 | `/knowledge-lookup` | ACE Playbook と観測台帳（`docs/08-knowledge/OBSERVATIONS.md`）を同じキーワードで 1 回引き、状態（ACE の active / deprecated / archived、台帳の active / promoted / mitigated / archived）で切り分けて返す読み出し器。着手前の参照と `/retrospective` の promoted × open 突き合わせ（`--promoted-open`）に使う。書き込みはしない |
 | `/observation-refine` | 観測台帳の定期整理（既存 Issue への紐付け・同じ主張の統合・stale の archive・定着済み Keep の `mitigated` 化）。dry-run → 承認 → 適用の 3 フェーズで、観測履歴は消さず状態移行として追記する |
 | `/init-agents-md` | 共通入口 `AGENTS.md` の作成・整備（必要時 Copilot / Multi-CLI 設定含む） |
+| `/long-run` | 複数の Issue を先にまとめて決め、寝ている間に続けて進める（Claude Code だけ）。関連する Issue を PR 単位に束ね、質問を推奨案つきで一度に聞き、`/goal` に渡す文を作る。任せる範囲の既定は「PR まで」で、朝に結果と質問を一覧で返す |
 | `/multi-explore` | マルチAI CLI による並列探索 |
 | `/multi-implement` | マルチAI CLI による並列実装 |
 | `/multi-review` | マルチAI CLI による並列レビュー |
@@ -260,7 +261,7 @@ Issue の工数ブロック（`ff-effort`。単位は人時 `h`）の自己申�
 - 判定は `bash scripts/decision-tree/route.sh`（bash + awk。LLM を経由せずミリ秒で返る）。引数なしは cwd の差分（base は `origin/HEAD` → `origin/develop`、`--base` / `WORKFLOW_TIER_BASE` で指定）、`--files <path>...` / `--files-from <file|->` は path 一覧で判定する。stdout の `DT_ROUTE=fast|full|none` 行が契約で、`DT_REASON=` / `DT_SOURCE=` / `DT_FILES=` / `DT_LINES=` / `DT_TARGET=` が続く。判定不能は `DT_ROUTE=none` + exit 2
 - 規則（既定の `FF_JEV_MODE=off`。`tree.tsv` の `rule root` 行が値を持つ）: 契約 path（`hooks/hooks.json` / `PUBLIC-SURFACE.md` / plugin manifest / `SKILL.md` など）を含めば full → 全 path が docs（`*.md` / `docs/` / `changelog.d/` / `.version-claims/`）なら fast → 変更行数が 10 以下なら fast → それ以外は full。変更ファイルが 0 件なら none。off では Jev を呼ばず、既存の発火（`SKILL.md` の description / hook の matcher）に何も足さない
 - `FF_JEV_MODE=on` かつ `FF_JEV_POINTS` に `route` を含めると、根（choice 型ノード）は先に `scripts/jev/jev-decide.sh` へ criteria（`scripts/jev/questions/root.json`）を渡し、confidence が閾値（Choice の共通既定 0.99。判定点別の上書きは `scripts/jev/jev-decide.sh` のヘッダのとおり）以上のときだけ採用する。閾値未満と Jev の失敗は none（ホスト判定へ）、名簿に無ければ規則判定へ落ちる二段構え
-- `route.sh --check` が木の静的検査（実在しない葉・到達不能なノード・木に載っていないスキル / hook・深さ 5 以上・葉 64 以上・`none` の欠落・同じ規則キーの重複を赤にする）、`--leaves` が葉の一覧、`--walk <答え>...` が根からの辿りを出す
+- `route.sh --check` が木の静的検査（実在しない葉・到達不能なノード・木に載っていないスキル / hook・深さ 5 以上・葉 66 以上・`none` の欠落・同じ規則キーの重複を赤にする）、`--leaves` が葉の一覧、`--walk <答え>...` が根からの辿りを出す
 - hook `hooks/decision-tree.sh` は `UserPromptSubmit` でルータを cwd に当てて根の答えをセッション記録へ置き（stdout 無出力）、`Stop` で到達した葉（根の答え・transcript に残る Skill 起動・自身）を Issue 番号と repo（cwd の `git rev-parse --path-format=absolute --git-common-dir`。工数の実測記録と同じ列）付きで `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/leaves.tsv` へ追記する（1 行 1 レコード・追記専用・同じセッションの同じ葉は 1 行）。Skill 起動として採るのは Skill ツールの `tool_use`（`"name":"Skill"` + `"input":{"skill":"…"}`）とスラッシュコマンド（`<command-name>/ff-dev-toolkit:<名></command-name>`）の 2 形だけで、本文に `"skill":"…"` の文字列があるだけでは採らない。どちらの痕跡も無い transcript は 0 件ではなく `(unmeasured)`。Issue 番号はブランチ名 `<type>/#<番号>-<slug>` から取る。記録が書けない・読めない・repo を引けないときは止めず、stderr に `(unmeasured)` を残す
 - 読み手は `bash scripts/effort-report.sh --unreached-leaves [--days N] [--metrics-dir DIR] [--repo-dir DIR]`（既定 14 日・カレントのリポジトリ）。repo 列が一致する行だけを採り、期間内に記録の無い葉を列挙する。記録が無い・読めないときは `(unmeasured)` と出す（0 件の到達にしない）。**既知の残差（v0）**: 列挙できるのは skill の葉と根の答えだけで、各 hook の発火と doc の葉の参照は記録の供給源が未配線のため、到達 0 ではなく `(unavailable)` 件数で出る（0 と区別する）
 - 止めたい場合は環境変数 `FF_DEV_TOOLKIT_SKIP=decision-tree` を設定してください。plugin hooks が発火しないホストでは `route.sh` を手で呼ぶ
@@ -368,7 +369,7 @@ Codex の Bash 相当ツールでの実発火は未実測。
 - `pipe-and-chain`: `&&` の左辺が `tail` / `tee` で終わるパイプラインになっている（`check --strict 2>&1 | tail -4 && push` は tail の終了コードで短絡するので、検査が失敗しても push へ進む。`|&` の綴りも同じ）。同じ入力・スクリプト・フェンスの中で先に `set -o pipefail` を宣言した形は止めない。`head` / `less` / `more` / `cat` / `wc` で終わる読むだけの確認、`||`、grep / jq の終端は対象外。停止メッセージは検出した実コマンドへ `set -o pipefail; ` を前置した案を出す（同じ行に `head` / `less` / `more` / `grep -q` の段があるときは、SIGPIPE で落ちるのでファイルへ受ける形を出す）
 - なぜ hook が要るか: 静的検出器の入口は 3 つとも**ファイルを入力に取る**ため、エージェントがその場で組み立てた Bash ツール呼び出しには原理的に届かない。同じ形が実行時に再発するのはこの走査面の穴による
 - 通し方: 診断を出したうえで `rc=$?` → `exit $rc` まで書いて伝播させる。停止メッセージは、切り出しが一意に決まる形では**検出した実コマンドを書き換えた案**を出す（決まらない形では一般形だけを出し、誤った案内をしない）。どうしてもその形で実行する場合はコマンドの**先頭**に `FF_EXIT_CODE_ACK=1` を付ける
-- 背景実行では、名簿に無いコマンドが診断の echo で終わり、失敗が 0 として報告される形も止める。前景の同じ形は止めない。通し方は診断の後に終了コードを保存して `exit $rc` まで書く。1 行目が変数の代入・`cd`（`cd <dir> || exit 2` を含む）や heredoc でスクリプトを書く行・`mkdir` などの準備の行でも、末尾で `exit $rc` まで伝播していれば止めない（代入と `cd` は起動に数えず、heredoc で書く `cat` / `tee` と `mkdir` / `chmod` / `touch` / `cp` / `mv` / `ln` / `rm` の行の終了コードだけは次の行の起動が引き継ぐ）。検査などそれ以外のコマンドの終了コードを後続の行が上書きする形と、コマンド置換の代入（`result=$(npm test)`）の終了コードを落とす形は止める。ただし、出力をファイルへ向けたゲートの終了コードを直後の `rc=$?` で受け、書き換えずに末尾の `exit $rc` で返している本文では、その前後にあるほかのコマンド（`date` / `node -v` など）を理由に止めない。検査も同じ扱いになるので、前後に並べた検査の失敗も止めたいときは、`|| exit 1` で終えるか、出力をファイルへ向けて終了コードを受けるか、`FF_EXIT_CODE_GUARD_GATES` で宣言する。`exit $rc` を欠いたときは、検出した形としてゲートの起動行を示す。`git checkout -- <file> || exit 1` / `[ -d "$ROOT" ] || exit 9` のような fail-fast の行（上の `gate-exit-swallowed` の例外）は終了コードを次の行へ持ち越さない。`git status` や出力整形（`tail` / `head` / `cat` / `wc` など。ファイルへ書く `cat a b > c` や heredoc、`tee` は除く。`2>/dev/null` / `2>&1` は書き込みに数えない）だけの表示の行と、`set` / `shopt` / `unset` / `umask` / `trap` も主体に数えない。`mkdir` などの準備の行と次の起動の間に `cd <dir> || exit 2` や `git status` のような起動の無い行を挟んでも引き継ぐ（その間に `$?` を読むと、準備ではない行の終了コードを読む形として止める）
+- 背景実行では、名簿に無いコマンドが診断の echo で終わり、失敗が 0 として報告される形も止める。前景の同じ形は止めない。通し方は診断の後に終了コードを保存して `exit $rc` まで書く。1 行目が変数の代入・`cd`（`cd <dir> || exit 2` を含む）や heredoc でスクリプトを書く行・`mkdir` などの準備の行でも、末尾で `exit $rc` まで伝播していれば止めない（代入と `cd` は起動に数えず、heredoc で書く `cat` / `tee` と `mkdir` / `chmod` / `touch` / `cp` / `mv` / `ln` / `rm` の行の終了コードだけは次の行の起動が引き継ぐ）。検査などそれ以外のコマンドの終了コードを後続の行が上書きする形と、コマンド置換の代入（`result=$(npm test)`）の終了コードを落とす形は止める。ただし、出力をファイルへ向けたゲートの終了コードを直後の `rc=$?` で受け、書き換えずに末尾の `exit $rc` で返している本文では、その前後にあるほかのコマンド（`date` / `node -v` など）と、ゲートより前で待つだけの 1 行の繰り返し（`until` / `while` / `for` の条件と本体が `[` / `sleep` / `grep` などだけのもの）を理由に止めない。検査も同じ扱いになるので、前後に並べた検査の失敗も止めたいときは、`|| exit 1` で終えるか、出力をファイルへ向けて終了コードを受けるか、`FF_EXIT_CODE_GUARD_GATES` で宣言する。`exit $rc` を欠いたときは、検出した形としてゲートの起動行を示す。`git checkout -- <file> || exit 1` / `[ -d "$ROOT" ] || exit 9` のような fail-fast の行（上の `gate-exit-swallowed` の例外）は終了コードを次の行へ持ち越さない。`git status` や出力整形（`tail` / `head` / `cat` / `wc` など。ファイルへ書く `cat a b > c` や heredoc、`tee` は除く。`2>/dev/null` / `2>&1` は書き込みに数えない）だけの表示の行と、`set` / `shopt` / `unset` / `umask` / `trap` も主体に数えない。`mkdir` などの準備の行と次の起動の間に `cd <dir> || exit 2` や `git status` のような起動の無い行を挟んでも引き継ぐ（その間に `$?` を読むと、準備ではない行の終了コードを読む形として止める）
 - 背景実行の `until` / `while true` / `while !` が `sleep` だけで終わる待ちは止める。回数で抜ける繰り返しへ案内する。`timeout` / `gtimeout` を上限として数えるのは `command -v` で見つかるときだけ。このコマンドに限って通すときは直前の文として `FF_UNBOUNDED_WAIT_ACK=1;` を置く（until / while の直前へ空白だけで付けると構文エラーになる）
 - `command -v` で見つからない `timeout` / `gtimeout` は実行前に止める。案内は perl の alarm。このコマンドに限って通すときは先頭に `FF_TIMEOUT_ACK=1` を付ける
 - パターンはあるのに検索パスの無い `rg`（`rg -n 'pat' -g '!node_modules'`）は実行前に止める（パターンの無い `rg` は使い方の誤りで即座に終わり、`command -v rg` は起動ではないので止めない）。ripgrep は検索パスを省くと、標準入力が端末でないとき cwd ではなく標準入力を検索するので、Bash ツール（標準入力が端末でなく EOF も来ない）では出力の無いまま timeout まで待ち続ける。案内は検索パスの明示（`rg … .`）か `</dev/null`。パイプの受け側（`cmd | rg …`）・標準入力のリダイレクト・`--files` / `--type-list` / `--version` は止めない。`$(…)` の中の `rg` も外の標準入力を受け継ぐので走査する。判定の正本は `tests/lib/rg-stdin-scan.sh`。このコマンドに限って通すときは先頭に並ぶ代入として `FF_RG_STDIN_ACK=1` を付ける。`rg` の起動語を含む呼び出しに限り、判定ヘルパの不在・走査の失敗は判定不能として止める

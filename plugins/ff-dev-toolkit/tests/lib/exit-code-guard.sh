@@ -1011,6 +1011,7 @@ function pipe_and_chain(m,   segs, seps, spos, n, i, d, hit) {
 #     無いときだけ同じに扱う。`npm run lint` ⏎ `npm test` と `date` ⏎ `npm test` は字面で区別できない
 #   - V は 1 回だけ受け、その後に書き換えない（代入の組み込みと読み込みも置かない）。`$?` をほかの場所で読まない
 #   - ブロック・サブシェル・関数・`!`・trap・eval・exec・背景化が無く、途中で 0 を返しうる `exit` が無い
+#     （ゲートより前の、待つだけの繰り返しは除く。bg_cut_waits）
 # 判定は**落とされる側**の性質で行う（奪う側のコマンド名では選ばない）。
 # 既知の限界: 名簿にも宣言にも無く、出力をファイルへ向けていない検査（`npm test > log` の前の
 # `npm run lint` や、`rc=$?` の後の `npm run e2e`）の失敗は、本文がゲートの終了コードを返していれば
@@ -1065,8 +1066,198 @@ function bg_hides_gate(raw, s) {
   if (bg_has_tee(raw) && !bg_has_tee(s)) return 1
   return (bg_file_redirs(raw) > bg_file_redirs(s) || (bg_names_gate(raw) && !bg_names_gate(s)))
 }
+# ── ゲートより前の、上限つきで待つだけの繰り返し（Issue `#3340`）──
+# `until … ; do sleep 5; n=$((n+1)); done; npm test > log; rc=$?; exit $rc` は、`done` の後で改行すれば止まらないのに、
+# 1 行だと繰り返しの語が主体になって止まっていた。検査の成否を運ばないと字面から言える繰り返しだけ、先読みでは `echo`
+# （主体にならず、`$?` を書き換える語）1 つに置き換え、残りを bg_propagates で判定する。前後の区切りはそのまま残るので、
+# ゲートと `rc=$?` の間や、背景化した繰り返しは、従来どおり言い切れない側になる。
+# **受け入れる形のほうを列挙し、1 つでも外れれば置き換えない**（従来の判定に任せる。止める側の形を並べると漏れる）:
+#   - 1 つの物理行に収まり、ほかに何も付かない `done` で閉じ、最初に `$?` を読む所より前にある（後ろでは、
+#     受けた変数を本体が書き換えうる）
+#   - 各区間は、制御の語の後に「待つ語のコマンド」「代入だけの文」「`[[ … ]]` か `(( … ))` だけ」のどれか 1 つ
+#     （bg_is_wait）。`for` の見出しは `名前 in …` か `(( … ))` だけ（`for ((…)) do <検査>` は `;` が要らない）
+#   - 算術・`$( … )`・`{1..60}` のほかに括弧・波括弧が無く、`$( … )` の中も同じ語だけ（bg_substs_wait）
+#   - 上限がある（bg_wait_bounded）
+#
+# 待つ・読む・表示する区間か（パイプの段ごと）。前置きもパスも剥がさず、綴りがそのまま一覧にあるものだけを数える
+# （`./test` / `X+=1 npm run lint` は検査）。宣言されたゲートは一覧の語でも数えない。`[[]]` は bg_tokens の印で、
+# zsh は `if [[ … ]] <検査>` と書けるので、後ろに何か付けば数えない。
+function bg_is_wait(s,   k, arr, i, t, w) {
+  k = split(s, arr, "[|]")
+  for (i = 1; i <= k; i++) {
+    t = arr[i]; sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t)
+    if ((t " ") ~ /^([A-Za-z_][A-Za-z0-9_]*[+]?=[^[:space:]]*[[:space:]]+)+$/ || t == "[[]]") continue
+    w = t; sub(/[[:space:]].*$/, "", w)
+    if (w !~ /^(\[|test|:|true|false|sleep|break|let|echo|printf|grep|egrep|fgrep|awk|cut|tr|head|tail|cat|wc|ls|stat|jq|bc|expr|seq|date|uptime|sysctl|nproc|ps|pgrep|lsof|nc|curl|kill)$/) return 0
+    if (is_named_gate(t) || (w == "kill" && t !~ /^kill[[:space:]]+-0[[:space:]]/)) return 0
+  }
+  return (k > 0)
+}
+# 生の綴り raw の中のコマンド置換が、どれも待つ語だけか。引用符を 1 文字ずつ追い、読み切れない綴り（バッククォート・
+# 入れ子の括弧・`$( … )` の中の `\`・`$` 付きの単一引用符・zsh の `${(…)…}`）があれば 0。awk は、プログラムの中の
+# パイプ・system・getline と、`-f` で読むファイルから何でも起動できるので、その形も 0。
+function bg_substs_wait(raw,   has_awk, len, i, j, c, q, segs, seps, spos, n, k) {
+  has_awk = (raw ~ /awk/)
+  if (index(raw, "$" SQ) || index(raw, "${(") || (has_awk && raw ~ /system|getline|[[:space:]]-f/)) return 0
+  len = length(raw); q = ""
+  for (i = 1; i <= len; i++) {
+    c = substr(raw, i, 1)
+    if (has_awk && q != "" && c == "|") return 0
+    if (q == SQ) { if (c == SQ) q = ""; continue }
+    if (c == "\\") { i++; continue }
+    if (c == "`") return 0
+    if (c == DQ) { q = (q == DQ) ? "" : DQ; continue }
+    if (c == SQ && q == "") { q = SQ; continue }
+    if (c != "$" || substr(raw, i + 1, 1) != "(") continue
+    if (match(substr(raw, i), /^[$]\(\([^()`]*\)\)/)) { i += RLENGTH - 1; continue }
+    k = q; q = ""
+    for (j = i + 2; j <= len; j++) {
+      c = substr(raw, j, 1)
+      if (has_awk && q != "" && c == "|") return 0
+      if (q == SQ) { if (c == SQ) q = ""; continue }
+      if (c == "\\" || c == "`" || c == "(") return 0
+      if (c == DQ) q = (q == DQ) ? "" : DQ
+      else if (c == SQ && q == "") q = SQ
+      else if (c == ")" && q == "") break
+    }
+    if (j > len) return 0
+    q = k
+    n = split_segments(mask(substr(raw, i + 2, j - i - 2)), segs, seps, spos)
+    for (k = 1; k <= n; k++) if (!bg_is_wait(segs[k])) return 0
+    i = j
+  }
+  return (q == "")
+}
+# `(( … ))` と、命令の位置の `[[ … ]]` を、長さを変えずに印 `[[]]` へ置き換える。中の `;` `||` `&&` で区切らないため。
+function bg_tokens(m,   out, e, b) {
+  while (match(m, /\(\([^()]*\)\)/)) m = substr(m, 1, RSTART - 1) sprintf("%-" RLENGTH "s", "[[]]") substr(m, RSTART + RLENGTH)
+  out = ""
+  while (match(m, /\[\[[[:space:]]/)) {
+    out = out substr(m, 1, RSTART - 1); m = substr(m, RSTART)
+    e = match(m, /[[:space:]]\]\]/)
+    b = e ? substr(m, 3, e - 2) : ";"
+    if (b !~ /;|\[\[/ && out ~ /(^|[;&|])[[:space:]]*((until|while|if|elif|then|else|do|!)[[:space:]]+)*$/) {
+      out = out sprintf("%-" (e + 2) "s", "[[]]"); m = substr(m, e + 3)
+    } else { out = out "[["; m = substr(m, 3) }
+  }
+  return out m
+}
+# 区間 a から z の手前までで、変数を増減しうる文を `@` でつないで返す。代入と `let` は区間の先頭にあるもの、`(( … ))` は
+# 単一引用符の外のどこでも。`echo "n++"` のような、ただの文字は入れない。
+function bg_steps(line, segs, spos, a, z,   j, t, out) {
+  out = ""
+  for (j = a; j < z; j++) {
+    t = substr(line, spos[j], length(segs[j])); gsub(SQ "[^" SQ "]*" SQ, "", t)
+    while (sub(/^[[:space:]]*(until|while|if|elif|then|else|do|!)[[:space:]]+/, "", t)) { }
+    sub(/^[[:space:]]+/, "", t)
+    if (t ~ /^([A-Za-z_][A-Za-z0-9_]*[+]?=|let[[:space:]])/) out = out "@" t
+    while (match(t, /\(\([^()]*\)\)/)) { out = out "@" substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH) }
+  }
+  return out
+}
+# 比較 r に出てくる変数が、steps（bg_steps の返す形）の中で増減しているか（時刻との比較も上限に数える）。
+function bg_counts(r, steps,   v, b) {
+  if (r ~ /SECONDS|date [+]%s/) return 1
+  b = "@(\\(\\(|let[[:space:]])([^@]*[^A-Za-z0-9_@])?"
+  while (match(r, /[A-Za-z_][A-Za-z0-9_]*/)) {
+    v = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH)
+    if (steps ~ ("@" v "([+]=|=\"?[$]\\((\\(|expr[[:space:]])([^()]*[^()A-Za-z0-9_])?" v "[}\"]?[[:space:]]*[-+])") ||
+        steps ~ (b v "([+][+]|--|[[:space:]]*[-+]=|[[:space:]]*=([^@]*[^A-Za-z0-9_@])?" v "[[:space:]]*[-+])") ||
+        steps ~ (b "([+][+]|--)" v "([^A-Za-z0-9_]|$)")) return 1
+  }
+  return 0
+}
+# 数の比較か（o は、引用符の中を伏せ、印へ置き換える前の区間）。
+function bg_is_limit(o) {
+  gsub(/[|][|]/, "", o)
+  return (!index(o, "|") && (o ~ /(^|[[:space:]])(\[|\[\[|test)[[:space:]].*[[:space:]]-(lt|le|gt|ge|eq|ne)[[:space:]]/ || o ~ /\(\([^()]*([<>]|[!=]=)/))
+}
+# 区間 a の見出しから区間 z の `done` までの繰り返しに上限があるか。`名前 in …` は並びの数で終わる。`for ((…))` は、
+# 2 つ目の式が比べる変数を 3 つ目の式が増減すること。それ以外は、
+# 繰り返しの中で増減する変数との比較があり、それだけで抜けられること。見出しなら、`until` は `||`、`while` は `&&` だけで
+# つないだ条件の 1 つ。本体なら、何の条件も付かずに読まれ、直後に抜けるもの（body は bg_wait_end が集めた区間番号）。
+function bg_wait_bounded(line, m0, kind, body, segs, seps, spos, a, z,   j, k, arr, steps, op, no) {
+  steps = bg_steps(line, segs, spos, a, z)
+  k = split(body, arr, " ")
+  for (j = 1; j <= k; j++) if (bg_counts(substr(line, spos[arr[j]], length(segs[arr[j]])), steps)) return 1
+  if (kind == "for") {
+    if (!index(substr(line, spos[a], length(segs[a])), "((")) return 1
+    return (split(substr(line, spos[a], length(segs[a])), arr, ";") == 3 && arr[2] ~ /[<>]|!=/ && bg_counts(arr[2], "@((" arr[3]))
+  }
+  op = (kind == "until") ? "||" : "&&"; no = (kind == "until") ? "&&|[[:space:]]-a[[:space:]]" : "[|][|]|[[:space:]]-o[[:space:]]"
+  k = 0
+  for (j = a; j < z; j++) {
+    if (j > a && segs[j] ~ /^[[:space:]]*do([[:space:]]|$)/) return (seps[j - 1] == ";" && k)
+    if ((j > a && seps[j - 1] != op) || substr(m0, spos[j], length(segs[j])) ~ no) return 0
+    if (bg_is_limit(substr(m0, spos[j], length(segs[j]))) && bg_counts(substr(line, spos[j], length(segs[j])), steps)) k = 1
+  }
+  return 0
+}
+# 繰り返しを抜ける区間か（`break` か、0 でない `exit`）。
+function bg_leaves(s) {
+  sub(/^[[:space:]]*then[[:space:]]+/, "", s)
+  return (s ~ /^[[:space:]]*break[[:space:]]*$/ || is_nonzero_exit_literal(s))
+}
+# 区間 i から始まる繰り返しが、上限つきで待つだけのものなら、閉じる `done` の区間番号を返す（違えば 0）。
+# mk は引用符の中だけを伏せた行、m0 は置換も伏せた行、m は bg_tokens を通した行（どれも line と同じ長さ）。
+function bg_wait_end(line, mk, m0, m, segs, seps, spos, i, n,   d, j, t, w, p, at, kind, body, in_body, ifs, k) {
+  if (segs[i] !~ /^[[:space:]]*(until|while|for)[[:space:]]/) return 0
+  d = 0; ifs = 0
+  for (j = i; j <= n; j++) {
+    t = segs[j]; w = ""
+    if (seps[j] == "&") return 0
+    while (w != "for" && match(t, /^[[:space:]]*(until|while|for|do|if|then|elif|else|!)[[:space:]]+/)) {
+      p = w; w = substr(t, 1, RLENGTH); gsub(/[[:space:]]/, "", w)
+      t = substr(t, RLENGTH + 1)
+      if (w == "do") in_body[d] = 1
+      if (w == "if") ifs++
+      if (w !~ /^(until|while|for)$/) continue
+      if (p ~ /^(until|while)$/) return 0
+      d++; at[d] = j; kind[d] = w; body[d] = ""; in_body[d] = 0
+    }
+    sub(/[[:space:]]+$/, "", t)
+    if (w == "for") {
+      if (t != "[[]]" && (t !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in([[:space:]]|$)/ || index(t, "|"))) return 0
+      continue
+    }
+    if (t ~ /^[[:space:]]*done$/) {
+      if (!bg_wait_bounded(line, m0, kind[d], body[d], segs, seps, spos, at[d], j)) return 0
+      if (--d > 0) continue
+      t = substr(m, spos[i], spos[j] - spos[i])
+      gsub(/[$][{][A-Za-z_][^(){}]*[}]/, "_", t); gsub(/[{][0-9]+[.][.][0-9]+[}]/, "_", t)
+      if (t ~ /[(){}]|<</ || substr(mk, spos[i], spos[j] - spos[i]) ~ /[<>]\(/) return 0
+      return bg_substs_wait(substr(line, spos[i], spos[j] - spos[i])) ? j : 0
+    }
+    if (t ~ /^[[:space:]]*fi$/) { ifs--; continue }
+    if (is_nonzero_exit_literal(t)) continue
+    if (!bg_is_wait(t)) return 0
+    if (!in_body[d] || ifs != (w == "if") || (seps[j - 1] != ";" && segs[j] !~ /^[[:space:]]*do[[:space:]]/) || !bg_is_limit(substr(m0, spos[j], length(segs[j])))) continue
+    # `[ "$n" -ge 60 ] && break` / `if [ "$n" -ge 60 ]; then echo timeout; exit 1; fi`
+    k = j + 1
+    if (w == "if") { if (seps[j] != ";" || segs[k] !~ /^[[:space:]]*then[[:space:]]/) continue; if (segs[k] ~ /^[[:space:]]*then[[:space:]]+(echo|printf)[[:space:]]/ && seps[k] == ";") k++ }
+    else if (seps[j] !~ /^(&&|[|][|])$/) continue
+    if (bg_leaves(segs[k])) body[d] = body[d] " " j
+  }
+  return 0
+}
+function bg_cut_waits(line, start,   mk, m0, m, segs, seps, spos, n, i, j, from, out) {
+  # 引用符の中の改行や行末の `\` でつないだ行は、つなぎ目が空白に変わっているので置き換えない。`$?` を読んだかは、
+  # 置き換えない行でも生の綴りで見る（後ろの行の繰り返しが、受けた変数を書き換えうる）
+  if (line != bg_line[start] || index(line, "$" SQ)) { if (line ~ /[$][{]?[?]/) bg_status_read = 1; return line }
+  mk = mask(line); m0 = strip_subst(mk); m = bg_tokens(m0)
+  n = split_segments(m, segs, seps, spos); from = 1; out = ""
+  for (i = 1; i <= n && !bg_status_read; i++) {
+    if (substr(line, spos[i], length(segs[i])) ~ /[$][{]?[?]/) bg_status_read = 1
+    else if ((j = bg_wait_end(line, mk, m0, m, segs, seps, spos, i, n)) > 0) {
+      out = out substr(line, from, spos[i] - from) " echo"
+      from = spos[j] + length(segs[j]); i = j
+    }
+  }
+  return out substr(line, from)
+}
 # 先読みの 1 論理行分を区間へ割って溜める。行の終わりは `;` と同じ区切りとして扱う。
-function bg_collect(line,   m, m1, segs, seps, spos, n, i, j, k, arr, w, at, raw) {
+function bg_collect(line, start,   m, m1, segs, seps, spos, n, i, j, k, arr, w, at, raw) {
+  line = bg_cut_waits(line, start)
   m = strip_subst(mask(line)); m1 = strip_subst(mask(line, 1))
   sub(/[[:space:]]*;[[:space:]]*$/, "", m)
   w = m; gsub(/[$][{][^}]*[}]/, "_", w)
@@ -1140,7 +1331,7 @@ function bg_propagates(   i, j, v, cap, re, unk) {
 # 背景実行の 1 単位: 先読みで bg_body_ok を決めてから、溜めた行を従来の走査へ流す。
 function bg_run(   i) {
   if (bg_ln == 0) return
-  bg_n = 0; bg_unsure = 0; bg_body_ok = 0; bg_peek = 1
+  bg_n = 0; bg_unsure = 0; bg_status_read = 0; bg_body_ok = 0; bg_peek = 1
   for (i = 1; i <= bg_ln; i++) feed(bg_line[i], i)
   unit_close(); bg_peek = 0
   bg_body_ok = bg_propagates()
@@ -1148,7 +1339,7 @@ function bg_run(   i) {
   unit_close(); bg_ln = 0; bg_body_ok = 0
 }
 function analyze(line, start,   m, m1, k, arr, segs, seps, spos, n0, i, hit, swallowed, blk_before, if_before, non_exit_consume, seg1_i, w_i, re_g) {
-  if (bg_peek) { bg_collect(line); return }
+  if (bg_peek) { bg_collect(line, start); return }
   if (index(line, "PIPESTATUS") && mask(line, 1) ~ /\$\{?PIPESTATUS/) print start ":pipestatus:" line
   # 背景実行の起動判定がコマンド置換の代入を見分けるため（is_gate_launch）。伏せた版では `$(` と
   # 二重引用符の中のバッククォートが消えるので生の行で見る（単一引用符の中も数える過大近似 =

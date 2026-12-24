@@ -86,3 +86,38 @@ fire-3322-indirect-overwrite.txt	gate-exit-dropped	zero	declare -n ref=rc
 fire-3322-tee-alone.txt	gate-exit-dropped	zero	tee /tmp/report.log < /missing/report
 fire-3322-printf-variable-name.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; printf -v "$target" 0; exit $rc
 fire-3322-export-variable-name.txt	gate-exit-swallowed	zero	rc=$?; zorblax --stat; export "$target=0"; exit $rc
+fire-3340-exit-zero.txt	gate-exit-swallowed	zero	n=0; until [ -e /tmp/ok ] || [ "$n" -ge 60 ]; do sleep 5; n=$((n+1)); done; npm test > /tmp/t.log 2>&1; rc=$?; exit 0
+fire-3340-no-exit.txt	gate-exit-swallowed	zero	n=0; until [ -e /tmp/ok ] || [ "$n" -ge 60 ]; do sleep 5; n=$((n+1)); done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"
+fire-3340-gate-in-condition.txt	gate-exit-swallowed	zero	n=0; until npm run lint || [ "$n" -ge 3 ]; do sleep 5; n=$((n+1)); done; bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-body.txt	gate-exit-swallowed	zero	for i in 1 2 3; do npm run lint; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-nested-if.txt	gate-exit-swallowed	zero	for i in 1 2 3; do if npm run lint; then break; fi; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-exit-zero-in-body.txt	gate-exit-swallowed	zero	for i in 1 2 3; do [ -e /tmp/ok ] && exit 0; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-subst.txt	gate-exit-swallowed	zero	for i in 1 2 3; do x="$(npm run lint)"; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-list.txt	gate-exit-swallowed	zero	for i in $(npm run lint); do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-apostrophes.txt	gate-exit-swallowed	zero	for i in 1 2 3; do x="it's $(npm run lint)'s"; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-backtick.txt	gate-exit-swallowed	zero	for i in 1 2 3; do echo "`npm run lint`"; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-process-subst.txt	gate-exit-swallowed	zero	for i in 1 2 3; do cat < <(npm run lint); sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-awk.txt	gate-exit-swallowed	zero	for i in 1 2 3; do awk 'BEGIN { system("npm run lint") }'; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-heredoc.txt	gate-exit-swallowed	zero	for i in 1 2 3; do cat <<EOF; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-wait-before-capture.txt	gate-exit-swallowed	same	bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; n=0; until [ -e /tmp/ok ] || [ "$n" -ge 60 ]; do sleep 5; n=$((n+1)); done; rc=$?; exit $rc
+fire-3340-overwrite-in-wait.txt	gate-exit-swallowed	zero	date; npm test > /tmp/t.log 2>&1; rc=$?; for i in 1 2 3; do rc=0; sleep 5; done; exit $rc
+fire-3340-gate-after-for-do.txt	gate-exit-swallowed	zero	for ((i=0; i<3; i++)) do bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/a.log 2>&1 && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-trap-after-for-do.txt	gate-exit-swallowed	zero	for ((i=0; i<3; i++)) do trap 'exit 0' EXIT; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-by-path.txt	gate-exit-swallowed	zero	for i in 1 2 3; do script/test && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-after-append.txt	gate-exit-swallowed	zero	for i in 1 2 3; do L+=x npm run lint; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-after-quoted-paren.txt	gate-exit-swallowed	zero	for i in 1 2 3; do x=$(echo ")"; npm run lint); sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-joined-line.txt	gate-exit-swallowed	zero	for i in 1 2 3; do x="$(date npm run lint)"; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-awk-pipe.txt	gate-exit-swallowed	zero	for i in 1 2 3; do awk 'BEGIN { print "x" | "npm run lint" }'; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-in-function.txt	gate-exit-swallowed	zero	for i in 1 2 3; do date () ( npm run lint ); date; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-after-double-bracket.txt	gate-exit-swallowed	zero	for i in 1 2 3; do if [[ $i -lt 5 ]] npm run lint; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-between-brackets.txt	gate-exit-swallowed	zero	for i in 1 2 3; do echo [[ && npm run lint && echo ]]; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-gate-after-argument-if.txt	gate-exit-swallowed	zero	for i in 1 2 3; do echo if [[ && npm run lint && echo ]]; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-overwrite-after-ansi-quote.txt	gate-exit-swallowed	zero	date; npm test > /tmp/t.log 2>&1; rc=$?; echo $'done'
+fire-3340-unbounded-while.txt	gate-exit-swallowed	zero	while [ ! -e /tmp/ok ]; do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-while-break.txt	gate-exit-swallowed	zero	while :; do [ -e /tmp/ok ] && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-for.txt	gate-exit-swallowed	zero	for ((i=0;;i++)); do [ -e /tmp/ok ] && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-no-count.txt	gate-exit-swallowed	zero	n=0; while [ ! -e /tmp/ok ] && [ "$n" -lt 60 ]; do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-both-needed.txt	gate-exit-swallowed	zero	n=0; while [ ! -e /tmp/ok ] || [ "$n" -lt 60 ]; do sleep 5; n=$((n+1)); done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-limit-after-and.txt	gate-exit-swallowed	zero	n=0; while :; do n=$((n+1)); [ -e /tmp/ok ] && [ "$n" -ge 60 ] && break; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-other-variable.txt	gate-exit-swallowed	zero	j=0; for ((i=0; j<60; i++)); do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
+fire-3340-unbounded-echo-count.txt	gate-exit-swallowed	zero	n=0; while [ ! -e /tmp/ok ] && [ "$n" -lt 60 ]; do sleep 5; echo "n++"; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

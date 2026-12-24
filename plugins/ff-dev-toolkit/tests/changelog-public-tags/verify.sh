@@ -79,7 +79,7 @@
 #   候補を順に試し、from または to に存在する最初の path を採用する。
 #
 # ── ネットワーク依存（suite 全体 skip の分岐は下記 1 箇所だけ）────────────────
-# 公開リポジトリへの到達を git ls-remote で 1 回だけ試み、失敗時は標準エラー出力の
+# 公開リポジトリへの到達を git ls-remote で試み（やり直しは下記）、失敗時は標準エラー出力の
 # 内容で「接続不可（DNS・タイムアウト等）」と「それ以外（リポジトリ削除・認証失敗・
 # プロトコルエラー等）」を分類する:
 #   - 接続不可と判定できた場合のみ suite 全体を ○ skip する（run-all.sh の契約:
@@ -94,6 +94,10 @@
 #     規則の変更などネットワーク要因ではない異常の検出）
 #   第 2 部の tag fetch は**この到達判定の後**に走るため、そこでの失敗はもう
 #   「ネットワーク不達」ではない = fail に倒す（skip 判定を二重に持たない）。
+#   ls-remote も tag fetch も、転送の停滞か切断で失敗した回だけは 1 回やり直す。
+#   2 回目の失敗は、上の分類のとおりに扱う。転送の途中で切れた失敗は、相手へ届いて
+#   いるので「接続不可」に数えない（2 回とも停滞・切断なら fail）。認証の失敗・
+#   タグの不在・HTTP のエラー応答は、やり直さずに fail にする。
 #   注意: リポジトリの改名（例: dev-toolkit → ff-dev-toolkit のような URL
 #   変更）は GitHub 側のリダイレクトが効くため、この検査だけでは検出できない
 #   既知の限界。
@@ -140,6 +144,8 @@
 #                                      （ローカルパスも可。tests/changelog-public-tags-selftest/
 #                                      が bare リポジトリ fixture で本 suite 自体を検証する）
 #
+# 空振り検出: 転送の停滞・切断の文言がどれも当たらない形（TRANSFER_CUT_RE を一致しない語にする）を与えると、やり直さずに一覧の取得と第 2 部の帰属検査が赤になる（対の selftest の 26 検査が赤。2026-12-24 実測）。
+#
 # run-all-required: no — 公開リポジトリへのネットワーク到達に依存する。到達不能は環境の外側の事情なので必須の赤にしない
 set -euo pipefail
 
@@ -169,13 +175,32 @@ fi
 
 command -v git >/dev/null 2>&1 || { echo "✗ git が必要です" >&2; exit 1; }
 
+# ---- 転送の停滞・切断の見分け（ls-remote と tag fetch が、1 回だけやり直すかを決める） ---
+# 転送の停滞（curl 28）と切断（curl 16 / 18 / 56 / 92）の文言。curl の番号は、本体の転送で切れた回にだけ付く。
+# 応答の頭で切れた回は番号が付かないので、curl の文も並べる。認証の失敗・HTTP 4xx / 5xx（curl 22）・
+# タグの不在の文言は、どれにも当たらない（git 2.54.0 と手元の HTTP/1.1・HTTPS・HTTP/2 のサーバーで実測。
+# 古い curl の文 transfer closed with だけは未実測）。文言が利用者の言語に変わらないように、git は LC_ALL=C で起動する。
+TRANSFER_CUT_RE='curl (16|18|28|56|92) |Operation too slow|end of response with [0-9]+ bytes missing|transfer closed with |Transferred a partial file|Connection reset by peer|Error in the HTTP2 framing layer|HTTP/2 stream [0-9]+ was not closed cleanly'
+is_transfer_cut() { printf '%s\n' "$1" | grep -E -- "$TRANSFER_CUT_RE" >/dev/null; }
+cut_in_transfer() { # $1=何を取っていたか $2=git の出力。停滞か切断なら知らせを出して 0
+  is_transfer_cut "$2" || return 1
+  echo "  · ${1}が転送の途中で止まったか切れたため、1 回だけやり直します: $(printf '%s' "$2" | head -c 200 | tr '\n' ' ')"
+}
+
 # ---- 公開タグの取得（接続不可のみ suite 丸ごと skip、それ以外は fail） ----------
 # 統合前は第 1 部（ls-remote）と第 2 部（fetch）が同じ分類 grep を各自持っていた。
 # 到達判定はここ 1 箇所だけにし、以降のネットワーク失敗は fail に倒す。
-if ! RAW_TAGS="$(GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git \
+for LS_TRY in 1 2; do
+  LS_RC=0
+  RAW_TAGS="$(LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git \
     -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
-    ls-remote --refs --tags "$REMOTE_URL" 2>&1)"; then
-  if printf '%s' "$RAW_TAGS" | grep -iE \
+    ls-remote --refs --tags "$REMOTE_URL" 2>&1)" || LS_RC=$?
+  if [[ "$LS_RC" -eq 0 || "$LS_TRY" -eq 2 ]]; then break; fi
+  cut_in_transfer "タグの一覧の取得" "$RAW_TAGS" || break
+done
+if [[ "$LS_RC" -ne 0 ]]; then
+  # curl 56 の Operation timed out のように、切断と接続不可の両方の文言に当たる失敗は、切断として fail に倒す
+  if ! is_transfer_cut "$RAW_TAGS" && printf '%s' "$RAW_TAGS" | grep -iE \
       'could not resolve host|could not connect to server|connection (timed out|refused)|network is unreachable|operation timed out|empty reply from server|ssl connect error|failed to connect' >/dev/null; then
     echo "○ skip: 公開リポジトリ ($REMOTE_URL) へのネットワーク到達に失敗したためスキップ（本 suite の検査は1件も実行されていません）"
     echo "  詳細: $(printf '%s' "$RAW_TAGS" | head -c 300 | tr '\n' ' ')"
@@ -481,23 +506,27 @@ attribution_part() {
     return 0
   fi
 
-  local BARE="$TMP/tags.git"
-  git init --bare -q "$BARE"
+  # やり直す回は置き場を作り直す（途中まで届いた物を持ち越さない）
+  local BARE FETCH_ERR FETCH_RC FETCH_TRY
+  for FETCH_TRY in 1 2; do
+    BARE="$TMP/tags-${FETCH_TRY}.git"
+    git init --bare -q "$BARE"
+    set +e
+    FETCH_ERR="$(
+      LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git -C "$BARE" \
+        -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
+        fetch --depth 1 "$REMOTE_URL" \
+        "refs/tags/v${FROM_TAG}:refs/tags/v${FROM_TAG}" \
+        "refs/tags/v${TO_TAG}:refs/tags/v${TO_TAG}" 2>&1
+    )"
+    FETCH_RC=$?
+    set -e
+    if [[ "$FETCH_RC" -eq 0 || "$FETCH_TRY" -eq 2 ]]; then break; fi
+    cut_in_transfer "タグの中身の取得" "$FETCH_ERR" || break
+  done
 
-  local FETCH_ERR FETCH_RC
-  set +e
-  FETCH_ERR="$(
-    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git -C "$BARE" \
-      -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
-      fetch --depth 1 "$REMOTE_URL" \
-      "refs/tags/v${FROM_TAG}:refs/tags/v${FROM_TAG}" \
-      "refs/tags/v${TO_TAG}:refs/tags/v${TO_TAG}" 2>&1
-  )"
-  FETCH_RC=$?
-  set -e
-
-  # 到達判定は冒頭の ls-remote で済んでいる。ここまで来て失敗するのは
-  # 「到達できるのにタグが取れない」= ネットワーク要因ではない異常なので fail に倒す。
+  # 到達判定は冒頭の ls-remote で済んでいる。転送の停滞と切断は上で 1 回やり直した。
+  # それでも取れない回は fail に倒す（skip にしない）。
   if [[ "$FETCH_RC" -ne 0 ]]; then
     bad "帰属検査: タグ v${FROM_TAG} / v${TO_TAG} の取得に失敗しました（${REMOTE_URL}）: $(printf '%s' "$FETCH_ERR" | head -c 300 | tr '\n' ' ')"
     return 0

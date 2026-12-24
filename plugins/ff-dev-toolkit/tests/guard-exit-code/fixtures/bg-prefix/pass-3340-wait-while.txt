@@ -1,0 +1,1 @@
+n=0; while pgrep -f tests/run-all.sh >/dev/null && [ "$n" -lt 60 ]; do sleep 30; n=$((n+1)); done; bash plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

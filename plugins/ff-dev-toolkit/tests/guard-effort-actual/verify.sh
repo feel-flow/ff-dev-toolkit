@@ -27,6 +27,7 @@
 # tool_input の欠落 / 型違い）を素通しではなく理由付きの systemMessage にすること・hooks.json の MCP matcher を
 # Claude Code と同じアンカー無し正規表現として照合すること（tests/lib/github-mcp-fixture.sh）。
 # 空振り検出: MCP の振り分け（`*mcp__*` の case）を無効にすると MCP 入力が素通しへ倒れて 18 件が赤（2026-10-19 実測）。gh 不在の理由出しを無音の exit へ変えると AC4 が、Issue を読めなかった理由出しを無音にすると 1 件が、判定表にないツール名の理由出しを無音にすると 2 件が赤（2026-10-18 実測）。
+# 空振り検出: 「jq を 1 度も起動しない」4 件は cwd を / に固定し、落ちる理由の語（gh / merge）が入力全体に無いことを先に確かめる（Issue `#3312`）。前置フィルタの `*gh*` を常に通す変異で git merge の 1 件、`*merge*` を常に通す変異で gh pr view の 1 件、cwd の固定を外して TMPDIR に gh を含める変異で前提の 1 件、入力を記録しない変異で 4 件が赤。TMPDIR に gh・merge を含めた対照は全 224 件 pass（修正前は gh を含む TMPDIR で 1 件赤。2026-12-24 macOS / Bash 3.2 実測）。
 #
 # run-all-required: no — jq 不在での skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側）
 set -euo pipefail
@@ -443,6 +444,7 @@ RC=0
 DECISION=""
 REASON=""
 HOOK_CWD=""
+HOOK_INPUT=""
 
 run_hook() { # <command> [extra_env ...]
   local cmd="$1"
@@ -450,6 +452,7 @@ run_hook() { # <command> [extra_env ...]
   local json
   json="$(jq -n --arg c "$cmd" --arg d "${HOOK_CWD:-$TEST_TMP}" \
     '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, hook_event_name: "PreToolUse"}')"
+  HOOK_INPUT="$json"
   : > "$STUB_DIR/gh-calls.log"
   : > "$STUB_DIR/jq-calls.log"
   : > "$STUB_DIR/awk-calls.log"
@@ -491,7 +494,18 @@ assert_no_issue_call() { # <label>
   fi
 }
 
-assert_no_jq_call() { # <label>
+# 前置フィルタは cwd も含む入力全体を見るので、落ちる理由の語（gh / merge）が入力のどこにも無いことを
+# 先に確かめる。一時ディレクトリ名の乱数や TMPDIR に偶然その語が入ると、hook が正しくても jq が
+# 起動する（Issue `#3312`）。
+assert_no_jq_call() { # <入力に無いはずの語> <label>
+  local needle="$1"
+  shift
+  case "$HOOK_INPUT" in
+    '' | *"$needle"*)
+      bad "$1: 試験の前提が崩れている（hook の入力が空か、入力に ${needle} がある）: [${HOOK_INPUT}]"
+      return 0
+      ;;
+  esac
   if [ ! -s "$STUB_DIR/jq-calls.log" ]; then
     ok "$1"
   else
@@ -618,22 +632,24 @@ run_hook "gh pr merge 57 --squash" FF_EFFORT_ACTUAL_GUARD_MAX_ISSUES=abc
 assert_fire "数値でない上限は既定へ正規化する"
 
 echo "guard-effort-actual: AC4（マージと無関係な Bash は判定処理へ入らない）"
+# 既定の cwd（一時ディレクトリ）は名前に gh / merge を含みうるので、含みようのない / を渡す
+HOOK_CWD="/"
 run_hook "git status"
 assert_pass "AC4: git status は素通りする"
 assert_no_gh_call "AC4: git status では gh を 1 度も呼ばない"
-assert_no_jq_call "AC4: git status では jq を 1 度も起動しない（前置フィルタで落ちている）"
+assert_no_jq_call merge "AC4: git status では jq を 1 度も起動しない（前置フィルタで落ちている）"
 assert_no_awk_call "AC4: git status では awk を 1 度も起動しない"
 run_hook "npm test"
 assert_pass "AC4: npm test は素通りする"
 assert_no_gh_call "AC4: npm test では gh を 1 度も呼ばない"
-assert_no_jq_call "AC4: npm test では jq を 1 度も起動しない"
+assert_no_jq_call merge "AC4: npm test では jq を 1 度も起動しない"
 run_hook "git merge develop"
 assert_pass "git merge（gh でない）は素通りする"
 assert_no_gh_call "git merge では gh を 1 度も呼ばない"
-assert_no_jq_call "git merge では jq を 1 度も起動しない（gh を含まない入力で落ちている）"
+assert_no_jq_call gh "git merge では jq を 1 度も起動しない（gh を含まない入力で落ちている）"
 run_hook "gh pr view 42 --json body"
 assert_pass "gh pr merge でない gh サブコマンドは素通りする"
-assert_no_jq_call "gh pr view では jq を 1 度も起動しない（merge を含まない入力で落ちている）"
+assert_no_jq_call merge "gh pr view では jq を 1 度も起動しない（merge を含まない入力で落ちている）"
 # 入力（cwd）に merge / gh が現れてもコマンドが対象外なら、トークン解析（awk）まで進まない
 HOOK_CWD="$TEST_TMP/merge-workspace"
 mkdir -p "$HOOK_CWD"

@@ -1,0 +1,1 @@
+j=0; for ((i=0; j<60; i++)); do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

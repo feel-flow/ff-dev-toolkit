@@ -57,7 +57,7 @@ fi
 | `ff-effort` ブロックを持つ Issue がこのセッションでマージされた、または前回の集計から `ff-effort` 付き Issue が増えた | [references/effort.md](references/effort.md) | 乖離の記録帯・集計 |
 | SSOT リポジトリで実行する（旧版が起票した `[observation]` Issue の残件は同ファイル手順 1 の検索で確かめる） | [references/legacy-intake.md](references/legacy-intake.md) | 旧経路の取り込み |
 | hook を変更する・自動発火の挙動を確かめる・入れ子の非対話起動を組む | [references/auto-trigger.md](references/auto-trigger.md) | 自動発火規則 |
-| 台帳記録・knowledge 保留の回収・base 先行・Count の確認 | [references/ledger.md](references/ledger.md) | 照合・保留合流・送信・Count・時間損失 |
+| 台帳記録・ツールキット自体の観測の記録先・knowledge 保留の回収・base 先行・Count の確認 | [references/ledger.md](references/ledger.md) | 照合・保留合流・送信・Count・時間損失 |
 
 ## ask / off モード（保険）
 
@@ -104,6 +104,8 @@ printenv RETROSPECTIVE_MODE
 ## 観測の記録 — 観測台帳（起票の前段バッファ）
 
 実測（Problem / Keep）は直接起票せず、まず**観測台帳**へ記録する。台帳は**作業中のリポジトリ**の `docs/08-knowledge/OBSERVATIONS.md`。
+
+**ツールキット自体の観測は記録先を先に決める。** 直す先が ff-dev-toolkit の配布物（スキル・hook・同梱スクリプト・docs-template）にある観測が 1 件でもある回は、下の照合・記録手順 0 より先に [references/ledger.md](references/ledger.md#ツールキット自体の観測)「ツールキット自体の観測」を行う。開発元へ書き込める環境ではその観測を開発元の台帳へ**だけ**記録し、書き込めない環境では従来どおり作業中のリポジトリの台帳へ記録する。
 
 ### 台帳は引く store でもある（読み出し経路）
 

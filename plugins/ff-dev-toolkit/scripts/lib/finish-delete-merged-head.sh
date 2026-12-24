@@ -60,6 +60,11 @@ ff_protect_branch_prepare() {
         echo "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンに前後の空白があります: '${item}' — ブランチ名は空白も含めて照合されるため、この指定は意図どおり保護しません" >&2
         return 2
         ;;
+      *[$' \t\n\r\v\f']*)
+        # ブランチ名に使えない ASCII の空白だけを拒む（全角の空白は使えるので [[:space:]] にしない）
+        echo "FF_MERGE_CLEANUP_PROTECT_BRANCHES のパターンの途中に空白があります: '${item}' — 区切りは ':' です（例: 'release/*:lts/*'）。空白で区切ると全体が 1 つのパターンになり、release/* も含めて何も保護しません" >&2
+        return 2
+        ;;
       *\[*|*\]*)
         echo "FF_MERGE_CLEANUP_PROTECT_BRANCHES に文字クラス（[...]）を含むパターンがあります: '${item}' — 文字クラスは ':' 区切りと衝突して黙って分断されるため未対応です。プレフィックス glob（release/* など）を使ってください" >&2
         return 2

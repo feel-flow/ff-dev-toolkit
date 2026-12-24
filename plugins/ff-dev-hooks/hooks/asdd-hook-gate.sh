@@ -79,6 +79,22 @@
 #
 # The rc 1 path (this helper) and the rc 2 path (asdd-feature.mjs) print a
 # diagnostic to stderr; an unexpected node failure ("anything else") does not.
+# ff_drop_cr <変数名>: その変数の値から CR を消す（Windows の jq.exe は改行を \r\n で出す。Issue `#2017`）。
+# ${v//$'\r'/} は使わない。bash 3.2 は一致のたびに残りの全体を調べ直すので、CRLF の 64 KB で hook の制限時間を
+# 超える（Issue `#3315`）。区切り文字での分割と結合は長さに比例し、結果は同じ。値ではなく変数名で受けるのは、
+# この関数が無い構成でも値がそのまま残るようにするため（空になると、ガードは黙って素通りする）。
+ff_drop_cr() {
+  case "${!1}" in *$'\r'*) ;; *) return 0 ;; esac
+  local _ff_cr_name="$1" _ff_cr_noglob=0 IFS=$'\r'
+  case "$-" in *f*) _ff_cr_noglob=1 ;; esac
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- ${!1}
+  [ "$_ff_cr_noglob" -eq 1 ] || set +f
+  IFS=''
+  printf -v "$_ff_cr_name" '%s' "$*"
+}
+
 asdd_hook_enabled() {
   local feature="$1" root="${PWD}" parent gate base
   while :; do

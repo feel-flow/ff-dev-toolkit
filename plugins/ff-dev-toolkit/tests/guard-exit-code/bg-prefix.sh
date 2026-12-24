@@ -32,6 +32,12 @@
 # 条件つきの exit・背景化・引用符や変数で綴ったゲートなど）で、名指す行は従来どおり（知らない語が前にあれば、その行を名指すことがある）。
 # 1 語ずつの組み合わせは prefix-invariance.sh の PU / PN が持つ。
 #
+# Issue `#3340`: 上限つきで待つ繰り返しとゲートを 1 行に書いた本文（pass-3340-*.txt）は、`done` の後で改行した形と同じく
+# 止めない。fire-3340-*.txt は、繰り返しの条件・本体・置換の中にゲートがある形（`for ((…)) do` の直後・`script/test`・
+# 引用符の中の括弧の後ろ・`echo if [[ && <検査>`・awk のパイプなど）、本体で 0 を返して終わる形、ゲートと `rc=$?` の間に置いた形、受けた後に本体が
+# rc を書き換える形、末尾が `exit 0` / exit 無しの形と、上限の無い待ち（fire-3340-unbounded-*.txt）で、どれも修正前の
+# 検出器と同じタグ・同じ行で止める。上限の無い `until` を hook が止め続けることは BU が見る。
+#
 # 空振り検出: fixture の集合が空（ディレクトリが無い・pass が 11 件未満・expect.tsv の行が fire-*.txt の
 # 数と合わない）なら赤。OBS 4 件と Count 4 の 2 本が pass の集合に無ければ赤。
 # 変異検出（2026-11-07 Windows Git Bash 再実測。Issue `#2683` の fixture を含む）: 検出器を Issue `#2672` の
@@ -170,7 +176,7 @@ if [ "$FIRE_N" -gt 0 ] && [ "$FIRE_N" = "$EXPECT_N" ]; then
 else
   bad "fire の fixture（${FIRE_N} 件）と expect.tsv の行（${EXPECT_N:-0} 件）が合わない"
 fi
-for want in pass-obs460- pass-obs468- pass-obs475- pass-obs484- pass-obs475-bare-cd.txt pass-obs475-ff-root-assign.txt pass-prep-or-exit-build-e2e.txt pass-failfast-brace-echo.txt pass-prep-if-then-or-exit.txt pass-prep-heredoc-python.txt pass-post-rc-grep-pipe.txt; do
+for want in pass-obs460- pass-obs468- pass-obs475- pass-obs484- pass-obs475-bare-cd.txt pass-obs475-ff-root-assign.txt pass-prep-or-exit-build-e2e.txt pass-failfast-brace-echo.txt pass-prep-if-then-or-exit.txt pass-prep-heredoc-python.txt pass-post-rc-grep-pipe.txt pass-3340-wait-until.txt pass-3340-wait-while.txt pass-3340-wait-for.txt; do
   # bash 3.2 の set -u は空配列の展開を unbound として落とすので、空なら空文字列へ展開する
   case " ${PASS_FILES[*]+"${PASS_FILES[*]}"} " in
     *"/$want"*) ok "pass の集合に $want がある" ;;
@@ -247,6 +253,21 @@ $BG_TAIL"
 declared_expect "引用符の中の宣言は、先に名前の似た語があっても見つける" "npm run lint" \
   'gate-exit-dropped	bash -c "npm run lint:list && npm run lint"' "bash -c \"npm run lint:list && npm run lint\"
 $BG_TAIL"
+WAIT_CURL='for i in 1 2 3; do curl -fsS https://example.com && break; sleep 5; done; npm test > /tmp/test.log 2>&1; rc=$?; exit $rc'
+declared_expect "待つ語の curl を使う繰り返しは、宣言が無ければ止めない" "" "" "$WAIT_CURL"
+declared_expect "同じ curl を宣言すると、待つ繰り返しの中でも止める" "curl -fsS" "gate-exit-swallowed	$WAIT_CURL" "$WAIT_CURL"
+
+echo "bg-prefix: BU — 上限の無い待ちは、終了コードを返す本文でも止める"
+printf '%s\n' 'until [ -e /tmp/ok ]; do sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc' >"$TEST_TMP/unbounded.txt"
+run_bg_on "$TARGET" "$TEST_TMP/unbounded.txt"
+case "$DECISION:$REASON" in
+  deny:*背景実行の待ちに上限がありません*) ok "上限の無い until を、待ちの上限の判定で止める" ;;
+  *) bad "上限の無い until の判定が違う: decision=[$DECISION] tag=[$HOOK_TAG] line=[$HOOK_LINE]" ;;
+esac
+case "$(scan_first "$TEST_TMP/unbounded.txt" bg)" in
+  gate-exit-swallowed*) ok "同じ本文は、終了コードの判定でも従来どおり止める（上限の無い繰り返しは置き換えない）" ;;
+  *) bad "上限の無い until の本文を、終了コードの判定が止めなくなった" ;;
+esac
 
 echo "bg-prefix: BM — 背景実行の判定を元に戻す変異で赤になる"
 make_tree() { # <dir>
@@ -504,12 +525,12 @@ bm_2907_expect bm33 'index($0, "if (skip_other_launch && is_log_summary_seg(s)) 
   "pass-post-rc-grep-pipe.txt" "" \
   "rc 保持中のログ要約スキップを無効にすると、grep | grep -v | tail の 1 件だけが deny へ倒れる"
 # BM34〜BM58: 先読み（bg_propagates。Issue `#3322`）の条件を外す（BM43 は言い切れない構文をまとめて外す）。検出器の判定を直接見て、
-# pass-3322-* と fire-*（全件）の反転の集合を照合する（hook と検出器の一致は BP / BF が見ている）
+# pass-3322-*・pass-3340-* と fire-*（全件）の反転の集合を照合する（hook と検出器の一致は BP / BF が見ている）
 peek_expect() { # <名> <変異の awk> <期待する反転> <成立時の説明>
   local det="$TEST_TMP/$1.sh" f n v got="" rc
   awk "$2" "$DETECTOR" >"$det"
   if cmp -s "$DETECTOR" "$det"; then bad "変異 $1 が当たっていない（検出器の対象の行が awk に一致しない）"; return 0; fi
-  for f in "$FIXTURES"/pass-3322-*.txt "$FIXTURES"/fire-*.txt; do
+  for f in "$FIXTURES"/pass-3322-*.txt "$FIXTURES"/pass-3340-*.txt "$FIXTURES"/fire-*.txt; do
     n="${f##*/}"; n="${n%.txt}"
     rc=0
     v="$(
@@ -527,8 +548,8 @@ peek_expect() { # <名> <変異の awk> <期待する反転> <成立時の説明
   if [ "${got# }" = "$3" ]; then ok "$1: $4"; else bad "$1: 反転した集合が違う: [${got# }]（期待 [$3]）"; fi
 }
 peek_expect bm34 '$0 == "  bg_body_ok = bg_propagates()" { print "  bg_body_ok = 0"; next } { print }' \
-  "pass-3322-failfast-build pass-3322-rc-init pass-3322-real-oneline pass-3322-script-heredoc pass-3322-tee-script pass-3322-truncate-log pass-3322-unlogged-check-after pass-3322-unlogged-check pass-3322-unlogged-gate pass-3322-wrapped-gate" \
-  "先読みを切ると、知らない語を前後に置いた pass 10 件がすべて deny へ倒れる"
+  "pass-3322-failfast-build pass-3322-rc-init pass-3322-real-oneline pass-3322-script-heredoc pass-3322-tee-script pass-3322-truncate-log pass-3322-unlogged-check-after pass-3322-unlogged-check pass-3322-unlogged-gate pass-3322-wrapped-gate pass-3340-wait-brace-range pass-3340-wait-double-bracket pass-3340-wait-for pass-3340-wait-load pass-3340-wait-true-limit pass-3340-wait-unknown-word pass-3340-wait-until pass-3340-wait-while" \
+  "先読みを切ると、知らない語を前後に置いた pass 10 件と、待つ繰り返しを 1 行に書いた pass 8 件がすべて deny へ倒れる"
 peek_expect bm35 'index($0, "    if (bg_hides_gate(bg_raw[i], bg_seg[i])) return 0") { next } { print }' \
   "fire-3322-echo-to-runner fire-3322-quoted-redirect fire-3322-quoted-tee fire-3322-subst-gate" \
   "引用符と置換の中を見ないと、名簿のゲート・ファイルへの出力・tee を隠した 4 件が素通しになる（素のバッククォートは伏せられないので BM36 の規則でも止まる）"
@@ -542,8 +563,8 @@ peek_expect bm38 'index($0, "  return (index(t, \"<<\") > 0 || bg_file_redirs(t)
   "fire-3322-heredoc-pipe fire-heredoc-check-no-redir" \
   "heredoc を入力に取る起動を見逃すと、その 2 件だけが素通しになる"
 peek_expect bm39 'index($0, "    if (bg_sep[j] != \";\" || bg_seg1[j + 1] !~ re) return 0") { sub(/return 0$/, "continue"); print; next } { print }' \
-  "fire-3322-file-like-fd fire-3322-gate-in-variable fire-3322-heredoc-run-after-capture fire-3322-tee-alone fire-3322-two-logged-gates fire-3322-wrapped-gate-lost fire-heredoc-check-no-redir fire-named-gate-overwritten fire-post-rc-second-gate fire-review-build-after-test fire-review-sed-after-test" \
-  "直後に V で受けていない起動を見逃すと、別の検査の終了コードを落とした 11 件が素通しになる"
+  "fire-3322-file-like-fd fire-3322-gate-in-variable fire-3322-heredoc-run-after-capture fire-3322-tee-alone fire-3322-two-logged-gates fire-3322-wrapped-gate-lost fire-3340-wait-before-capture fire-heredoc-check-no-redir fire-named-gate-overwritten fire-post-rc-second-gate fire-review-build-after-test fire-review-sed-after-test" \
+  "直後に V で受けていない起動を見逃すと、別の検査の終了コードを落とした 12 件が素通しになる"
 peek_expect bm40 'index($0, "    if (j > 1 && bg_sep[j - 1] == \"||\") return 0") { next } { print }' \
   "fire-3322-skipped-by-or fire-review-capture-after-cd" \
   "|| の右辺のゲートを許すと、走らないことがある 2 件だけが素通しになる"
@@ -554,8 +575,8 @@ peek_expect bm42 'index($0, "    if (j ~ (\"(^|[^A-Za-z0-9_])\" v ") { next } { 
   "fire-3322-expansion-overwrite fire-3322-indirect-overwrite fire-3322-pipe-to-read fire-3322-printf-n-overwrite" \
   "V の名前が出てくる書き換えを見ないと、printf の %n・パイプの先の read・展開での代入・名前の参照の 4 件だけが素通しになる（read と printf -v は BM58 の規則でも止まる）"
 peek_expect bm43 'index($0, "  if (bg_unsure) return 0") { next } { print }' \
-  "fire-3322-capture-in-if fire-3322-capture-in-subshell fire-3322-exec-after-capture fire-3322-quoted-exit-zero fire-review6-bang fire-review7-exit-trap" \
-  "字面から言い切れない構文を見ないと、BM47・BM48・BM55 の 6 件がまとめて素通しになる（背景化は BM39 の規則でも止まる）"
+  "fire-3322-capture-in-if fire-3322-capture-in-subshell fire-3322-exec-after-capture fire-3322-quoted-exit-zero fire-3340-gate-after-append fire-3340-gate-after-argument-if fire-3340-gate-after-double-bracket fire-3340-gate-after-quoted-paren fire-3340-gate-between-brackets fire-3340-gate-by-path fire-3340-gate-in-apostrophes fire-3340-gate-in-awk-pipe fire-3340-gate-in-awk fire-3340-gate-in-backtick fire-3340-gate-in-body fire-3340-gate-in-condition fire-3340-gate-in-function fire-3340-gate-in-joined-line fire-3340-gate-in-list fire-3340-gate-in-nested-if fire-3340-gate-in-process-subst fire-3340-gate-in-subst fire-3340-trap-after-for-do fire-3340-unbounded-both-needed fire-3340-unbounded-echo-count fire-3340-unbounded-for fire-3340-unbounded-limit-after-and fire-3340-unbounded-no-count fire-3340-unbounded-other-variable fire-3340-unbounded-while-break fire-3340-unbounded-while fire-review6-bang fire-review7-exit-trap" \
+  "字面から言い切れない構文を見ないと、BM47・BM48・BM55 の対象を含む 33 件がまとめて素通しになる（背景化は BM39 の規則でも止まる）"
 peek_expect bm44 'index($0, "exit([[:space:]]|$)/ && !(i > 1") { next } { print }' \
   "fire-3322-or-exit-zero fire-prep-or-exit0" \
   "途中で 0 を返す exit を許すと、|| exit 0 の 2 件だけが素通しになる"
@@ -567,8 +588,8 @@ peek_expect bm46 '$0 == "    if (index(bg_seg[i], \"|\")) return 0" { next } { p
   "fire-3322-pipe-to-log" \
   "ログへ向けたパイプを許すと、終了コードがフィルタのものになる 1 件だけが素通しになる"
 peek_expect bm47 'index($0, "|copro[c]|trap|eval|exec|return|alias|enable|builtin)( |$)/) bg_unsure = 1") { next } { print }' \
-  "fire-3322-capture-in-if fire-3322-exec-after-capture fire-review6-bang fire-review7-exit-trap" \
-  "シェルの制御の語を見ないと、if の中での受け取り・exec での置き換え・先頭の !・trap の 4 件だけが素通しになる"
+  "fire-3322-capture-in-if fire-3322-exec-after-capture fire-3340-gate-after-append fire-3340-gate-after-argument-if fire-3340-gate-after-double-bracket fire-3340-gate-after-quoted-paren fire-3340-gate-between-brackets fire-3340-gate-by-path fire-3340-gate-in-apostrophes fire-3340-gate-in-awk-pipe fire-3340-gate-in-awk fire-3340-gate-in-backtick fire-3340-gate-in-body fire-3340-gate-in-joined-line fire-3340-gate-in-list fire-3340-gate-in-nested-if fire-3340-gate-in-process-subst fire-3340-gate-in-subst fire-3340-unbounded-echo-count fire-3340-unbounded-no-count fire-3340-unbounded-while-break fire-3340-unbounded-while fire-review6-bang fire-review7-exit-trap" \
+  "シェルの制御の語を見ないと、if の中での受け取り・exec での置き換え・先頭の !・trap の 4 件と、ゲートか上限の無い待ちを含む繰り返しの 20 件が素通しになる（条件が || でつながる 1 件は BM40 の規則でも止まる）"
 peek_expect bm48 'index($0, "  if (w ~ /[(){}]/ || index(line, \"((\")) bg_unsure = 1") { next } { print }' \
   "fire-3322-capture-in-subshell" \
   "括弧を見ないと、サブシェルの中で終了コードを受けた 1 件だけが素通しになる（算術での書き換えは BM42 の規則でも止まる）"
@@ -602,6 +623,73 @@ peek_expect bm57 '$0 == "    if (i == cap) continue" { print "    if (i <= cap) 
 peek_expect bm58 'index($0, "|export|declare|typeset|local|readonly|unset|let|read|mapfile|readarray|getopts)$/) return 0") { next } index($0, "printf[[:space:]].*-v/) return 0") { next } { print }' \
   "fire-3322-export-variable-name fire-3322-printf-variable-name" \
   "受けた後の代入の組み込みを見ないと、書き込む先を変数で渡す 2 件だけが素通しになる"
+# BM59〜BM80: 上限つきで待つ繰り返しの置き換え（bg_cut_waits。Issue `#3340`）。受け入れる形の条件を 1 つずつ外す
+peek_expect bm59 '$0 == "  line = bg_cut_waits(line, start)" { next } { print }' \
+  "pass-3340-wait-brace-range pass-3340-wait-double-bracket pass-3340-wait-for pass-3340-wait-load pass-3340-wait-true-limit pass-3340-wait-unknown-word pass-3340-wait-until pass-3340-wait-while" \
+  "置き換えを切ると、待つ繰り返しを 1 行に書いた pass 8 件だけが deny へ倒れる"
+peek_expect bm60 '$0 == "    if (!bg_is_wait(t)) return 0" { next } { print }' \
+  "fire-3340-exit-zero-in-body fire-3340-gate-after-append fire-3340-gate-after-argument-if fire-3340-gate-after-double-bracket fire-3340-gate-between-brackets fire-3340-gate-by-path fire-3340-gate-in-body fire-3340-gate-in-condition fire-3340-gate-in-nested-if" \
+  "繰り返しの中の語を見ないと、条件・本体・if の中のゲートと、0 を返して終わる本体の 9 件だけが素通しになる"
+peek_expect bm61 'index($0, "if (!bg_is_wait(segs[k])) return 0") { next } { print }' \
+  "fire-3340-gate-after-quoted-paren fire-3340-gate-in-apostrophes fire-3340-gate-in-list fire-3340-gate-in-subst" \
+  "コマンド置換の中の語を見ないと、for の並び・代入・引用符の中の括弧の後ろのゲートの 4 件だけが素通しになる"
+peek_expect bm62 'index($0, "  if (line != bg_line[start] || ") == 1 { next } { print }' \
+  "fire-3340-gate-in-joined-line" \
+  "物理行をつないだ行も置き換えると、引用符の中の改行で区切ったゲートの 1 件だけが素通しになる"
+peek_expect bm63 'index($0, "      if (t != \"[[]]\" && (t !~ ") == 1 { next } { print }' \
+  "fire-3340-gate-after-for-do fire-3340-trap-after-for-do" \
+  "for の見出しの形を見ないと、for ((…)) do の直後に書いたゲートと trap の 2 件だけが素通しになる"
+peek_expect bm64 'index($0, "      if (t ~ /[(){}]|<</ || ") == 1 { next } { print }' \
+  "fire-3340-gate-in-function fire-3340-gate-in-heredoc fire-3340-gate-in-process-subst" \
+  "括弧と heredoc を見ないと、関数・heredoc の本文・プロセス置換の中のゲートの 3 件だけが素通しになる"
+peek_expect bm65 '$0 == "  has_awk = (raw ~ /awk/)" { print "  has_awk = 0"; next } { print }' \
+  "fire-3340-gate-in-awk-pipe fire-3340-gate-in-awk" \
+  "awk から起動する形を見ないと、system とパイプの 2 件だけが素通しになる"
+peek_expect bm66 '$0 == "    if (c == \"`\") return 0" { next } { print }' \
+  "fire-3340-gate-in-backtick" \
+  "バッククォートを見ないと、その 1 件だけが素通しになる"
+peek_expect bm67 'index($0, "    if (substr(line, spos[i], length(segs[i])) ~ /[$][{]?[?]/) ") == 1 { print "    if (0) { }"; next } { print }' \
+  "fire-3340-overwrite-in-wait" \
+  "終了コードを受けた後の繰り返しも置き換えると、本体が rc を書き換える 1 件だけが素通しになる"
+peek_expect bm68 '$0 == "    w = t; sub(/[[:space:]].*$/, \"\", w)" { print "    w = bg_word(t)"; next } { print }' \
+  "fire-3340-gate-by-path" \
+  "パスを落とした名前で照合すると、script/test の 1 件だけが素通しになる"
+peek_expect bm69 'index($0, "[[:space:]]+)+$/ || t == \"[[]]\") continue") { sub(/\+\)\+\$\/ [|][|] t/, "+)+/ || t"); print; next } { print }' \
+  "fire-3340-gate-after-append" \
+  "代入で始まる区間をすべて待つ語とみなすと、代入を前に付けた検査の 1 件だけが素通しになる"
+peek_expect bm70 'index($0, "|| t == \"[[]]\") continue") { sub(/t == "\[\[\]\]"\)/, "index(t, \"[[]]\") == 1)"); print; next } { print }' \
+  "fire-3340-gate-after-double-bracket" \
+  "[[ … ]] の後ろを見ないと、zsh の if [[ … ]] <検査> の 1 件だけが素通しになる"
+peek_expect bm71 'index($0, "    if (b !~ /;|\\[\\[/ && out ~ ") == 1 { print "    if (b !~ /;|\\[\\[/) {"; next } { print }' \
+  "fire-3340-gate-after-argument-if fire-3340-gate-between-brackets" \
+  "引数の [[ と ]] も条件とみなすと、その間に挟んだゲートの 2 件だけが素通しになる"
+peek_expect bm72 'index($0, "      if (!bg_wait_bounded(") == 1 { next } { print }' \
+  "fire-3340-unbounded-both-needed fire-3340-unbounded-echo-count fire-3340-unbounded-for fire-3340-unbounded-limit-after-and fire-3340-unbounded-no-count fire-3340-unbounded-other-variable fire-3340-unbounded-while-break fire-3340-unbounded-while" \
+  "上限を見ないと、上限の無い待ちの 8 件だけが素通しになる"
+peek_expect bm73 '$0 == "  if (r ~ /SECONDS|date [+]%s/) return 1" { print "  return 1"; next } { print }' \
+  "fire-3340-unbounded-echo-count fire-3340-unbounded-no-count fire-3340-unbounded-other-variable" \
+  "比較があるだけで上限とみなすと、比べる変数が増えない 3 件だけが素通しになる"
+peek_expect bm74 'index($0, "    if ((j > a && seps[j - 1] != op) || ") == 1 { next } { print }' \
+  "fire-3340-unbounded-both-needed" \
+  "条件のつなぎ方を見ないと、上限だけでは抜けられない while の 1 件だけが素通しになる"
+peek_expect bm75 'index($0, "    if (!in_body[d] || ifs != ") == 1 { sub(/ [|][|] \(seps\[j - 1\] != ";" && segs\[j\] !~ [^)]*\)/, ""); print; next } { print }' \
+  "fire-3340-unbounded-limit-after-and" \
+  "本体の上限に付いた条件を見ないと、別の条件の後ろでしか抜けない 1 件だけが素通しになる"
+peek_expect bm76 'index($0, "{ if (line ~ /[$][{]?[?]/) bg_status_read = 1; return line }") { sub(/if \(line ~ .*bg_status_read = 1; /, ""); print; next } { print }' \
+  "fire-3340-overwrite-after-ansi-quote" \
+  "置き換えない行で終了コードを受けたことを見ないと、次の行の繰り返しが rc を書き換える 1 件だけが素通しになる"
+peek_expect bm77 'index($0, "    if (b !~ /;|\\[\\[/ && out ~ ") == 1 { sub(/ && out ~ .*$/, " \\&\\& out ~ /(^|[[:space:];\\&|])(if|do|[;\\&|])?[[:space:]]*$/ \\&\\& out !~ /echo $/) {"); print; next } { print }' \
+  "fire-3340-gate-after-argument-if" \
+  "引数の if の後ろの [[ も条件とみなすと、その間に挟んだゲートの 1 件だけが素通しになる"
+peek_expect bm78 'index($0, "bg_counts(arr[2], \"@((\" arr[3])") { sub(/bg_counts\(arr\[2\], /, "bg_counts(arr[1] arr[2] arr[3], "); print; next } { print }' \
+  "fire-3340-unbounded-other-variable" \
+  "for ((…)) の増減を見出しのどの変数でもよいとすると、比べる変数が変わらない 1 件だけが素通しになる"
+peek_expect bm79 '$0 == "  steps = bg_steps(line, segs, spos, a, z)" { print "  steps = \"@((\" substr(line, spos[a], spos[z] - spos[a])"; next } { print }' \
+  "fire-3340-unbounded-echo-count" \
+  "表示する文字列の n++ も増減とみなすと、数を増やさない 1 件だけが素通しになる"
+peek_expect bm80 'index($0, "gsub(/[{][0-9]+[.][.][0-9]+[}]/, ") { sub(/; gsub\(\/\[\{\]\[0-9\].*$/, ""); print; next } { print }' \
+  "pass-3340-wait-brace-range" \
+  "数の波括弧展開を読まないと、for i in {1..60} の 1 件だけが deny へ倒れる"
 echo
 if [ "$FAIL" -gt 0 ]; then
   echo "✗ bg-prefix: ${FAIL} 件失敗（成功 ${PASS} 件）" >&2

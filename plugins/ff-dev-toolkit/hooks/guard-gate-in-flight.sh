@@ -29,6 +29,19 @@ ff_on_exit() {
 }
 trap ff_on_exit EXIT
 
+# ${s//x/} は使わない。bash 3.2 は一致のたびに残りの全体を調べ直すので、所要が長さの 3 乗で伸びる。この hook は時間切れで
+# 呼び出しが止まる登録（onFailure: block・30 秒）なので、16 KB ほどのコマンドが実行できなくなっていた
+# （Issue `#3315`）。区切り文字での分割と結合は長さに比例し、結果は同じ（消えるのは区切り文字だけ）。
+drop_chars() { # <文字列> <消す文字の並び（空白・タブ・改行は不可）> → _ff_dropped
+  local IFS="$2"
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $1
+  set +f
+  IFS=''
+  _ff_dropped="$*"
+}
+
 input=""
 IFS= read -r -d '' input || true
 
@@ -538,7 +551,7 @@ case "$tool" in
 
   Bash)
     cmd="$_tool_cmd"
-    cmd="${cmd//$'\r'/}"
+    ff_drop_cr cmd
     [ -n "$cmd" ] || exit 0
 
     CWD_ROOT=""
@@ -569,20 +582,14 @@ ${_DG_DIR}"
     cand_files=""
     case "$cmd" in
       */* | *..* | *' '* | *$'\t'* | *$'\n'* | *'>'* | *'<'*)
-        _cand_norm="${cmd//\"/ }"
-        _cand_norm="${_cand_norm//\'/ }"
-        _cand_norm="${_cand_norm//\`/ }"
-        _cand_norm="${_cand_norm//\(/ }"
-        _cand_norm="${_cand_norm//\)/ }"
-        _cand_norm="${_cand_norm//,/ }"
-        _cand_norm="${_cand_norm//;/ }"
-        _cand_norm="${_cand_norm//=/ }"
-        _cand_norm="${_cand_norm//&/ }"
-        _cand_norm="${_cand_norm//</ }"
-        _cand_norm="${_cand_norm//>/ }"
-        _cand_norm="${_cand_norm//|/ }"
+        # 記号は空白へ置き換えずに、IFS へ足して直接割る（理由は drop_chars と同じ）。記号が続く所の空の語は下で飛ばす
+        _cand_ifs="$IFS"
+        IFS=$' \t\n"\'`(),;=&<>|'
         set -f
-        for tok in $_cand_norm; do
+        # shellcheck disable=SC2206 # 分割が目的。glob は set -f で止めてある
+        _cand_toks=($cmd)
+        IFS="$_cand_ifs"
+        for tok in ${_cand_toks[@]+"${_cand_toks[@]}"}; do
           case "$tok" in '{'*) tok="${tok#\{}" ;; esac
           case "$tok" in *'${'*) : ;; *'}') tok="${tok%\}}" ;; esac
           [ -n "$tok" ] || continue
@@ -726,9 +733,8 @@ ${_DG_DIR}"
       # 2 段階相対 cd・変数組立・クオート連結・バックスラッシュエスケープ・空白/| 入りパス・MSYS パスを
       # 取りこぼさないよう、保護対象ツリーのパスと識別接尾辞を境界付きで 0-fork 照合する。
       if [ "$intersects_protect" -eq 0 ]; then
-        _cmd_unq="${cmd//\"/}"
-        _cmd_unq="${_cmd_unq//\'/}"
-        _cmd_unq="${_cmd_unq//\\/}"
+        drop_chars "$cmd" "\"'\\"
+        _cmd_unq="$_ff_dropped"
         _cmd_msys=""
         if [ "$WS_IS_MSYS" -eq 1 ]; then
           _cmd_msys="${cmd//\\//}"

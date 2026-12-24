@@ -42,8 +42,12 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 MC_NOTES=""
-mc_note() { MC_NOTES="${MC_NOTES}${MC_NOTES:+
-}$1"; }
+MC_UNCHECKED=0 # 1 when a note reports an inspection that did not happen (an explicit ACK does not count)
+mc_note() { # <text> [ack]
+  MC_NOTES="${MC_NOTES}${MC_NOTES:+
+}$1"
+  [ "${2:-}" = ack ] || MC_UNCHECKED=1
+}
 # 0 when this segment executes gh pr merge. A quote is a word boundary, so the
 # same words inside one argument are not a merge. Lex failure is 1 (the outer
 # lexer already fail-opens on unreadable shell).
@@ -247,13 +251,19 @@ MC_STOP_REASON=""
 # ack is local to mc_inspect. Bash dynamic scope lets the same-segment ACK stay allow.
 mc_stop() {
   if [ "${ack:-0}" -eq 1 ]; then
-    mc_note '同じmergeの前置FF_MERGE_CLOSING_ACK=1により検査を省略しました。'
+    mc_note '同じmergeの前置FF_MERGE_CLOSING_ACK=1により検査を省略しました。' ack
     return 0
   fi
   [ -n "$MC_STOP_REASON" ] || MC_STOP_REASON="$1"
 }
+# 検査できなかった回は、未検査であること・操作を止めていないこと・手で確かめる方法を添える（Issue `#3316`）。
+# 入力の値（変数名・本文・コマンド）は載せない。
 mc_finish() {
   [ -n "$MC_NOTES" ] || exit 0
+  [ "$MC_UNCHECKED" -eq 0 ] || MC_NOTES="$MC_NOTES
+未検査: squash マージの件名と本文が、閉じるつもりのない Issue を閉じないかは確認できていません。
+このガードは操作を止めていません。マージされたかどうかは gh の出力で確かめてください。
+手動での確認: マージするときだけ、先に finish.sh precheck か gh pr view <PR番号> --json title,body,commits で、件名・本文・コミット文の閉じる語（Closes / Fixes / Resolves と Issue 番号）を確かめてください。マージを含まない操作なら対応は不要です。"
   printf '%s' "ff-dev-toolkit merge closing guard: $MC_NOTES" | jq -Rs '{systemMessage:.,hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:.}}'
   exit 0
 }
@@ -392,6 +402,160 @@ mc_sanitize() { # reuse checker SUGGEST per line/target; recheck the complete ca
   done
   return 2
 }
+# マージでないことが字面で明らかな区間か（Issue `#3316`）。明らかなら、未解決の値があっても「検査を省略した」と
+# 知らせない。PR の状態照会のたびに通知が出ると、本当に検査できなかった回の通知が埋もれるため。
+# 0 を返すのは次をすべて満たすときだけで、少しでも曖昧なら 1（今までどおり知らせる）。deny の判定には使わない。
+#   - 実行語とサブコマンドが引用も展開も無い語で、gh の既知の「マージしない」サブコマンド・代入だけ・[ / test のどれか
+#   - サブコマンドより前の値（-R など）が、単語分割で増えない形
+#   - gh api は、メソッドも送信フィールドも指定しない読み取り（GET）だけ。変数から始まる語はオプションになり得るので対象外
+#   - コマンド置換は 1 段まで。中の区間もすべて同じ条件か、既知のフィルタだけを実行する
+#   - 1 回の呼び出しで、字句解析の起動が MC_CLEAR_LEX_MAX 回、調べる語と区間の数が MC_CLEAR_STEP_MAX 個まで。通知の
+#     要否を決めるだけの処理なので、長い入力で時間切れになり、同じ呼び出しのマージを止め損ねないよう、超えた分は
+#     調べずに知らせる
+MC_CLEAR_LEX=0
+MC_CLEAR_LEX_MAX=32
+MC_CLEAR_STEP=0
+MC_CLEAR_STEP_MAX=512
+MC_CLEAR_PR=' view list ls status checks diff checkout co create new edit comment review close reopen ready lock unlock update-branch revert '
+MC_CLEAR_GH=' issue run repo release label search browse status workflow secret variable gist project '
+MC_CLEAR_FILTERS=' jq cut tr grep head tail sort uniq wc cat echo printf date basename dirname '
+# git は、渡された文字列をコマンドとして実行しない読み取りだけ（rebase --exec や ls-remote --upload-pack は対象外）
+MC_CLEAR_GIT=' rev-parse rev-list log show diff status branch describe symbolic-ref show-ref for-each-ref merge-base name-rev remote config tag ls-files ls-tree cat-file '
+mc_clearly_not_merge() {
+  # <区間> <字句解析済みの語>。gh の綴りが無い区間（cd などの追跡のためだけに読んだ区間）は対象外。merge の綴りが
+  # 無いことは根拠にしない（gh pr "$SUB" 5 は、変数の中身しだいでマージになる）
+  case "$1" in *[Gg][Hh]*) ;; *) return 0 ;; esac
+  # <( >( と、zsh の =( は、引数の位置でもコマンドを実行する
+  case "$1" in *'<('*|*'>('*|*'=('*|*'`'*) return 1 ;; esac
+  # zsh の展開フラグ ${(e)X} と bash の ${X@P} は、変数の中身をもう一度展開する（中のコマンド置換も実行する）
+  case "$1" in *'${('*|*'@P}'*) return 1 ;; esac
+  mc_clear_tokens "$2" 0
+}
+mc_clear_tokens() { # <語> <置換の深さ>
+  local clear_stream="$1" clear_depth="$2" clear_raw clear_state=cmd clear_back=""
+  while [ -n "$clear_stream" ]; do
+    mc_clear_step || return 1
+    case "$clear_stream" in
+      *$'\001'*) clear_raw="${clear_stream%%$'\001'*}"; clear_stream="${clear_stream#*$'\001'}" ;;
+      *) return 1 ;;
+    esac
+    case "$clear_state" in
+      args) mc_clear_value "$clear_raw" "$clear_depth" || return 1; continue ;;
+      value) mc_clear_single "$clear_raw" || return 1; clear_state="$clear_back"; continue ;;
+      api)
+        case "$clear_raw" in
+          --jq|-q|--hostname|--cache|--template|-t) clear_back=api; clear_state=value ;;
+          --paginate|--slurp|--include|-i|--silent|--verbose) ;;
+          [A-Za-z0-9/]*|\"[A-Za-z0-9/]*) mc_clear_single "$clear_raw" || return 1 ;;
+          *) return 1 ;;
+        esac
+        continue ;;
+    esac
+    if [ "$clear_state" = cmd ]; then
+      if [[ "$clear_raw" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        # gh と、gh が呼ぶ git が起動するプログラムの指定は、値がそのままコマンドとして実行される。1 語の字面だけを
+        # 明らかとみなす
+        case "${clear_raw%%=*}" in
+          *EDITOR|VISUAL|*PAGER|*BROWSER|GIT_*|SSH_*|LESS*) case "${clear_raw#*=}" in *[!A-Za-z0-9_./-]*) return 1 ;; esac ;;
+        esac
+        mc_clear_value "${clear_raw#*=}" "$clear_depth" || return 1
+        continue
+      fi
+      case "$clear_raw" in
+        '{'|'('|'}'|')'|!|if|then|else|do|env|command) continue ;;
+        '['|'[['|test|cd|pushd|popd|export|unset) clear_state=args; continue ;;
+        gh|*/gh) case "$clear_raw" in *[!A-Za-z0-9_./-]*) return 1 ;; esac; clear_state=gh; continue ;;
+      esac
+      [ "$clear_depth" -gt 0 ] || return 1
+      if [ "$clear_raw" = git ]; then clear_state=git; continue; fi
+      case "$MC_CLEAR_FILTERS" in *" $clear_raw "*) clear_state=args; continue ;; esac
+      return 1
+    fi
+    case "$clear_raw" in ''|*[!A-Za-z0-9_./:=@%+,\$\"\{\}-]*) return 1 ;; esac
+    if [ "$clear_state" = git ]; then
+      case "$MC_CLEAR_GIT" in *" $clear_raw "*) clear_state=args; continue ;; esac
+      return 1
+    fi
+    case "$clear_raw" in
+      -R|--repo|--hostname) clear_back="$clear_state"; clear_state=value; continue ;;
+      --repo=*|--hostname=*|-R?*) mc_clear_single "$clear_raw" || return 1; continue ;;
+    esac
+    case "$clear_state:$clear_raw" in
+      gh:pr) clear_state='pr'; continue ;;
+      gh:api) clear_state=api; continue ;;
+    esac
+    case "$clear_state" in
+      gh) case "$MC_CLEAR_GH" in *" $clear_raw "*) clear_state=args; continue ;; esac ;;
+      pr) case "$MC_CLEAR_PR" in *" $clear_raw "*) clear_state=args; continue ;; esac ;;
+    esac
+    return 1
+  done
+  case "$clear_state" in cmd|args|api) return 0 ;; esac
+  return 1
+}
+# 字句解析をもう 1 回起動してよいか / 語か区間をもう 1 つ調べてよいか。どちらも呼び出し全体で数えるので、$( ) の中
+# （別プロセス）から呼ばない。空の区間も 1 つと数える（空行だけの長い置換でも時間を使うため）。
+mc_clear_step() {
+  [ "$MC_CLEAR_STEP" -lt "$MC_CLEAR_STEP_MAX" ] || return 1
+  MC_CLEAR_STEP=$((MC_CLEAR_STEP + 1))
+}
+mc_clear_budget() {
+  [ "$MC_CLEAR_LEX" -lt "$MC_CLEAR_LEX_MAX" ] || return 1
+  MC_CLEAR_LEX=$((MC_CLEAR_LEX + 1))
+}
+# 引数の値がコマンド置換を持たないか、置換の中も明らかにマージでないか。
+mc_clear_value() {
+  # <生の語> <置換の深さ>
+  local clear_inner="$1" clear_segments clear_segment clear_tokens
+  case "$clear_inner" in *'$('*) ;; *) return 0 ;; esac
+  [ "$2" -eq 0 ] || return 1
+  case "$clear_inner" in
+    --[a-z]*=*)
+      # 名前の部分に置換が隠れていないと分かるときだけ、= より前を外す
+      case "${clear_inner%%=*}" in *[!a-z0-9-]*) return 1 ;; esac
+      clear_inner="${clear_inner#*=}" ;;
+  esac
+  case "$clear_inner" in \"*\") clear_inner="${clear_inner#\"}"; clear_inner="${clear_inner%\"}" ;; esac
+  case "$clear_inner" in '$('*')') clear_inner="${clear_inner#'$('}"; clear_inner="${clear_inner%')'}" ;; *) return 1 ;; esac
+  case "$clear_inner" in '('*|*'$('*) return 1 ;; esac
+  mc_clear_budget || return 1
+  clear_segments="$(ff_lex_segments "$clear_inner")" || return 1
+  while [ -n "$clear_segments" ]; do
+    mc_clear_step || return 1
+    case "$clear_segments" in
+      *$'\001'*) clear_segment="${clear_segments%%$'\001'*}"; clear_segments="${clear_segments#*$'\001'}" ;;
+      *) break ;;
+    esac
+    clear_segment="${clear_segment#?}"
+    case "$clear_segment" in *[!$' \t\r\n']*) ;; *) continue ;; esac
+    mc_clear_budget || return 1
+    clear_tokens="$(ff_lex_tokens "$clear_segment")" || return 1
+    mc_clear_tokens "$clear_tokens" 1 || return 1
+  done
+}
+# 展開しても 1 語のままの値か（サブコマンドの位置がずれない）。
+mc_clear_single() {
+  # <生の語>
+  local clear_word="$1"
+  # ブレース展開と glob は複数の語になる（変数の ${ は除いて見る）
+  case "$clear_word" in '{'*|*[!\$]'{'*) return 1 ;; esac
+  case "$clear_word" in
+    *'$('*) return 1 ;;
+    *'$'*) ;;
+    *[\*\?\[]*) return 1 ;;
+    *) return 0 ;;
+  esac
+  case "$clear_word" in \'*\') clear_word="${clear_word#\'}"; case "${clear_word%\'}" in *\'*) return 1 ;; esac; return 0 ;; esac
+  # "$@" と "${a[@]}" は引用しても複数の語になる
+  case "$clear_word" in *'@'*|*'*'*) return 1 ;; esac
+  case "${clear_word%%\"*}" in *[\$\?\[]*) return 1 ;; esac
+  clear_word="${clear_word#*\"}"
+  case "$clear_word" in *\") ;; *) return 1 ;; esac
+  case "${clear_word%\"}" in *\"*) return 1 ;; esac
+}
+mc_note_unless_clear() { # <text>。区間と語は呼び出し元 mc_inspect の segment / tokens を読む
+  mc_clearly_not_merge "$segment" "$tokens" || mc_note "$1"
+}
 mc_inspect() {
   local token stream kind raw n=0 i=0 key t ack=0 selector="" repo_arg="" subject="" body="" body_file="" head_flag="" author=""
   local have_body=0 have_subject=0 squash=0 other_strategy=0 admin=0 auto=0 disable=0 delete_flag="" extra="" positional=0 unknown=0
@@ -450,7 +614,7 @@ mc_inspect() {
     mc_literal_var "$raw" || {
       if [ "$context_prefix" -eq 1 ]; then MC_ENV_UNKNOWN=2; fi
       if mc_is_pr_merge_text "$segment"; then mc_stop '候補に未解決のshell値があるため件名を検査できません。'; return; fi
-      mc_note '候補に未解決のshell値があるため検査を省略しました。'; return
+      mc_note_unless_clear '候補に未解決のshell値があるため検査を省略しました。'; return
     }
     token="$MC_LITERAL"
     if [ "$context_prefix" -eq 1 ]; then
@@ -507,7 +671,7 @@ mc_inspect() {
         gh)
           if [ "$context_env" -ne 0 ]; then
             if mc_is_pr_merge_text "$segment"; then mc_stop 'gh環境を変更する前置代入のため件名を検査できません。'; return; fi
-            mc_note 'gh環境を変更する前置代入のため検査を省略しました。'; return
+            mc_note_unless_clear 'gh環境を変更する前置代入のため検査を省略しました。'; return
           fi
           if [ "$context_options" -ne 0 ]; then
             if mc_is_pr_merge_text "$segment"; then mc_stop 'wrapper optionの実行環境が未解決のため件名を検査できません。'; return; fi
@@ -516,7 +680,7 @@ mc_inspect() {
           context_prefix=0; i=${#toks[@]} ;;
         */gh)
           if mc_is_pr_merge_text "$segment"; then mc_stop 'path指定ghは照会実体と一致を保証できないため件名を検査できません。'; return; fi
-          mc_note 'path指定ghは照会実体と一致を保証できないため検査を省略しました。'; return ;;
+          mc_note_unless_clear 'path指定ghは照会実体と一致を保証できないため検査を省略しました。'; return ;;
         sudo|nohup|time|nice|timeout|bash|sh)
           if mc_is_pr_merge_text "$segment"; then mc_stop 'wrapper/入れ子shellの中の gh pr merge は件名を検査できません。'; return; fi
           return ;;
@@ -536,11 +700,11 @@ mc_inspect() {
     case "${toks[$i]:-}" in
       ""|-*)
         if mc_is_pr_merge_text "$segment"; then mc_stop 'gh global flag/サブコマンドを確定できないため件名を検査できません。'; return; fi
-        mc_note 'gh global flag/サブコマンドを確定できないため検査を省略しました。'; return ;;
+        mc_note_unless_clear 'gh global flag/サブコマンドを確定できないため検査を省略しました。'; return ;;
       *) return ;;
     esac
   fi
-  [ "$ack" -eq 1 ] && { mc_note '同じmergeの前置FF_MERGE_CLOSING_ACK=1により検査を省略しました。'; return; }
+  [ "$ack" -eq 1 ] && { mc_note '同じmergeの前置FF_MERGE_CLOSING_ACK=1により検査を省略しました。' ack; return; }
   i=$((i + 2))
   while [ "$i" -lt "$n" ]; do
     t="${toks[$i]}"

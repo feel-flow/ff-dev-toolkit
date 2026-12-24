@@ -18,7 +18,7 @@ Every file invocation takes `--github-input /absolute/index.json`. The existing 
 | release.sync-base | per_page=30 | sync / due / check | `{}` | array of commit.message; original first-line sync anchor |
 | release.health.repo | none | health / report | `{}` | nameWithOwner matches selected repo; nonempty default_branch |
 | release.health.workflow | workflow=weekly-public-run-all.yml | health / report | `{}` | state/created_at; original ISO and time rules |
-| release.health.runs | workflow=weekly-public-run-all.yml, event=schedule or workflow_dispatch, per_page=100, max_age_days=14 by default | health / report | `{}` | workflow_runs array; id/status/event/head_branch/created_at/updated_at/html_url/conclusion; event must match selector |
+| release.health.runs | workflow=weekly-public-run-all.yml, event=schedule or workflow_dispatch, per_page=100, max_age_days=14 by default | health / report | `{}` | workflow_runs array; id/status/event/head_branch/created_at/updated_at/run_started_at/html_url/conclusion; event must match selector |
 | release.health.log | run_id=adopted evidence ID | health / report | `{}`, last=true | nonempty complete whole-run raw text, original complete suite summary |
 | release.issue-repo | private source repository URL | queue | `{}` | exact full_name, private=true, visibility=private |
 | release.issue-list | private source repository URL | queue | `{}`, last=true | flat array of all open release Issues with number, state and managed body |

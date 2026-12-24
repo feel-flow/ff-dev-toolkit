@@ -178,7 +178,7 @@ guard_mcp_route() {
     exit 0
   fi
   body="$(printf '%s' "$input" | jq -r '.tool_input.body // "" | strings' 2>/dev/null)" || body=""
-  body="${body//$'\r'/}"
+  ff_drop_cr body
   # 本文を渡さない呼び出し（タイトルだけの更新など）は判定するものが無い
   [ -z "$body" ] || judge_followup_text "$body"
   [ -z "$ack_note" ] || ff_github_mcp_note "PR 作成" "$ack_note"
@@ -213,7 +213,7 @@ esac
 command -v jq >/dev/null 2>&1 || exit 0
 
 cmd="$(printf '%s' "$input" | jq -r 'if .tool_name == "Bash" then (.tool_input.command // "") else "" end' 2>/dev/null)" || exit 0
-cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
   *gh*) : ;;

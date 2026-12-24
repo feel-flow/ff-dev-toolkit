@@ -243,7 +243,7 @@ printf '%s\\n' 'fixture-media@1.0.0'
     (gitdir/'ff-release-state').write_text('GATE_OK='+base+':full\n')
     now=dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     iso=lambda days:(now-dt.timedelta(days=days)).isoformat().replace('+00:00','Z')
-    runrow=lambda ident,event,days=1:{'id':ident,'status':'completed','event':event,'head_branch':'main','created_at':iso(days),'updated_at':iso(days),'html_url':'https://example.invalid/runs/'+str(ident),'conclusion':'success'}
+    runrow=lambda ident,event,days=1:{'id':ident,'status':'completed','event':event,'head_branch':'main','created_at':iso(days),'updated_at':iso(days),'run_started_at':iso(days),'html_url':'https://example.invalid/runs/'+str(ident),'conclusion':'success'}
     log=(SUITE/'fixtures/log.txt').read_text()
     # The health checker judges the public weekly workflow of the public repository
     # by default (ADR-086); other_repo serves only the explicit --repo override.
@@ -355,7 +355,7 @@ printf '%s\\n' 'fixture-media@1.0.0'
         missing(health,(),'release.health.repo',field,lambda field=field:change_body('release.health.repo','health',lambda v:v.pop(field)))
     for field in ['state','created_at']:
         missing(health,(),'release.health.workflow',field,lambda field=field:change_body('release.health.workflow','health',lambda v:v.pop(field)))
-    for field in ['id','status','event','head_branch','created_at','updated_at','html_url','conclusion']:
+    for field in ['id','status','event','head_branch','created_at','updated_at','run_started_at','html_url','conclusion']:
         missing(health,(),'release.health.runs',field,lambda field=field:change_body('release.health.runs','health',lambda v:v['workflow_runs'][0].pop(field)))
     EXECUTED.add('weekly-log')
     missing(health,(),'release.health.log')

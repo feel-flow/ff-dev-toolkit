@@ -15,13 +15,16 @@
 #     `branch <名前>\t<作成者>\t<worktree>`（見つかったリモートブランチの最後のコミット作成者と worktree checkout 有無。取得不能時は `不明`）
 #     `rewrite <行>`（衝突した各区間のコマンド直前へ `FF_ISSUE_COLLISION_ACK=1 ` を付けた書き換え案。複数行コマンドは行ごとに前置）
 #     `side <理由>`
-#   note の 2 行目は照会できなかった理由。rc は常に 0。呼び出し側は 1 行目で分岐する。
+#   note の 2 行目以降は、照会できなかった理由・操作を止めていないこと・手で確かめる方法（入力の値は含めない）。
+#   rc は常に 0。呼び出し側は 1 行目で分岐する。
 #
 # ブランチ作成（git switch -c/-C/--create、git checkout -b/-B、git worktree add -b/-B）は、
 # 作る名前が <type>/#N-<slug> のときだけ照会する。
 # open PR の件名か本文が N を閉じる、またはリモートの refs/heads/*/#N-* があれば止める。
 # gh pr create（別名 gh pr new）は、件名か本文から閉じる N を読み、同じ条件で止める。本文は
 # --body / -b（-b<本文> を含む）・--body-file / -F・$(cat <<'EOF' … EOF) の heredoc から読む。
+# 本文ファイルは、パスが字面で決まり（同じ呼び出しの字面の代入を含む）、通常のファイルで、読める場合だけ
+# 先頭 256 KiB を読む。変数・置換が残るパスや FIFO などは開かず、理由を付けて未確認と知らせる。
 # 自分のブランチ（--head の値、無ければ PR を作る場所の現在ブランチ）のリモートと、自分のブランチを head に
 # 持つ open PR は衝突に数えない（push した自分のブランチから PR を作る通常の手順）。
 # --repo で別のリポジトリを指すときは、gh の照会をそのリポジトリへ向け、リモートブランチは照会しない。
@@ -321,6 +324,7 @@ ff_ic_add_branch_name() { # <name>
   [ -n "$name" ] || return 0
   n="$(ff_ic_issue_from_branch "$name")"
   [ -n "$n" ] || return 0
+  IC_NOTE_HERE=1
   ff_ic_add_num "$n" "b"$'\037'"${IC_SEG_DIR:-${IC_CWD:-.}}"
 }
 
@@ -330,43 +334,223 @@ ff_ic_add_text() { # <値>
   case "$val" in
     *'$('*|*'`'*)
       case "$val" in
-        *'<<<'*) IC_BODY_FAIL=1; return 0 ;;
+        *'<<<'*) ff_ic_body_fail subst; return 0 ;;
         *'<<'*) val="${IC_BODIES:-}" ;;
-        *) IC_BODY_FAIL=1; return 0 ;;
+        *) ff_ic_body_fail subst; return 0 ;;
       esac ;;
   esac
   IC_TEXT="${IC_TEXT}
 ${val}"
 }
 
-ff_ic_read_body() {
-  local f="$1" content
+# 本文を読めなかった理由を 1 種類につき 1 回だけ記録する（文面は ff_ic_body_why が持つ。値やパスは記録しない）
+ff_ic_body_fail() { # <理由の符号>
+  IC_BODY_FAIL=1
+  case " ${IC_BODY_WHY:-} " in
+    *" $1 "*) ;;
+    *) IC_BODY_WHY="${IC_BODY_WHY:+$IC_BODY_WHY }$1" ;;
+  esac
+}
+
+# 記録した理由の説明。利用者の入力（パス・変数名・本文）は含めない。
+ff_ic_body_why() {
+  local code text out=""
+  for code in ${IC_BODY_WHY:-}; do
+    case "$code" in
+      path) text='本文ファイルのパスに、値を確定できない変数かコマンド置換があります' ;;
+      incall) text='本文ファイルは同じ Bash 呼び出しの中で書き出しているため、送る中身を先に確かめられません（書き出しと gh pr create を別の呼び出しに分けると確かめられます）' ;;
+      missing) text='本文ファイルが判定の時点で見つかりません（同じ呼び出しの中で作る場合は、作成と gh pr create を別の呼び出しに分けると確かめられます）' ;;
+      kind) text='本文ファイルの指定先が通常のファイルではありません（ディレクトリ・FIFO・デバイスなど）' ;;
+      perm) text='本文ファイルを読む権限がありません' ;;
+      large) text='本文ファイルが 256 KiB を超えるため、先頭だけを読みました' ;;
+      cwd) text='本文ファイルが相対パスで、作業ディレクトリを確定できません' ;;
+      stdin) text='本文を標準入力から受け取る指定で、中身を確かめられません' ;;
+      subst) text='件名か本文の値にコマンド置換があります' ;;
+      fill) text='件名と本文をコミットから作る指定（--fill）です' ;;
+      *) text='オプションの値を読み取れません' ;;
+    esac
+    out="${out:+$out / }${text}"
+  done
+  printf '%s' "$out"
+}
+
+# 照会を省いた・終えられなかった回の締め。操作の成否と、手で確かめる方法を伝える（Issue `#3316`）。
+# --repo（-R）の指定がある回は、今の checkout と origin ではなく、指定したリポジトリを調べるよう案内する。
+# 1 回の呼び出しに、指定のある作成と無い作成（ブランチの作成を含む）が両方ある回は、両方を案内する。
+ff_ic_note_tail() {
+  local list="gh pr list --state open --search '<Issue番号>'" heads='git ls-remote --heads origin' both=""
+  if [ "${IC_NOTE_REPO:-0}" -eq 1 ]; then
+    [ "${IC_NOTE_HERE:-0}" -eq 0 ] || both="、--repo を付けていない分は ${list} と ${heads} '*/#<Issue番号>-*'"
+    list="gh pr list --repo <--repo で指定したリポジトリ> --state open --search '<Issue番号>'"
+    heads='git ls-remote --heads <そのリポジトリの URL>'
+  fi
+  printf '%s\n%s' \
+    'ブランチや PR の作成は、このガードでは止めていません。成否は git / gh の出力で確かめてください。' \
+    "手動での確認: 閉じる Issue があるときは、${list} と ${heads} '*/#<Issue番号>-*'${both} で、同じ Issue の PR とブランチが無いことを確かめてください。Issue を閉じない PR なら不要です。"
+}
+
+ff_ic_emit_skip() { # <確認できなかったこと>
+  printf 'note\n同じ Issue の照会を省略しました（未確認。重複が無いことを確かめたわけではありません）。\n確認できなかったこと: %s\n%s\n' "$1" "$(ff_ic_note_tail)"
+}
+
+# 値を確定できない変数・置換がパスに残っているか（ff_cwd_expand が決められず、`$` かバッククォートがある）
+ff_ic_path_unresolved() { # <生の語>
+  case "$1" in
+    *'$'*|*'`'*) ;;
+    *) return 1 ;;
+  esac
+  # 語の全体が $'…' でバックスラッシュが無ければ、中身がそのままパスになる（$ もただの文字）
+  case "$1" in
+    \$\'*\')
+      local inner="${1#\$\'}"
+      inner="${inner%\'}"
+      case "$inner" in *\'*|*\\*) ;; *) return 1 ;; esac ;;
+  esac
+  ! ff_cwd_expand "$1" >/dev/null 2>&1
+}
+
+# 引用符とバックスラッシュを外し、空白の並びを 1 つの空白へそろえる。書き方の違い（"body.md" と body.md）を
+# 吸収して綴りを比べるためだけに使う。区切り文字での分割と結合なので、所要は長さに比例する。
+_ff_ic_plain() { # <文字列> → _IC_PLAIN
+  local IFS had_f=0
+  case "$-" in *f*) had_f=1 ;; esac
+  set -f
+  IFS="\"'\\"
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $1
+  IFS=''
+  set -- "$*"
+  IFS=$' \t\n'
+  # shellcheck disable=SC2086
+  set -- $1
+  IFS=' '
+  _IC_PLAIN="$*"
+  [ "$had_f" -eq 1 ] || set +f
+}
+
+# tee の出力先のどれかが、そのファイルか。出力先は並べて書けるので、オプションを飛ばして語を順に見る。
+_ff_ic_tee_writes() { # <引用を外した区間> <綴り 1> <綴り 2>
+  local IFS=$' \t\n' had_f=0 on=0 hit=1 word raw="$2" val="$3"
+  case "$-" in *f*) had_f=1 ;; esac
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $1
+  [ "$had_f" -eq 1 ] || set +f
+  for word in "$@"; do
+    case "$word" in tee|*/tee|*[\(\{]tee) on=1; continue ;; esac
+    [ "$on" -eq 1 ] || continue
+    case "$word" in
+      -*) continue ;;
+      *[\;\|\&\)]*) on=0; word="${word%%[;|&)]*}" ;;
+    esac
+    word="${word#./}"
+    [ -n "$word" ] || continue
+    if [ "$word" = "$raw" ] || [ "$word" = "$val" ]; then hit=0; break; fi
+  done
+  return "$hit"
+}
+
+# 本文ファイルが同じ呼び出しの前の区間で書き出されているか（リダイレクトと tee の、引用と先頭の ./ を除いて綴りが
+# 同じ語だけを見る。cp / mv や、別の変数を通した書き出しは追わない）。
+ff_ic_written_in_call() { # <生の語> <値>
+  local i=1 piece w form raw val _IC_PLAIN=""
+  _ff_ic_plain "$1"; raw="${_IC_PLAIN#./}"
+  _ff_ic_plain "$2"; val="${_IC_PLAIN#./}"
+  while [ "$i" -lt "${IC_SEG_ORD:-0}" ]; do
+    piece="${IC_SEG_PIECE[i]-}"
+    i=$((i + 1))
+    case "$piece" in
+      *'>'*|*tee*) ;;
+      *) continue ;;
+    esac
+    _ff_ic_plain "$piece"; piece="$_IC_PLAIN"
+    case " $piece " in *'tee '*) _ff_ic_tee_writes "$piece" "$raw" "$val" && return 0 ;; esac
+    for w in "$raw" "./$raw" "$val" "./$val"; do
+      case "$w" in ''|./) continue ;; esac
+      for form in ">$w" "> $w" ">|$w" ">| $w" "tee $w" "tee -a $w"; do
+        case "$piece" in
+          *"$form"|*"$form"[[:space:]\;\|\&\)\<\>]*) return 0 ;;
+        esac
+      done
+    done
+  done
+  return 1
+}
+
+# 本文ファイルの中身を IC_TEXT へ足す。読めなければ理由を記録する（止めない）。
+# 開くのは通常のファイルだけ（FIFO は書き手が来るまで開けず、判定ごと止まる）。シンボリックリンクは gh も同じ
+# 実体を読むので、指す先が通常のファイルなら読む。読む量は先頭の IC_BODY_MAX バイトまでとし、超えた分は
+# 「読めなかった」と知らせる。GitHub の PR 本文の上限は 65,536 文字（UTF-8 で最大 262,144 バイト）なので、
+# 作成できる本文はすべて収まる。
+IC_BODY_MAX=262144
+# ファイルの先頭を stdout へ。1 文字目は結果（k=全部読めた / l=上限を超えた / f=読み取りに失敗）。
+# 長さはバイトで数える。ロケールを変えるので、必ず $( ) の中（別プロセス）で呼ぶ。
+_ff_ic_read_prefix() { # <file>
+  local b
+  LC_ALL=C
+  b="$(head -c "$((IC_BODY_MAX + 1))" "$1" && printf x)" || b=""
+  case "$b" in
+    *x) b="${b%x}" ;;
+    *) printf f; return 0 ;;
+  esac
+  if [ "${#b}" -gt "$IC_BODY_MAX" ]; then printf 'l%s' "${b:0:$IC_BODY_MAX}"; else printf 'k%s' "$b"; fi
+}
+ff_ic_read_body() { # <値> <生の語>
+  local f="$1" raw="${2-}" out incall=0
+  if ff_ic_path_unresolved "$raw"; then
+    ff_ic_body_fail path
+    return 0
+  fi
   case "$f" in
     -|/dev/stdin)
       # --body-file - は heredoc の本文で読む（無ければ読めない）
       if [ -n "${IC_BODIES:-}" ]; then
         IC_TEXT="${IC_TEXT}
 ${IC_BODIES}"
-        return 0
+      else
+        ff_ic_body_fail stdin
       fi
-      return 1 ;;
+      return 0 ;;
+    /dev/null) return 0 ;;
+  esac
+  # 前の区間が書き出すファイルは、今ある中身が送る中身とは限らない。古い中身で分かる重複は従来どおり止める。
+  # 読むのは従来と同じ先頭の 400 行までにして、送らない中身を根拠に止める範囲を広げない
+  if ff_ic_written_in_call "$raw" "$f"; then incall=1; ff_ic_body_fail incall; fi
+  case "$f" in
     /*) ;;
     *)
-      [ -n "${IC_SEG_DIR:-}" ] || return 1
+      [ -n "${IC_SEG_DIR:-}" ] || { ff_ic_body_fail cwd; return 0; }
       f="${IC_SEG_DIR%/}/$f" ;;
   esac
-  [ -r "$f" ] || return 1
-  content="$(sed -n '1,400p' "$f" 2>/dev/null)" || return 1
+  if [ ! -e "$f" ]; then
+    case " ${IC_BODY_WHY:-} " in *' incall '*) ;; *) ff_ic_body_fail missing ;; esac
+    return 0
+  fi
+  if [ ! -f "$f" ]; then
+    ff_ic_body_fail kind
+    return 0
+  fi
+  if [ ! -r "$f" ]; then
+    ff_ic_body_fail perm
+    return 0
+  fi
+  { out="$(_ff_ic_read_prefix "$f")"; } 2>/dev/null
+  case "$out" in
+    k*) ;;
+    l*) ff_ic_body_fail large ;;
+    *) ff_ic_body_fail perm; return 0 ;;
+  esac
+  [ "$incall" -eq 0 ] || out="k$(printf '%s\n' "${out#?}" | sed -n '1,400p')"
   IC_TEXT="${IC_TEXT}
-${content}"
+${out#?}"
   return 0
 }
 
 # gh pr create の値を取る短いオプションの束（-t<件名> / -b<本文> / -F<path> / -H<head> / -R<repo>）
-ff_ic_gh_value_opt() { # <opt> <値>
+ff_ic_gh_value_opt() { # <opt> <値> <生の語>
   case "$1" in
     -t|--title|-b|--body) ff_ic_add_text "$2" ;;
-    -F|--body-file) ff_ic_read_body "$2" || IC_BODY_FAIL=1 ;;
+    -F|--body-file) ff_ic_read_body "$2" "$3" ;;
     -H|--head) IC_HEAD_ARG="$2" ;;
     -R|--repo) IC_REPO_ARG="$2" ;;
   esac
@@ -586,20 +770,20 @@ ${rentry}
       --) break ;;
       --title|--body|--body-file|--head|--repo|-t|-b|-F|-H|-R)
         i=$((i + 1))
-        [ "$i" -lt "${#IC_TOK[@]}" ] || { IC_BODY_FAIL=1; break; }
-        ff_ic_gh_value_opt "$t" "$(ff_ic_value "${IC_TOK[$i]}")"
+        [ "$i" -lt "${#IC_TOK[@]}" ] || { ff_ic_body_fail value; break; }
+        ff_ic_gh_value_opt "$t" "$(ff_ic_value "${IC_TOK[$i]}")" "${IC_TOK[$i]}"
         case "$t" in --title|--body|--body-file|-t|-b|-F) texts=1 ;; esac
         i=$((i + 1)); continue ;;
       --title=*|--body=*|--body-file=*|--head=*|--repo=*)
         opt="${t%%=*}"
         case "$raw" in -*) val="${raw#*=}" ;; *) val="${t#*=}" ;; esac
-        ff_ic_gh_value_opt "$opt" "$(ff_ic_value "$val")"
+        ff_ic_gh_value_opt "$opt" "$(ff_ic_value "$val")" "$val"
         case "$opt" in --title|--body|--body-file) texts=1 ;; esac
         i=$((i + 1)); continue ;;
       -t?*|-b?*|-F?*|-H?*|-R?*)
         opt="${t%"${t#-?}"}"
         case "$raw" in -*) val="${raw#-?}" ;; *) val="${t#-?}" ;; esac
-        ff_ic_gh_value_opt "$opt" "$(ff_ic_value "$val")"
+        ff_ic_gh_value_opt "$opt" "$(ff_ic_value "$val")" "$val"
         case "$opt" in -t|-b|-F) texts=1 ;; esac
         i=$((i + 1)); continue ;;
       --fill|--fill-first|--fill-verbose|-f)
@@ -611,8 +795,9 @@ ${rentry}
     esac
   done
   if [ "$fill" -eq 1 ] && [ "$texts" -eq 0 ]; then
-    IC_BODY_FAIL=1
+    ff_ic_body_fail fill
   fi
+  if [ -n "$IC_REPO_ARG" ]; then IC_NOTE_REPO=1; else IC_NOTE_HERE=1; fi
   if [ -n "$IC_TEXT" ]; then
     # PR を作る場所・自分のブランチ（--head）・別リポジトリ（--repo）を組に持たせる
     while IFS= read -r val; do
@@ -2175,6 +2360,9 @@ ff_issue_collision_judge() {
   IC_CUR_PIECE=""
   IC_SAW_PR=0
   IC_BODY_FAIL=0
+  IC_BODY_WHY=""
+  IC_NOTE_REPO=0
+  IC_NOTE_HERE=0
   IC_SEG_DIR=""
   case "$cmd" in
     *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*|*reopen*) ;;
@@ -2182,13 +2370,13 @@ ff_issue_collision_judge() {
   esac
   for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote; do
     if [ "$(type -t "$fn")" != function ]; then
-      printf 'note\n字句解析・作業ディレクトリ追跡の関数が無いため、同じ Issue の照会を省略しました\n'
+      ff_ic_emit_skip '字句解析・作業ディレクトリ追跡の関数が無く、コマンドを読めません'
       return 0
     fi
   done
   code="$(ff_lex_code "$cmd")" || lex_rc=$?
   if [ "$lex_rc" -ne 0 ]; then
-    printf 'note\n字句解析を完了できないため、同じ Issue の照会を省略しました\n'
+    ff_ic_emit_skip 'コマンドの字句解析を完了できません'
     return 0
   fi
   lex_rc=0
@@ -2197,14 +2385,14 @@ ff_issue_collision_judge() {
     *) IC_BODIES="" ;;
   esac
   if [ "$lex_rc" -ne 0 ]; then
-    printf 'note\nheredoc の終端を確定できないため、同じ Issue の照会を省略しました\n'
+    ff_ic_emit_skip 'heredoc の終端を確定できません'
     return 0
   fi
   ff_cwd_init "$cwd" "$cmd"
   lex_rc=0
   segs="$(ff_lex_segments "$code")" || lex_rc=$?
   if [ "$lex_rc" -ne 0 ]; then
-    printf 'note\n区間の分割を完了できないため、同じ Issue の照会を省略しました\n'
+    ff_ic_emit_skip 'コマンドの区間の分割を完了できません'
     return 0
   fi
   rest="${segs}"$'\001'
@@ -2225,12 +2413,12 @@ ff_issue_collision_judge() {
     esac
     [ "$seg_rc" -eq 0 ] && { ff_cwd_track "$piece" || seg_rc=$?; }
     if [ "$seg_rc" -ne 0 ]; then
-      printf 'note\n引用符の未終端などでコマンドを読めないため、同じ Issue の照会を省略しました\n'
+      ff_ic_emit_skip '引用符の未終端などで、コマンドを読めません'
       return 0
     fi
   done
   if [ "$IC_BODY_FAIL" -eq 1 ] && [ -z "$IC_NUMS" ] && [ -z "$IC_REOPENS" ]; then
-    printf 'note\nPR の本文を読めない（本文ファイル・置換・--fill）ため、同じ Issue の照会を省略しました\n'
+    ff_ic_emit_skip "PR が閉じる Issue。$(ff_ic_body_why)"
     return 0
   fi
   [ -n "$IC_NUMS" ] || [ -n "$IC_REOPENS" ] || { printf 'allow\n'; return 0; }
@@ -2243,7 +2431,7 @@ ff_issue_collision_judge() {
   IC_SKIP_SELF=0
   IC_QN=0
   IC_QTMP="$(mktemp -d "${TMPDIR:-/tmp}/ff-ic.XXXXXX" 2>/dev/null)" || {
-    printf 'note\n照会の作業領域を作れないため、同じ Issue の照会は未確認です\n'
+    ff_ic_emit_skip '照会の作業領域を作れません'
     return 0
   }
   IC_TMO=""
@@ -2365,9 +2553,11 @@ EOF
     [ "$IC_BR_FAIL" -eq 1 ] && note="${note}（git ls-remote）"
     [ "$IC_PR_FAIL" -eq 1 ] && note="${note}（gh pr list）"
     [ "$IC_TRUNC" -eq 1 ] && note="${note}（open PR の取得が 50 件で打ち切られ、閉じる PR を確認できません）"
-    [ "$IC_BODY_FAIL" -eq 1 ] && note="${note}（本文の一部を読めません）"
+    [ "$IC_BODY_FAIL" -eq 1 ] && note="${note}（本文の一部を読めません: $(ff_ic_body_why)）"
     [ "$IC_SKIP_REPO" -eq 1 ] && note="${note}（--repo で別のリポジトリを指すため、リモートブランチは照会していません）"
     [ "$IC_SKIP_SELF" -eq 1 ] && note="${note}（自分のブランチを確定できないため、リモートブランチは照会していません）"
+    note="${note}
+$(ff_ic_note_tail)"
   fi
   if [ -n "$IC_REOPEN_NOTES" ]; then
     if [ -n "$note" ]; then

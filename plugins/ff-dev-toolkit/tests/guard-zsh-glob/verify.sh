@@ -47,6 +47,11 @@
 # 空振り検出: RF（rm -f の未引用 glob。公開 https://github.com/feel-flow/ff-dev-toolkit/issues/165）は、走査の awk が失敗する（RF-C1）・ヘルパに ff_zsh_rm_force_scan が無い（RF-C2。名前だけ残って中身が変わる形）・引用が閉じないまま終わる（RF-C3。走査の rc 4）のどれでも rm の候補を判定不能の deny にし、glob 文字の無い rm -f はヘルパが壊れていても素通しにする（RF-C1'）。生の入力の "permission_mode" の綴りでは候補にせず、jq が壊れていても rm を含まない呼び出しは素通しにする（RF-C4。2026-11-25 Windows Git Bash 実測）。
 # 変異検出: RF の判定ヘルパの -f の条件を外す（RF-M1）・glob 修飾子 (N) の読み取りを外す（RF-M2）・setopt null_glob の読み取りを外す（RF-M3）・-i の除外を外す（RF-M4）と、それぞれ RFP15 / RFP6 / RFP7 / RFP5 と同形の呼び出しが rm の検出の deny（判定不能ではない）になり、N を含む修飾子だけを数えない条件を外す（RF-M7）・サブシェル / 置換を閉じたら setopt の効き目を戻す行を外す（RF-M8 / RF-M9）・--interactive=never を対話と読む（RF-M10）・並べ替えの oN を NULL_GLOB と読む（RF-M11）・語の終わりの条件を外す（RF-M12）と RF の x*(.) / 閉じた後の rm / --interactive=never / x*(oN) / 語の途中の (N) の呼び出しが素通しになり、生の入力（JSON）の改行 \n の直後の rm を数えない（RF-M13）と行頭に rm がある複数行の呼び出しが素通しになり、hook の rm の deny を外す（RF-M5）・rm の前置フィルタを閉じる（RF-M6）と RF1 と同形の呼び出しが素通しになる（2026-11-25 Windows Git Bash 実測。RZ 系の実 zsh の測定は zsh 5.9 / WSL）。
 # 変異検出: CC（Issue `#3292`）は、guard-zsh-glob.sh の is_claude_code_host を偽にする（CC-M1）と Claude Code の rm -f が (N) を出して赤、model 除外を外す（CC-M2）と Codex の rm -f から (N) が消えて赤、zsh-expansion-guard.sh の equals 除外を無効化する（CC-M3）と Claude Code の echo ===X が deny になって赤、hits からの equals 除去だけを外す（CC-M3b）と Claude Code の echo ===X $P が deny になって赤、model 除外を外す（CC-M4）と Codex の echo ===X が素通しになって赤、unavailable() の Claude Code 分岐を外す（CC-M5）と Claude Code の echo ===X $P (awk 失敗) が deny になって赤になる（suite 内実行で確認）。
+# 変異検出: CC-IN（Issue `#3323`）は、guard-zsh-glob.sh と zsh-expansion-guard.sh のどちらでも、context_window の分岐を消す（CC-M6）と
+#   model を持つ Claude Code の入力を素の zsh と読んで赤、turn_id の除外を消す（CC-M7）と turn_id を持つ入力を Claude Code と読んで赤になる。
+#   直す前の判定（model の有無だけ）では CC-IN1 と CC-IN4 が計 13 件赤になった（2026-12-24 macOS・zsh あり実測）。
+# 空振り検出: CC-IN3 は、見分ける手掛かりが無い・型が違う入力（model だけ・model が null・context_window が null / 文字列・turn_id の同居）を
+#   素通しにせず deny にすることを固定する（2026-12-24 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/guard-zsh-glob.sh hooks/run-bash-hooks.sh hooks/guard-exit-code.sh hooks/guard-background-cwd.sh
@@ -1162,6 +1167,46 @@ for c in 'echo ===X' 'echo ===' '=ls'; do
   run_hook "$c" CLAUDECODE=1 FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse
   assert_fire "CC-EQ4d: Antigravity（FF_DEV_TOOLKIT_AGY_HOOK_EVENT あり）は deny [$c]"
 done
+# Issue `#3323`: Claude Code v2.1.345 以降の hook 入力には model と context_window が載る（2026-12-24 に Code タブの
+# PreToolUse 入力を実測。キーと型だけを写し、値は架空）。model の有無だけで分けると Codex と読み違える。
+# Codex の入力は model と turn_id を持ち context_window を持たない（codex-cli 0.180.0 に埋め込まれた入力スキーマで確認）。
+CC_SHAPE_TAB='{"model":"m","context_window":{"context_window_size":1},"effort":{"level":"x"},"session_id":"s","prompt_id":"p","scratchpad_dir":"/x","transcript_path":"/x","permission_mode":"bypassPermissions","agent_id":"a","agent_type":"t","tool_use_id":"u"}'
+CC_SHAPE_MAIN='{"model":"m","context_window":{},"session_id":"s","permission_mode":"default","tool_use_id":"u"}'
+CC_SHAPE_CODEX='{"model":"m","turn_id":"t","session_id":"s","transcript_path":null,"permission_mode":"default","tool_use_id":"u"}'
+for hook in "$TARGET" "$EXP_TARGET"; do
+  hn="${hook##*/}"
+  for x in "$CC_SHAPE_TAB" "$CC_SHAPE_MAIN"; do
+    for c in 'echo =====' 'echo ===X' '=ls -la'; do
+      run_on_extra "$hook" "$c" "$x" CLAUDECODE=1
+      assert_pass "CC-IN1: model と context_window を持つ Claude Code の入力は素通し [$hn / $c]"
+    done
+    # 素の zsh（CLAUDECODE 無し）と grok / Antigravity は、入力が同じ形でも今までどおり止める
+    run_on_extra "$hook" 'echo =====' "$x"
+    assert_fire "CC-IN2a: CLAUDECODE が無ければ同じ入力でも deny [$hn]"
+    run_on_extra "$hook" 'echo =====' "$x" CLAUDECODE=1 GROK_PLUGIN_ROOT="$TEST_TMP"
+    assert_fire "CC-IN2b: grok は同じ入力でも deny [$hn]"
+    run_on_extra "$hook" 'echo =====' "$x" CLAUDECODE=1 FF_DEV_TOOLKIT_AGY_HOOK_EVENT=PreToolUse
+    assert_fire "CC-IN2c: Antigravity は同じ入力でも deny [$hn]"
+  done
+  # Codex の形と、どちらとも決められない形（model だけ・context_window がオブジェクトでない・turn_id が同居）は止める
+  for x in "$CC_SHAPE_CODEX" '{"model":"m"}' '{"model":"m","context_window":null}' '{"model":"m","context_window":"x"}' \
+    '{"model":"m","turn_id":"t","context_window":{}}' '{"model":null}'; do
+    run_on_extra "$hook" 'echo =====' "$x" CLAUDECODE=1
+    assert_fire "CC-IN3: CLAUDECODE を引き継いだ Codex と不明な形は deny [$hn / $x]"
+  done
+done
+# rm -f の案内も同じ判定に乗る（Claude Code の入力では (N) を案内しない・Codex の入力では残す）
+run_on_extra "$TARGET" 'rm -f dir/x-*.json && echo ok' "$CC_SHAPE_TAB" CLAUDECODE=1
+case "$DECISION:$REASON" in
+  deny:*'(N)'*) bad "CC-IN4: Claude Code の入力なのに (N) を案内した: [$REASON]" ;;
+  deny:*'setopt null_glob'*) ok "CC-IN4: model を持つ Claude Code の入力でも rm -f は deny のまま (N) を案内しない" ;;
+  *) bad "CC-IN4: 想定外: decision=[$DECISION] reason=[$REASON]" ;;
+esac
+run_on_extra "$TARGET" 'rm -f dir/x-*.json && echo ok' "$CC_SHAPE_CODEX" CLAUDECODE=1
+case "$DECISION:$REASON" in
+  deny:*'dir/x-*.json(N)'*) ok "CC-IN5: Codex の入力（model と turn_id）は (N) を残す" ;;
+  *) bad "CC-IN5: Codex の rm -f 案内が変わった: decision=[$DECISION] reason=[$REASON]" ;;
+esac
 # CC 変異検出（Issue `#3292`）
 CCMUT="$TEST_TMP/cc-mut"
 make_tree "$CCMUT"
@@ -1199,6 +1244,26 @@ if rf_mutate "CC-M5" 's/if \[ "\$is_claude_code" -eq 0 \]; then/if true; then/' 
   run_on "$CCMUT/tests/lib/zsh-expansion-guard.sh" 'echo ===X $P' CLAUDECODE=1 FF_ZSH_GLOB_AWK=false
   if [ "$DECISION" = "deny" ]; then ok "CC-M5: unavailable() の Claude Code 分岐を外すと echo ===X \$P (awk 失敗) が deny になって赤になる"; else bad "CC-M5: 変異が効いていない: decision=[$DECISION] out=[$OUT]"; fi
 fi
+# Issue `#3323` の変異: context_window の分岐を消すと Claude Code の入力が deny へ戻り、turn_id の除外を消すと Codex の形が素通しになる
+for hook in "$TARGET" "$EXP_TARGET"; do
+  case "$hook" in "$TARGET") mdst="$CCMUT/hooks/guard-zsh-glob.sh" ;; *) mdst="$CCMUT/tests/lib/zsh-expansion-guard.sh" ;; esac
+  cp "$TARGET" "$CCMUT/hooks/guard-zsh-glob.sh"
+  cp "$EXP_TARGET" "$CCMUT/tests/lib/zsh-expansion-guard.sh"
+  if rf_mutate "CC-M6" 's/(\.context_window | type) == "object"/false/' "$hook" "$mdst"; then
+    run_on_extra "$mdst" 'rm -f dir/x-*.json; echo ===== $P' "$CC_SHAPE_TAB" CLAUDECODE=1
+    case "$DECISION:$REASON" in
+      deny:*'(N)'* | deny:*'= 始まりの語'*) ok "CC-M6: context_window の分岐を消すと Claude Code の入力を素の zsh と読んで赤になる [${hook##*/}]" ;;
+      *) bad "CC-M6: 変異が効いていない [${hook##*/}]: decision=[$DECISION] reason=[$REASON]" ;;
+    esac
+  fi
+  if rf_mutate "CC-M7" 's/(has("turn_id") | not)/true/' "$hook" "$mdst"; then
+    run_on_extra "$mdst" 'rm -f dir/x-*.json; echo =====' '{"model":"m","turn_id":"t","context_window":{}}' CLAUDECODE=1
+    case "$DECISION:$REASON" in
+      deny:*'(N)'* | deny:*'= 始まりの語'*) bad "CC-M7: 変異が効いていない [${hook##*/}]: decision=[$DECISION] reason=[$REASON]" ;;
+      *) ok "CC-M7: turn_id の除外を消すと turn_id を持つ入力を Claude Code と読んで赤になる [${hook##*/}]" ;;
+    esac
+  fi
+done
 
 echo
 if [ "$FAIL" -gt 0 ]; then

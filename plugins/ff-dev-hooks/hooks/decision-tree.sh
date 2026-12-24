@@ -30,6 +30,10 @@
 # 1 行を残して区別できるようにする（UserPromptSubmit / Stop の exit 0 では stderr はモデルへ
 # 入らないので、観測点は hook ログだけになる）。
 #
+# 時間の上限（Issue `#3344`）: Windows のホストは時間切れで起動役の bash しか止められず、hook と route.sh は
+# 残って最後まで走る。ホストの停止を当てにせず、ルータは自分の上限（ROUTE_DEADLINE_MS）で子の git
+# ごと止め、その回は (unmeasured) で抜ける。
+#
 # 環境変数:
 #   FF_DEV_TOOLKIT_SKIP=decision-tree    この hook を無効化する（ルータも記録も走らない。鍵の名簿は
 #                                        scripts/lib/l4-declarations.tsv、判定は scripts/lib/l4-declarations.sh）
@@ -50,6 +54,7 @@
 # 切れたのに差が 1 の回があった（50 回中 2 回。捨て読みを飛ばして書き手が SIGPIPE。Issue `#2020`）。
 INPUT_TIMEOUT_SECONDS=2
 DRAIN_TIMEOUT_SECONDS=2
+HOOK_STARTED="${EPOCHREALTIME:-}"
 input=""
 DRAIN_STARTED=$SECONDS
 IFS= read -r -t "$INPUT_TIMEOUT_SECONDS" -d '' input
@@ -92,6 +97,52 @@ if ff_l4_skipped 'decision-tree' 'retired-stop'; then exit 0; fi
 
 unmeasured() { echo "decision-tree: (unmeasured) $1" >&2; exit 0; }
 
+# ルータを打ち切る時刻（この hook の起動からのミリ秒）。hooks.json の timeout 5 秒より、bash の起動と
+# 打ち切り後の後始末のぶん（Windows の実測で合わせて 0.5 秒ほど）を引いて短くする
+ROUTE_DEADLINE_MS=4300
+# 打ち切りまでの残りを `秒.ミリ秒` で limit へ置く。残りが 0.1 秒も無い回と、時計が動いて範囲を外れた回は 1 を返す。
+# SECONDS は秒の境目をまたぐだけで 1 増え、持ち時間を最大 1 秒読み違えて間に合うはずの回まで打ち切る（Windows で
+# 5 回中 1 回）。EPOCHREALTIME の無い bash 4 以前だけ SECONDS で代える
+set_route_limit() {
+  local now="${EPOCHREALTIME:-}" spent left
+  if [ -n "$HOOK_STARTED" ] && [ -n "$now" ]; then
+    spent=$(((${now/[.,]/} - ${HOOK_STARTED/[.,]/}) / 1000))
+  else
+    spent=$((SECONDS * 1000))
+  fi
+  left=$((ROUTE_DEADLINE_MS - spent))
+  [ "$left" -ge 100 ] && [ "$left" -le "$ROUTE_DEADLINE_MS" ] || return 1
+  printf -v limit '%d.%03d' "$((left / 1000))" "$((left % 1000))"
+}
+# $1 秒で終わらないルータを、子の git ごと止める。`set -m` の背景ジョブは自分のプロセスグループを持つので、負の pid への
+# 1 回の kill がグループ全体へ届く（直接の子だけを止めると git が残る）。監督役も先に別のグループへ移し、ルータと
+# 見張りはその中で起動する。hook がどの時点で止められても監督役が残り、ルータを上限で片付けて、見張りと作業用の
+# 置き場も消す。
+# `kill 0`（自分のグループ全体）は使わない: グループを作れなかった回に、hook を起動したホストまで止める。
+# 見張りの出力は閉じておく（呼び出し元の $(…) のパイプを握ると、上限まで戻らない）。
+# 届かない範囲: Windows では、git.exe が自分で起動した子（サブモジュールの中の git status）は止まらず、自分の仕事が
+# 終わるまで残る。
+route_within() {
+  local router watchdog rc
+  {
+    set -m
+    {
+      set -m
+      bash "$ROUTER" --git --route-only --scratch "$scratch" </dev/null 2>/dev/null &
+      router=$!
+      { sleep "$1"; kill -KILL -- "-$router" || kill -KILL "$router"; } </dev/null >/dev/null 2>&1 &
+      watchdog=$!
+      wait "$router"; rc=$?
+      kill -KILL -- "-$watchdog" || kill -KILL "$watchdog"
+      rm -rf "$scratch"
+      exit "$rc"
+    } &
+    wait "$!"; rc=$?
+    set +m
+  } 2>/dev/null
+  return "$rc"
+}
+
 command -v jq >/dev/null 2>&1 || unmeasured "jq が無いため hook 入力を解釈できません"
 
 nl='
@@ -103,7 +154,7 @@ meta="$(printf '%s' "$input" | jq -r '
   (.transcript_path // "")' 2>/dev/null)" || unmeasured "hook 入力が JSON として読めません"
 # Windows の jq.exe は改行を \r\n で出す。`$(…)` が落とすのは末尾だけなので、値の区切りに
 # 残る \r を落とす（落とさないと event が `UserPromptSubmit\r` になり無記録で終わる。Issue `#2017`）。
-meta="${meta//$'\r'/}"
+ff_drop_cr meta
 meta_rest="$meta"
 FIELD=""
 pop_field() {
@@ -144,8 +195,19 @@ now_epoch="$(date -u +%s 2>/dev/null)" || now_epoch="0"
 # ---- UserPromptSubmit: 根の答えをセッション記録へ ----------------------------------------
 if [ "$event" = "UserPromptSubmit" ]; then
   [ -n "$cwd" ] && [ -d "$cwd" ] || unmeasured "cwd が無いためルータを走らせられません"
-  out="$(cd "$cwd" 2>/dev/null && bash "$ROUTER" --git 2>/dev/null)"
+  # git の index の写しと一時ファイルの置き場（監督役が消す）。hook ごとに別の名前にする: 同じセッションの回が重なると、
+  # 互いの写しを消し合い、git は無い index を空と読んで全ファイルを削除扱いにする。記録の置き場ではなく一時領域に
+  # 置く: 記録の置き場がリポジトリの中にあると、写しが未追跡ファイルとして判定に入る。`-p` を付けず、既にある名前は使わない。権限は umask で絞る（Git Bash の
+  # `mkdir -m` は、作った後の権限の変更に失敗してエラーを返す）
+  scratch="${TMPDIR:-/tmp}/ff-decision-tree.$$.$RANDOM"
+  case "$scratch" in /* | [A-Za-z]:*) ;; *) scratch="$PWD/$scratch" ;; esac
+  (umask 077 && mkdir "$scratch") 2>/dev/null || unmeasured "作業用の置き場を作れません: ${scratch}"
+  # 残り時間はルータを起動する直前に測る
+  set_route_limit || { rmdir "$scratch" 2>/dev/null; unmeasured "残り時間が足りないためルータを起動しません"; }
+  out="$(cd "$cwd" 2>/dev/null && route_within "$limit")"
   rc=$?
+  # 137 = 128 + SIGKILL。見張りが止めた回
+  [ "$rc" -ne 137 ] || unmeasured "ルータが ${limit} 秒で終わらないため止めました"
   route="$(printf '%s\n' "$out" | awk -F= '/^DT_ROUTE=/ { print $2; exit }')"
   reason="$(printf '%s\n' "$out" | awk -F= '/^DT_REASON=/ { sub(/^DT_REASON=/, ""); print; exit }')"
   case "$route" in

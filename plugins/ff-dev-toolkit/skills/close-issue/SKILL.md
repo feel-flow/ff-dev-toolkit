@@ -102,7 +102,7 @@ MCP: 取得値: MCPでIssue title/body と PR diff/rollup/reviewDecision。形�
 
 - **根拠は AC の指す対象を測っているか**: AC ごとに「根拠が測った対象 = AC が指す対象」を 1 行で書く。「測れない」= 未達（他 AC の達成数で埋めない）。bug 原因未確定なら「原因未確定。次回読めるようにする計測を入れた / 入れていない」を報告する。
 - 「未達」と「AC が実装より古い」を区別する。AC なしは手順 6 へ。
-- **未達解消（手順 4）**: 未達は実装・検証・fix commit push → 手順 1 へ戻る。**現 Issue の AC はスコープ外発見ではない**（別 Issue 移管禁止。仕様変更が必要な場合のみ停止。独立発見は[三分岐](../../docs-template/05-operations/deployment/workflow-principles.md)へ）。
+- **未達解消（手順 4）**: 未達は実装・検証・fix commit push → 手順 1 へ戻る。**現 Issue の AC はスコープ外発見ではない**（別 Issue 移管禁止。例外は `/long-run` の実行中に[承認済みで抜き出した行](references/ac-judgement.md#未達-ac-の解消自動修正ループ)だけ。仕様変更が必要な場合のみ停止。独立発見は[三分岐](../../docs-template/05-operations/deployment/workflow-principles.md)へ）。
 
 ### 5. Issue 本文の更新（チェックボックス + 工数実績）
 

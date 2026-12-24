@@ -413,7 +413,7 @@ dialect_fallback_check_tracked() {
         first=""
         IFS= read -r first < "$top/$file" || true
         first="${first%$'\r'}"
-        # shebang の集合は tests/lib/pipefail-grep-q.sh / tests/shellcheck/verify.sh と同じ形
+        # shebang の集合は tests/lib/pipefail-grep-q.sh / tests/shellcheck/scan.sh と同じ形
         case "$first" in
           '#!'*[/\ ]sh|'#!'*[/\ ]sh' '*|'#!'*[/\ ]bash|'#!'*[/\ ]bash' '*|'#!'*[/\ ]dash|'#!'*[/\ ]dash' '*|'#!'*[/\ ]ksh|'#!'*[/\ ]ksh' '*) ;;
           *) continue ;;

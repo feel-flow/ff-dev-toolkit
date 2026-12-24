@@ -213,8 +213,8 @@ if pre_commit_steps_body="$(section_scope_extract "$PRE_COMMIT_SKILL" "$PRE_COMM
 else
   bad "pre-commit-check — プリフライトの実行手順節を切り出せません（${pre_commit_steps_body}）"
 fi
-check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '種別 J の `run-all` と種別 C の `shellcheck` は単体でも数分かかる' \
-  '種別 J の run-all と種別 C の shellcheck は単体でも数分かかる実測'
+check_pre_commit_shell_step "$PRE_COMMIT_PREFLIGHT_HEADING" '種別 J の `run-all` と種別 C の `shellcheck`・`shellcheck-part2` は単体でも数分かかる' \
+  '種別 J の run-all と種別 C の shellcheck・shellcheck-part2 は単体でも数分かかる実測'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '種別 C・J は他の suite と分けて回す' \
   '種別 C・J を他の suite と分けて回す起動'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '1 つでも非 0 なら非 0 で終わる' \
@@ -383,8 +383,8 @@ check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '# G が当たった回�
 
 # 手順 8 の種別 J（ff-dev-toolkit を含む shell の回。Issue `#3228`）。run-all を種別 C から J へ移し、staged が
 # すべてプラグインの外にある回に回さない。行・名指し・回さない理由・条件を依存の宣言から導かない規定・実行例の条件コメントを pin する。
-check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` |' \
-  '固定表の種別 C がリポジトリ全体の shell に repository-test-contracts と shellcheck を名指しする'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `repository-test-contracts` / `shellcheck` / `shellcheck-part2` |' \
+  '固定表の種別 C がリポジトリ全体の shell に repository-test-contracts・shellcheck・shellcheck-part2 を名指しする'
 check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| J. ff-dev-toolkit を含む shell の回（Cへの条件付き追加） | 種別 C に当たり、かつ staged（ACDMRT）に `plugins/ff-dev-toolkit/**` のパスがある回' \
   '固定表の種別 J（ff-dev-toolkit を含む shell の回の条件付き追加）'
 check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| `run-all` |' \

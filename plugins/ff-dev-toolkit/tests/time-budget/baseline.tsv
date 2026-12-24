@@ -101,6 +101,7 @@ link-sub-issues	10
 live-ace-gates	10
 live-ace-gates-selftest	38
 locale-comparison	10
+long-run-check	10
 long-task-commit-contract	10
 markdown-patch-discipline-refs	10
 markdownlint	14

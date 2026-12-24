@@ -41,6 +41,7 @@ else
   exit "$incomplete_status"
 fi
 pids=()
+names=()
 expired_notes=()
 json_timeout=""
 timer=""
@@ -48,16 +49,31 @@ incomplete=0
 # 拒否された呼び出しは前段の生成も走っていない。各ガードの理由文は違反形だけを示すため、
 # 前段のファイルが在る前提で次の呼び出しを組む往復を集約側の1行で防ぐ。
 not_run_note='この呼び出しは 1 つも実行されていません（同じ呼び出しの前段で作るつもりだったファイル・書き込みも存在しません）。生成と、ガードに当たる反映は別の呼び出しに分けて再実行してください。'
+timeout_outcome() {
+  # <最終の判定>。時間切れの知らせの末尾に 1 回だけ足す、操作の扱い（Issue `#3315`）。
+  # 判定は書き換えの再検査まで含めて最後に決まるので、出口でだけ呼ぶ。実行するかどうかを最後に決めるのは
+  # ホストなので「実行した」とは書かない。
+  case "$1" in
+    deny) printf '%s' '操作は続行していません。同時に調べたほかの判定で止めました。' ;;
+    ask) printf '%s' 'この時間切れでは操作を止めていませんが、同時に調べたほかのフックの判定で確認待ちです。' ;;
+    *) printf '%s' 'この時間切れでは操作を止めていません（続行）。同時に調べたほかのフックにも、停止の判定はありません。' ;;
+  esac
+}
 finish() {
   if [ "$incomplete" -ne 0 ] && [ "$incomplete_status" -ne 0 ]; then blocking="$incomplete_status"; fi
   # exit 2 の未実行注記はホストへ返す親の末尾に一度だけ足す。
-  if [ "$blocking" -eq 2 ] && [ "$incomplete_status" -eq 0 ]; then printf '%s\n' "$not_run_note" >&2; fi
+  if [ "$blocking" -eq 2 ] && [ "$incomplete_status" -eq 0 ]; then
+    [ "${#expired_notes[@]}" -eq 0 ] || printf '%s\n' "$(timeout_outcome deny)" >&2
+    printf '%s\n' "$not_run_note" >&2
+  fi
   exit "$blocking"
 }
 emit_timeout_only() {
   # 他に届ける JSON が無いときも、打ち切った hook を黙って捨てない。
   # 終了コード 2 では json_timeout を空にしてあり、stderr の診断行だけを使う。
   [ -n "$json_timeout" ] || return 0
+  json_timeout="$json_timeout
+$(timeout_outcome none)"
   if ! jq -n --arg note "$json_timeout" '{systemMessage:$note,hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$note}}'; then
     printf '%s\n' "$json_timeout" >&2
   fi
@@ -95,6 +111,21 @@ if [ "${ff_bash_hooks_revalidated:-0}" != 1 ]; then
   notice_owner=1
   export FF_BASH_HOOKS_NOTICE_LOG="$batch_dir/notices.log"
 fi
+# 入力は子ごとに別のファイルで渡す。1 つを全員で読むと、bash 3.2 の read -d '' が互いを待たせ、19 本で 64 KB を
+# 読むだけで 5 秒、256 KB では 10 秒の枠を使い切る（Issue `#3315`）。1 KB 以下は差が出ないので分けない。
+# 写しは子を起動する前に全部作る。一時領域の空きが足りないまま子を起動すると、子の結果も書けず、拒否が黙って
+# 消えるため。余分の写し（子 1 つにつき 3 本）は、子の結果 2 つと子が使う一時ファイルの空きの確認で、作れた後に
+# 消す。1 本でも作れない回は写しを全部消し、全員が共有のファイルを読む（遅くなるだけで、検査は落とさない）。
+copies=()
+if [ "${#input}" -gt 1024 ]; then
+  for ((index=0; index<$#*4; index++)); do copies[$index]="$batch_dir/$index.in"; done
+  if tee "${copies[@]}" < "$batch_dir/input" > /dev/null 2>&1; then
+    rm -f "${copies[@]:$#}"
+  else
+    rm -f "${copies[@]}" 2>/dev/null || true
+    copies=()
+  fi
+fi
 index=0
 for hook in "$@"; do
   # 破損した1本だけを除外し、他の子の拒否判定を失わない。
@@ -104,8 +135,10 @@ for hook in "$@"; do
     continue
   fi
   # 従来の独立した並行 hook と同じプロセス境界を保つ。変数や exit は漏れない。
-  bash "$hook" < "$batch_dir/input" > "$batch_dir/$index.out" 2> "$batch_dir/$index.err" &
+  bash "$hook" < "${copies[$index]:-$batch_dir/input}" > "$batch_dir/$index.out" 2> "$batch_dir/$index.err" &
   pids[$index]=$!
+  # 番号は起動できた子だけを数えるので登録順とずれる。知らせには実際に起動した子の名前を添える（置き場所は出さない）。
+  names[$index]="${hook##*/}"
   index=$((index + 1))
 done
 # 子の旧来の10秒枠を保ち、親の登録枠（30秒）へ結果集約の余裕を残す。Windows の Git Bash（MSYS /
@@ -145,7 +178,7 @@ for ((index=0; index<hook_count; index++)); do
   if [ "${expired[$index]:-0}" -eq 1 ]; then
     wait "$pid" 2>/dev/null || true
     unset 'pids[index]'
-    timeout_line="ff-dev-toolkit: hook $((index + 1)) は時間内に完了しませんでした"
+    timeout_line="ff-dev-toolkit: hook $((index + 1))（${names[$index]}）は ${child_limit} 秒の制限時間内に完了しませんでした。このフックの検査は済んでいません。"
     echo "$timeout_line" >&2
     expired_notes+=("$timeout_line")
     incomplete=1
@@ -156,12 +189,12 @@ for ((index=0; index<hook_count; index++)); do
   unset 'pids[index]'
   cat "$batch_dir/$index.err" >&2 || incomplete=1
   if [ "$rc" -ne 0 ]; then
-    echo "ff-dev-toolkit: hook $((index + 1)) が終了コード $rc を返しました" >&2
+    echo "ff-dev-toolkit: hook $((index + 1))（${names[$index]}）が終了コード $rc を返しました" >&2
     incomplete=1
     [ "$rc" -ne 2 ] || blocking=2
   fi
   if [ ! -f "$batch_dir/$index.out" ] || [ ! -r "$batch_dir/$index.out" ]; then
-    echo "ff-dev-toolkit: hook $((index + 1)) の結果を読み込めません" >&2
+    echo "ff-dev-toolkit: hook $((index + 1))（${names[$index]}）の結果を読み込めません" >&2
     incomplete=1
   elif [ -s "$batch_dir/$index.out" ]; then
     outputs[${#outputs[@]}]="$batch_dir/$index.out"
@@ -208,6 +241,8 @@ reject_rewrite() {
 $1
 $(rewrite_stop_block)"
   # 終了コード2以外では json_timeout も載せる（emit_timeout_only / 集約 jq と同じ契約）。
+  [ -z "$json_timeout" ] || json_timeout="$json_timeout
+$(timeout_outcome deny)"
   if ! jq -n --arg reason "$reason" --arg timeout "$json_timeout" '
     {hookSpecificOutput: {
       hookEventName: "PreToolUse",
@@ -330,6 +365,12 @@ else
   # 判定を読めない回も「届いた」に数えない（記録を消す = 次の呼び出しで改めて出す側へ倒す）。
   final_decision="$(printf '%s' "$merged" | jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null)" || final_decision=""
   final_decision="${final_decision//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+  if [ "${#expired_notes[@]}" -gt 0 ]; then
+    if with_outcome="$(printf '%s' "$merged" | jq --arg outcome "$(timeout_outcome "$final_decision")" '
+      .systemMessage = ([.systemMessage // empty, $outcome] | join("\n"))
+      | .hookSpecificOutput.additionalContext = ([.hookSpecificOutput.additionalContext // empty, $outcome] | join("\n"))
+    ')"; then merged="$with_outcome"; fi
+  fi
   if ! printf '%s\n' "$merged"; then
     incomplete=1
   elif [ "${#expired_notes[@]}" -eq 0 ] && [ -n "$final_decision" ] && [ "$final_decision" != deny ]; then

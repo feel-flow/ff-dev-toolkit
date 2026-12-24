@@ -7,7 +7,8 @@
 # Issue #840: non-interactive single-shot runs (codex exec) are tool-style
 # invocations whose stdout is the deliverable (cross-model review), so the
 # contract must not be injected there. Codex hook inputs always carry `model`
-# (Claude Code's UserPromptSubmit input never does), and codex exec forces
+# (Claude Code v2.1.345 and later may carry it too, with a `context_window`
+# object and no `turn_id`; Issue `#3323`), and codex exec forces
 # approval policy "never" in headless mode, which reaches hooks as
 # permission_mode "bypassPermissions" (interactive Codex TUI reports
 # "default"). Both fields together identify the non-interactive Codex path.
@@ -112,7 +113,9 @@ process.stdin.on("end", () => {
   if (decided) finish(decided);
   try {
     const input = JSON.parse(source);
-    const codexHost = typeof input.model === "string" && input.model !== "";
+    const cw = input.context_window;
+    const claudeCode = cw !== null && typeof cw === "object" && !Array.isArray(cw) && !("turn_id" in input);
+    const codexHost = typeof input.model === "string" && input.model !== "" && !claudeCode;
     const nonInteractive = input.hook_event_name === "UserPromptSubmit"
       && input.permission_mode === "bypassPermissions";
     if (codexHost && nonInteractive) finish("skip");

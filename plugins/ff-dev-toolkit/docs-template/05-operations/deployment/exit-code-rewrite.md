@@ -2,7 +2,7 @@
 
 Claude Code の PreToolUse は `updatedInput` で入力全体を置換し、`additionalContext` でエージェントへ通知できる（[公式仕様](https://code.claude.com/docs/en/hooks#pretooluse-decision-control)）。本ガードは通常の権限判定を維持するため、自動 allow を追加しない。
 
-対応を確認する環境は `CLAUDECODE=1` と `CLAUDE_PROJECT_DIR` を持ち、入力に `model` が無く grok root が無い PreToolUse。未対応・未確認ホストでは従来の抜け道付き deny を維持する。環境変数は能力を見分ける補助であり、認証境界ではない。
+対応を確認する環境は `CLAUDECODE=1` と `CLAUDE_PROJECT_DIR` を持ち、grok root が無く、入力が Claude Code の形の PreToolUse。Claude Code の形とは、`model` が無いか、`context_window` がオブジェクトで `turn_id` が無いもの（Claude Code は v2.1.345 以降 `model` も載せる。`turn_id` は Codex の入力だけにある）。未対応・未確認ホストでは従来の抜け道付き deny を維持する。環境変数は能力を見分ける補助であり、認証境界ではない。
 
 書き換えを提案する終了コードの扱いは次の 2 つ。
 

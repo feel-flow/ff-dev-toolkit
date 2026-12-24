@@ -6,8 +6,13 @@
 #   - lib/ の外で source される共有のファイル（hook が source する asdd-hook-gate.sh、アダプタが source する adapter-common.sh）
 #   - scripts/lib/ のシェル以外のデータ（multi-agent.sh が Windows で読む knowledge-read-acl.ps1）
 #   - プラグインの外のスクリプト（リポジトリルートの scripts/）
+#   - suite が起動するテスト（scripts/tests/ の .mjs）だけが読むファイル。suite の字面に出ないので、照合は宣言の漏れを見ない
+#   - 対象集合を 2 区画に分けた suite（shellcheck / shellcheck-part2）。ほかの suite の変更で 2 本が揃って選ばれること
 # 列: <変更パス（プラグインルート相対。/ 始まりはリポジトリルート相対）><TAB><suite><TAB><出典>
 hooks/asdd-hook-gate.sh	guard-shell-save	not-relayed:source-outside-lib
 scripts/adapters/adapter-common.sh	review-wrapper-shim	not-relayed:source-outside-lib
 scripts/lib/knowledge-read-acl.ps1	stop-reason-evidence	not-relayed:non-shell-data
 /scripts/setup-cloud-env.sh	cloud-env-setup	not-relayed:outside-plugin
+/plugins/ff-legal-checker/README.md	scripts-node-tests	not-relayed:read-by-test
+tests/merge-cleanup/verify.sh	shellcheck	not-relayed:split-scan
+tests/merge-cleanup/verify.sh	shellcheck-part2	not-relayed:split-scan

@@ -175,6 +175,11 @@
 # 登録順の後方にあると、最後に 1 本だけ残って全体の壁時計を引き延ばすため。**変えるのは
 # 起動順だけ**で、実行対象・同時実行数・出力順（登録順）・elapsed-sec の並びは変えない。
 #
+#   例外: 鮮度検査（FRESHNESS_SUITES。origin の既定ブランチが先に進むと赤になる suite）は、所要に
+#         関係なく最初に起動する（Issue `#3342`）。所要の順だと開始が走行の後半になり、走行中に別の
+#         PR がマージされただけで、ほかが全部通ったゲートが赤になるため。記録が無い・崩れている
+#         回も同じ。この 2 本が終わった後の前進は、この回では見つけない
+#
 #   記録: 既定一覧の実行は <git common dir>/ff-dev-toolkit/run-all-elapsed.tsv を読み書きする
 #         （`<suite 名>\t<秒>` の行）。common dir なので同じリポジトリの worktree 間で共有する —
 #         suite の所要は checkout ではなくリポジトリで決まり、新しい worktree の初回から効く。
@@ -784,8 +789,10 @@ else
     # suite のヘッダ）。抑制ディレクティブの構文エラーは「そのファイルの静的検査が
     # 丸ごと止まる」形なので、ゲートが無いと永久に気付けない。検出力は同 suite 内の
     # fixture 2 本（不正ディレクティブ / 正しいディレクティブ + error 未満の指摘）で
-    # 常設実測する。shellcheck が PATH に無ければ丸ごと ○ skip（単体で〜14 秒）。
+    # 常設実測する。shellcheck が PATH に無ければ丸ごと ○ skip。
+    # CPU 時間を時間予算に収めるため、対象集合を 2 区画に分けて 1 区画ずつ走査する（Issue `#3314`）。
     "$SCRIPT_DIR/shellcheck/verify.sh"
+    "$SCRIPT_DIR/shellcheck-part2/verify.sh"
     # GNU / BSD で意味が変わる短オプション（stat -f / date -r）を `||` の先頭側に置き、後ろの腕で
     # 同じコマンドの別方言へ倒す形を tracked shell ソース全体で静的に止める（Issue `#1807`）。
     # 針が 1 ファイル（changelog 断片ライブラリ）にしか当たっておらず adapter-common.sh で
@@ -1100,6 +1107,10 @@ else
     # 母集団・類似の信号・Issue 一覧の不足を「未確認」に倒す既定）と、適用が履歴を消していないことの
     # 照合を合成の台帳 fixture で実測する。通信しない。fixture の置き場を作れない回は skip せず赤。
     "$SCRIPT_DIR/observation-refine/verify.sh"
+    # 長時間実行の判定（scripts/long-run-check.sh。Issue `#3338`）。実行票を読めない・書式が違う・
+    # 塊 0 件の回が「続ける」にならないこと、任せていないマージが通らないことを合成の実行票で実測する。
+    # 通信しない。一時領域を作れない回は skip せず赤。
+    "$SCRIPT_DIR/long-run-check/verify.sh"
     # 読み取り境界の Windows 経路のうち、ACL helper を常駐させる経路（W6 / W7 / W16。Issue `#2711`）。
     # coproc と動的 FD（bash 4 以上）でだけ成立するので、それらの無い shell では suite ごと ○ skip する
     # （`# run-all-required: no`。部分 skip を出さない）。stub は knowledge-lookup の fixture を共有する。
@@ -1205,7 +1216,7 @@ else
     "$SCRIPT_DIR/assess-impact/verify.sh"
     # 決定木 v0（scripts/decision-tree/tree.tsv + route.sh / hooks/decision-tree.sh /
     # effort-report.sh --unreached-leaves）の到達性と契約。実 tree の静的検査（葉の実在・
-    # 到達性・深さ ≤ 4・葉 ≤ 62・木に載っていないスキル / hook）を route.sh --check で通し、
+    # 到達性・深さ ≤ 4・葉 ≤ 65・木に載っていないスキル / hook）を route.sh --check で通し、
     # 合成 plugin root への変異注入で --check の検出力を毎回測る。根の規則（off / 未設定で
     # バイト同一・jev-decide を呼ばない）と FF_JEV_MODE=on の二段構え（偽 jev-decide の
     # exit 0 / 10 / 11 / 12 / 2）、hook の記録と fail-soft、読み手の (unmeasured) /
@@ -1710,8 +1721,9 @@ REQUIRED_SUITES=(
   # shellcheck（外部バイナリ）が要る。抑制ディレクティブの構文エラーは「そのファイルの
   # 静的検査が静かに止まる」形で、他のどの suite も見ていない。黙って skip すると
   # ゲートを入れた意味が丸ごと消えるので明示許可を要求する（Issue `#530`）。
-  # 未導入環境では FF_RUN_ALL_ALLOW_SKIP=shellcheck が要る（brew/apt で導入可）。
+  # 未導入環境では FF_RUN_ALL_ALLOW_SKIP="shellcheck shellcheck-part2" が要る（brew/apt で導入可）。
   shellcheck
+  shellcheck-part2
   # mcp/node_modules が要る。型検査ゲート 2 系統ぶんがここに乗っている（#372）
   mcp-dist-gate
   mcp-vitest
@@ -1978,7 +1990,6 @@ MISS_PROBE_BASELINE=(
   changelog-contract
   changelog-digest
   changelog-public-tags-selftest
-  changelog-public-tags
   cli-registry-completeness
   docs-frontmatter-repo-selftest
   docs-frontmatter-repo
@@ -2017,7 +2028,6 @@ MISS_PROBE_BASELINE=(
   update-check
   validate-docs-placeholders-selftest
   validate-docs-placeholders
-  weekly-health-contract
   worktree-preflight-contract
 )
 
@@ -3515,7 +3525,8 @@ ff_scripts_include_run_all_verify() {
 }
 
 # 鮮度検査 suite の名簿（origin/<default> の先行で `✗ 鮮度:` を出して落ちる suite）。
-# 待機明けの base 鮮度停止（ff_post_wait_check_base_freshness。Issue `#3041`）が対象判定に使う。
+# 待機明けの base 鮮度停止（ff_post_wait_check_base_freshness。Issue `#3041`）が対象判定に、
+# 並列実行の起動順（ff_launch_freshness_first。Issue `#3342`）が先頭へ動かす対象に使う。
 # 実体（tests/lib/stale-base.sh を読み込む suite 集合）との一致は tests/run-all/cases/wait-base-freshness.sh が固定する。
 FRESHNESS_SUITES=(
   "changelog-fragments"
@@ -4755,6 +4766,29 @@ ff_plan_launch_order() {
   LAUNCH_ORDER_NOTE="前回の経過秒の長い順（記録なし ${counts##* } 件を先に、記録あり ${counts%% *} 件を秒の降順で起動）"
 }
 
+# 鮮度検査（FRESHNESS_SUITES）を、所要の記録の有無に関係なく先頭へ動かす（Issue `#3342`）。残りの並びは
+# 変えない。記録を使わない回（明示引数・入れ子）は対象外。照合は記録と同じ suite 名で行う — 起動順しか
+# 変えないので、別の場所にある同名の suite に当たっても結果は変わらない。
+ff_launch_freshness_first() {
+  local i name head_names=""
+  local -a head rest
+  [[ -n "$ELAPSED_RECORD" && ${#LAUNCH_ORDER[@]} -gt 0 ]] || return 0
+  head=()
+  rest=()
+  for i in "${LAUNCH_ORDER[@]}"; do
+    name="$(ff_suite_name "${SCRIPTS[$i]}")"
+    case " ${FRESHNESS_SUITES[*]} " in
+      *" $name "*) head+=("$i"); head_names="${head_names:+$head_names }$name" ;;
+      *) rest+=("$i") ;;
+    esac
+  done
+  [[ ${#head[@]} -gt 0 ]] || return 0
+  LAUNCH_ORDER=("${head[@]}")
+  # bash 3.2 の set -u は空配列の展開を未定義として落とすので、残りがある回だけ足す。
+  if [[ ${#rest[@]} -gt 0 ]]; then LAUNCH_ORDER+=("${rest[@]}"); fi
+  LAUNCH_ORDER_NOTE="${LAUNCH_ORDER_NOTE}。鮮度検査 ${#head[@]} 件（${head_names}）を先頭で起動"
+}
+
 # 今回 pass した suite の経過秒で記録を更新する（赤・skip の短い秒数を載せると、直った次の回に
 # その suite が最後に起動されて、この節が減らしたい末尾の待ちを作る）。前回の記録が形式どおりに
 # 読めた回は、今回更新しなかった suite の行を残す（崩れた記録は捨てて今回の分だけで書き直す）。
@@ -5100,6 +5134,7 @@ elif [[ -n "$SPOOL" ]]; then
   ff_stdout_write "🧵 並列実行: 同時実行数 ${JOBS}（逐次に戻すには FF_RUN_ALL_JOBS=1）"
   ff_resolve_elapsed_record
   ff_plan_launch_order
+  ff_launch_freshness_first
   if [[ -n "$LAUNCH_ORDER_NOTE" ]]; then
     ff_stdout_write "🧵 起動順: ${LAUNCH_ORDER_NOTE}"
   fi

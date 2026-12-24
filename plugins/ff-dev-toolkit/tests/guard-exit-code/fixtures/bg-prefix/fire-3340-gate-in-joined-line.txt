@@ -1,0 +1,2 @@
+for i in 1 2 3; do x="$(date
+npm run lint)"; sleep 5; done; npm test > /tmp/t.log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc

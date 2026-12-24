@@ -178,6 +178,25 @@ else
   bad "保護パターンの不正指定の扱いが期待どおりでない (empty=$EXIT_PROTECT_EMPTY, space=$EXIT_PROTECT_SPACE)"
 fi
 
+# 42.3b (Issue 3362) 途中の空白は区切りの間違い（区切りは ':'）。全体が 1 つのパターンになって
+#       何にも一致せず、既定の release/* の保護まで消えるので、削除より前に中断する
+git ls-remote --heads origin > "$TMP/remote-before-inner-space.txt"
+set +e
+FF_MERGE_CLEANUP_PROTECT_BRANCHES='release/* lts/*' \
+  PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-protect-inner-space.log" 2>&1
+EXIT_PROTECT_INNER_SPACE=$?
+set -e
+git ls-remote --heads origin > "$TMP/remote-after-inner-space.txt"
+if [ "$EXIT_PROTECT_INNER_SPACE" -eq 1 ] \
+  && grep -qF "途中に空白があります: 'release/* lts/*'" "$TMP/run-protect-inner-space.log" \
+  && grep -qF "区切りは ':'" "$TMP/run-protect-inner-space.log" \
+  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-protect-inner-space.log" \
+  && cmp -s "$TMP/remote-before-inner-space.txt" "$TMP/remote-after-inner-space.txt"; then
+  ok "途中に空白がある保護パターンは、区切りが ':' だと知らせて削除前に中断する"
+else
+  bad "途中に空白がある保護パターンの扱いが期待どおりでない (exit=$EXIT_PROTECT_INNER_SPACE)"
+fi
+
 # 42.4 文字クラス glob（release/[[:digit:]]* 等）はクラス内の ':' が区切りと衝突して
 #      黙って分断され、エラーにならないまま保護が消える（fail-open）。パース時に
 #      検出して中断することを固定する

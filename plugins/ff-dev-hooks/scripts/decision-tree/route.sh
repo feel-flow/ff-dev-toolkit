@@ -6,6 +6,12 @@
 #   route.sh [--git [--base <ref>]]                    … 差分から判定（既定。cwd の git リポジトリ）
 #   route.sh --files <path> [<path> ...]               … 渡した path 一覧で判定
 #   route.sh --files-from <file|->  [--lines <n>]      … 1 行 1 path（`-` は stdin）。--lines は変更行数
+#   route.sh --git --route-only                        … 経路と理由だけを読む呼び出し元（hook）用。small-diff に
+#                                                        当たらないと決まったら untracked を数え終え、DT_LINES は `-`
+#                                                        （数え終えた後ろに読めないファイルがあっても判定不能にしない）
+#   route.sh --git --scratch <dir>                     … 途中で強制終了されうる呼び出し元（hook）用。index を <dir> の
+#                                                        写しで読み、一時ファイルも <dir> へ置く（<dir> は絶対パス。
+#                                                        作成と後始末は呼び出し元）
 #   route.sh --issue-body <file>                       … Issue 本文（FF_JEV_MODE=on の state に載せる）
 #   route.sh --security-glob <globs>                   … security-glob の既定を置き換える（空白区切り 1 文字列）
 #   route.sh --security-glob-extra <globs>             … security-glob に追加する（同上）
@@ -76,12 +82,14 @@ TREE="$SCRIPT_DIR/tree.tsv"
 PLUGIN_ROOT="$PLUGIN_ROOT_DEFAULT"
 JEV_DECIDE=""
 MAX_DEPTH=4
-MAX_LEAVES=64
+MAX_LEAVES=65
 
 MODE="route"
 FILES_FROM=""
 FILE_ARGS=()
 USE_GIT=0
+ROUTE_ONLY=0
+SCRATCH=""
 BASE=""
 LINES="-"
 ISSUE_BODY=""
@@ -129,6 +137,8 @@ while [ $# -gt 0 ]; do
     --leaves) MODE="leaves"; shift ;;
     --walk) MODE="walk"; shift; while [ $# -gt 0 ]; do case "$1" in --*) break ;; esac; WALK_ARGS+=("$1"); shift; done ;;
     --git) USE_GIT=1; shift ;;
+    --route-only) ROUTE_ONLY=1; shift ;;
+    --scratch) [ $# -ge 2 ] || die_usage "--scratch に値がありません"; SCRATCH="$2"; shift 2 ;;
     --base) [ $# -ge 2 ] || die_usage "--base に値がありません"; BASE="$2"; shift 2 ;;
     --files) shift; while [ $# -gt 0 ]; do case "$1" in --*) break ;; esac; FILE_ARGS+=("$1"); shift; done ;;
     --files-from) [ $# -ge 2 ] || die_usage "--files-from に値がありません"; FILES_FROM="$2"; shift 2 ;;
@@ -615,6 +625,16 @@ file_count() { # $1=files（改行区切り）→ stdout: 空行を除いた件�
   printf '%s\n' "$1" | awk 'NF { n++ } END { print n + 0 }'
 }
 
+count_toward_cap() { # $1=numstat の 1 行 → 呼び出し元の counted へ足す。バイナリ（`-`）は上限を超えた扱い
+  local added="${1%%	*}" deleted="${1#*	}"
+  deleted="${deleted%%	*}"
+  case "$added$deleted" in
+    '') ;;
+    *[!0-9]*) counted=$((cap + 1)) ;;
+    *) counted=$((counted + added + deleted)) ;;
+  esac
+}
+
 route_jev() { # $1=files $2=lines $3=nfiles → stdout: route<TAB>reason<TAB>source。rc 0 = 決めた / 12 = 規則へ / 2 = 入力不正
   local files="$1" lines="$2" nfiles="$3" state out rc decision reason value
   # fixture はノード id で引く（質問 id もノード id）。判定点名（FF_JEV_POINTS の名簿）は `route`
@@ -647,7 +667,7 @@ route_jev() { # $1=files $2=lines $3=nfiles → stdout: route<TAB>reason<TAB>sou
 }
 
 route_request() {
-  local files nfiles lines="$LINES" verdict route reason source="rules" rc
+  local files nfiles lines="$LINES" verdict route reason source="rules" rc index
   tree_is_readable || undecidable "木データを読めません: ${TREE}"
   if [ -n "$FILES_FROM" ] || [ ${#FILE_ARGS[@]} -gt 0 ]; then
     if [ -n "$FILES_FROM" ] && [ "$FILES_FROM" != "-" ] && [ ! -r "$FILES_FROM" ]; then
@@ -660,7 +680,19 @@ route_request() {
     files=""
   fi
   if [ "$USE_GIT" -eq 1 ]; then
-    git rev-parse --git-dir >/dev/null 2>&1 || undecidable "git リポジトリの外で実行されました"
+    if [ -z "$SCRATCH" ]; then
+      git rev-parse --git-dir >/dev/null 2>&1 || undecidable "git リポジトリの外で実行されました"
+    else
+      # git diff は日時だけが古い index を書き直し、その間 index.lock を取る。強制終了でロックが残ると利用者の
+      # git が動かなくなるので、写しを読ませる。書き直しだけを止める `diff.autoRefreshIndex=false` は、日時だけが
+      # 違うファイルまで差分に数えて経路を変えるので使わない。サブモジュールの中の git status には写しが
+      # 効かないので GIT_OPTIONAL_LOCKS=0 で止める。`cp -p` は日時も写す（写しのほうが新しいと、index と同じ時刻に
+      # 編集されたファイルを git が確かめ直さず、変更を見落とす）
+      index="$(git rev-parse --git-path index 2>/dev/null)" || undecidable "git リポジトリの外で実行されました"
+      # index がまだ無い作業ツリー（worktree add --no-checkout の直後など）は写さない。git は無い index を空と読む
+      [ ! -e "$index" ] || cp -p "$index" "$SCRATCH/index" 2>/dev/null || undecidable "index を写せません: ${SCRATCH}"
+      export GIT_INDEX_FILE="$SCRATCH/index" GIT_OPTIONAL_LOCKS=0 TMPDIR="$SCRATCH"
+    fi
     if [ -z "$BASE" ]; then
       BASE="${WORKFLOW_TIER_BASE:-}"
       if [ -z "$BASE" ]; then
@@ -673,7 +705,7 @@ route_request() {
     # 両側を出す。git コマンドは 1 本ずつ終了コードを見る — まとめて `;` で並べると最後のコマンドの
     # rc しか見えず、共通祖先の無い base（orphan）で diff が黙って失敗した回が「差分なし」に化けて
     # fast へ倒れる（レビューで再現）。
-    local diff_committed diff_wt untracked numstat untracked_lines f rc_ns
+    local diff_committed diff_wt untracked numstat untracked_lines f rc_ns cap="" counted=0 over_cap=0 t n k v
     diff_committed="$(git -c core.quotepath=false diff --no-renames --name-only "${BASE}...HEAD" 2>/dev/null)" \
       || undecidable "git diff ${BASE}...HEAD が失敗しました（共通祖先が無い等。--base を確認）"
     diff_wt="$(git -c core.quotepath=false diff --no-renames --name-only HEAD 2>/dev/null)" \
@@ -690,16 +722,37 @@ route_request() {
         || undecidable "git diff --numstat ${BASE}...HEAD が失敗しました"
       numstat="${numstat}
 $(git diff --no-renames --numstat HEAD 2>/dev/null)" || undecidable "git diff --numstat HEAD が失敗しました"
+      # --route-only は、small-diff に当たらないと決まった時点で数え終える（1 件ごとに git を起動するので、
+      # Windows では 25 件ほどで hook の上限に届く。Issue `#3344`）。決まるのは、追跡済みを含む合計が
+      # fast-max-lines を超えたときと、バイナリが 1 件でもあったとき。Jev へ渡す行数は打ち切らない
+      if [ "$ROUTE_ONLY" -eq 1 ] && [ "${FF_JEV_MODE:-off}" = "off" ]; then
+        # プロセスを起動せずに読む。数字でなければ打ち切らない（木データの不正は route_rules が名指しする）
+        while IFS=$'\t' read -r t n k v; do
+          if [ "$t/$n/$k" = "rule/root/fast-max-lines" ]; then cap="${v%$'\r'}"; break; fi
+        done < "$TREE"
+        case "$cap" in *[!0-9]*) cap="" ;; esac
+      fi
+      if [ -n "$cap" ]; then
+        dt_begin_lines
+        # shellcheck disable=SC2086 # 下の untracked と同じ（改行だけの IFS と set -f）
+        for f in $numstat; do
+          count_toward_cap "$f"
+          [ "$counted" -le "$cap" ] || break
+        done
+        dt_end_lines
+      fi
       dt_begin_lines
       # shellcheck disable=SC2086 # 改行だけの IFS で 1 行ずつ渡す。glob は set -f で止める
       for f in $untracked; do
         IFS=$_DT_IFS
         [ -n "$f" ] || continue
         [ -f "$f" ] || continue
+        if [ -n "$cap" ] && [ "$counted" -gt "$cap" ]; then over_cap=1; break; fi
         untracked_lines="$(git diff --no-index --numstat /dev/null -- "$f" 2>/dev/null)"; rc_ns=$?
         [ "$rc_ns" -le 1 ] || undecidable "untracked ファイルの行数を取れません: ${f}"
         numstat="${numstat}
 ${untracked_lines}"
+        [ -z "$cap" ] || count_toward_cap "$untracked_lines"
       done
       dt_end_lines
       lines="$(printf '%s\n' "$numstat" | awk -F'\t' '
@@ -707,6 +760,7 @@ ${untracked_lines}"
         $1 == "-" || $2 == "-" { binary = 1; next }
         $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { n += $1 + $2 }
         END { if (binary) print "-"; else print n + 0 }')"
+      [ "$over_cap" -eq 0 ] || lines="-"
     fi
   fi
   files="$(printf '%s\n' "$files" | awk 'NF')"

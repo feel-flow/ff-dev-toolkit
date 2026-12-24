@@ -468,6 +468,14 @@ MODEL_PAYLOAD="$(jq -n --arg c 'git add a.txt; git commit -m x' --arg d "$TEST_T
 run_hook_raw "$HOOK" "$MODEL_PAYLOAD" CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP" GROK_PLUGIN_ROOT=""
 assert_deny 'GR5a: model フィールド付き PreToolUse は書換せず deny'
 
+# model も載せる新しい Claude Code（v2.1.345 以降）は書き換え、turn_id を持つ Codex は書き換えない（Issue `#3323`）
+run_hook_raw "$HOOK" "$(printf '%s' "$MODEL_PAYLOAD" | jq '. + {model: "m", context_window: {context_window_size: 1}}')" \
+  CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP" GROK_PLUGIN_ROOT=""
+assert_rewritten 'GR5a2: model と context_window を持つ Claude Code の入力は書き換える' 'set -e; git add a.txt; git commit -m x'
+run_hook_raw "$HOOK" "$(printf '%s' "$MODEL_PAYLOAD" | jq '. + {turn_id: "t", context_window: {}}')" \
+  CLAUDECODE=1 CLAUDE_PROJECT_DIR="$TEST_TMP" GROK_PLUGIN_ROOT=""
+assert_deny 'GR5a3: turn_id を持つ入力（Codex）は context_window があっても書換せず deny'
+
 run_claude_hook 'git add a.txt; git commit -m x' GROK_PLUGIN_ROOT=/tmp/grok
 assert_deny 'GR5b: GROK_PLUGIN_ROOT 付きは書換せず deny'
 

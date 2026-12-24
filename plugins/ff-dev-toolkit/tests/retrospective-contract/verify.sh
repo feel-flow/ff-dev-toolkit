@@ -463,7 +463,7 @@ contains "$SKILL" "**特急レーン**" "観測台帳: 重大観測の特急レ�
 # 提案は「気をつける」を除いた地点への変更、既知の解の再発は「構造案なし」で閉じる前に失敗する
 # 地点への組み込みを検討する。どれかが落ちると単発の損失が台帳に積まれるだけの状態へ戻るので、
 # 規定ごとに針を張る。
-contains "$SKILL" "| 台帳記録・knowledge 保留の回収・base 先行・Count の確認 | [references/ledger.md](references/ledger.md) | 照合・保留合流・送信・Count・時間損失 |" "時間損失: 振り分け表の ledger.md の行が時間損失を名指しする"
+contains "$SKILL" "| 台帳記録・ツールキット自体の観測の記録先・knowledge 保留の回収・base 先行・Count の確認 | [references/ledger.md](references/ledger.md) | 照合・保留合流・送信・Count・時間損失 |" "時間損失: 振り分け表の ledger.md の行が時間損失を名指しする"
 contains "$SKILL" "閾値未達の観測は出さない（台帳へ書き込めないリポジトリと ledger.md の単発提案だけがこの限定の対象外）" "時間損失: 本線の提案閾値が単発提案を例外に挙げる"
 contains "$REF_LEDGER" "## 時間損失の単発提案" "時間損失: ledger.md に節がある"
 contains "$REF_LEDGER" "本線「提案の閾値」の「閾値未達の観測は出さない」の例外は本節の単発提案だけで" "時間損失: 節が本線の例外であることを名指しする"
@@ -488,6 +488,18 @@ contains "$SKILL" "アクションに繋がらない Keep は記録しない" "�
 # 分散台帳（ADR-046）: 台帳は作業中リポジトリごとに持ち、無ければテンプレートから作成する。
 contains "$SKILL" "台帳は**作業中のリポジトリ**の \`docs/08-knowledge/OBSERVATIONS.md\`" "観測台帳: 作業中リポジトリの台帳へ記録"
 contains "$SKILL" "\`\${FF_DEV_TOOLKIT_ROOT}/docs-template/08-knowledge/OBSERVATIONS.md\` をコピーして作成する" "観測台帳: 不在時はテンプレートから作成"
+# ツールキット自体の観測の記録先（ADR-105）。記録先の判定（公開ミラーへ送らない・書き込めない環境は従来どおり）は
+# knowledge-delivery の TL ケースが実行で見る。ここは、スクリプトでは止められない規定だけを固定する:
+# 二重計上（両方の台帳へ書く・送信後にやり直して数え直す）・実行する場所の取り違え・非公開の導入先の情報の持ち出し・承認不要の範囲の広がり。
+contains "$SKILL" "開発元へ書き込める環境ではその観測を開発元の台帳へ**だけ**記録し、書き込めない環境では従来どおり作業中のリポジトリの台帳へ記録する" "ツールキットの観測: 記録先は 1 つで、書き込めない環境は従来どおり"
+TOOLKIT_LEDGER_HEADING='## ツールキット自体の観測'
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" '**同じ主張の照合は開発元の台帳に対して行う**。あれば `Count` +1、無ければ新規エントリ' "ツールキットの観測: 同じ主張は開発元の台帳で Count を足す"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" '**作業中のリポジトリの台帳には書かない**' "ツールキットの観測: 導入先の台帳へ二重に書かない"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" 'リポジトリ名・パス・ログ・Issue 番号を引用しない' "ツールキットの観測: 導入先の情報を書かない"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" 'Issue への書き込みには広げない' "ツールキットの観測: 承認不要は台帳への記録だけ"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" 'どのコマンドも `(cd "<TOOLKIT_LEDGER_ROOT の値>" && <コマンド>)` の形で、サブシェルの中で実行する' "ツールキットの観測: 開いた置き場の中だけで実行する（導入先の台帳へ書かない・後続を開発元へ書かない）"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" '観測は送信済みなので `Count` を足さない' "ツールキットの観測: 送信後のやり直しで二重に数えない"
+section_contains "$REF_LEDGER" "$TOOLKIT_LEDGER_HEADING" '作業中のリポジトリの台帳へは書き戻さず' "ツールキットの観測: 開き直せない回に、同じ番号の別のエントリへ Status を書かない"
 contains "$REF_PROMOTION" "**昇格の起票先は改善対象で分岐する**" "観測台帳: 起票先は改善対象で分岐"
 contains "$REF_PROMOTION" "作業中プロジェクト固有のプロセス・手順なら**作業中リポジトリ自身**の Issue" "観測台帳: プロジェクト固有はそのリポジトリへ"
 contains "$SKILL" "そのリポジトリで ACE Playbook の直コミットに使っている経路（PR 化等）に揃える" "観測台帳: 直 push 不可のリポジトリは Playbook 直コミットの経路に揃える"
@@ -813,14 +825,15 @@ contains "$SKILL" "ワークフローチェーンの末尾に到達したター�
 contains "$SKILL" "UserPromptSubmit の \`additionalContext\`" "自動発火: 応答生成前に振り返り契約を注入"
 # Issue #840: 非対話の単発実行（codex exec）には注入しない規定。判別条件（model +
 # bypassPermissions）が references/auto-trigger.md から落ちると、hook 実装だけが知る暗黙挙動になる。
-contains "$REF_AUTOTRIGGER" "Codex の非対話の単発実行（UserPromptSubmit 入力に \`model\` があり \`permission_mode\` が \`bypassPermissions\`" "自動発火: 非対話の単発実行には事前注入しない"
+contains "$REF_AUTOTRIGGER" "Codex の非対話の単発実行（UserPromptSubmit 入力が Codex のもので \`permission_mode\` が \`bypassPermissions\`" "自動発火: 非対話の単発実行には事前注入しない"
 # https://github.com/feel-flow/ff-dev-toolkit/issues/94: 入れ子の非対話 `claude -p` は
 # hook 側で判別できず、抑止の正本は起動側の環境変数。この一文が落ちると、利用側は
 # 「hook がいつか判別してくれる」と読んでラッパーに前置きを書かず、ping の exact 一致が
 # 再び落ちる。
 contains "$REF_AUTOTRIGGER" "起動側が子プロセスの環境へ \`RETROSPECTIVE_MODE=off\` を載せて抑止する" "自動発火: 入れ子の claude 非対話起動は起動側で抑止する"
 # Codex の Stop は常に無音で、事前注入だけに委ねる（振る舞いは retrospective-stop-hook が実行で見る）。
-contains "$REF_AUTOTRIGGER" "Codex の Stop 入力（\`model\` フィールドあり）は常に無音" "自動発火: Codex の Stop は無音で事前注入に委ねる"
+contains "$REF_AUTOTRIGGER" "Codex の Stop 入力は常に無音" "自動発火: Codex の Stop は無音で事前注入に委ねる"
+contains "$REF_AUTOTRIGGER" "\`context_window\` がオブジェクトで \`turn_id\` が無い入力は Claude Code と読む" "自動発火: model だけで Codex と決めない（Issue \`#3323\`）"
 
 # ── C. 消費側文書への伝播 ────────────────────────────────────────────────────
 # 上限・1 行報告・承認境界が片側だけ書き換わるのを検出する。

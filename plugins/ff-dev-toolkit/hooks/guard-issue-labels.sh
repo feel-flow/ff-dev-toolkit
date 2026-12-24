@@ -190,7 +190,7 @@ if [ "$GUARD_ROUTE" = "mcp" ]; then
       else "gh issue create --repo " + (($t.owner + "/" + $t.repo) | @sh)
         + ([($t.labels // [])[] | " --label " + @sh] | join(""))
       end' 2>/dev/null)" || mcp_cmd=""
-  mcp_cmd="${mcp_cmd//$'\r'/}"
+  ff_drop_cr mcp_cmd
   [ -n "$mcp_cmd" ] \
     || mcp_skip "${MCP_TOOL_NAME} の tool_input から owner / repo / labels を読めない（欠落・labels が文字列の配列でない・カンマや改行を含むラベル名）ため、起票ラベルを検査せずに通しました。"
   input="$(printf '%s' "$input" | jq -c --arg c "$mcp_cmd" \
@@ -218,7 +218,7 @@ tool="$(printf '%s' "$input" | jq -r '.tool_name // ""' 2>/dev/null)" || exit 0
 [ "$tool" = "Bash" ] || exit 0
 
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null)" || exit 0
-cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+ff_drop_cr cmd  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
   *issue*) : ;;

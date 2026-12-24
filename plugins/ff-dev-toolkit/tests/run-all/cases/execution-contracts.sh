@@ -321,6 +321,96 @@ if _lo_dir="$(mktemp -d "${TMPDIR:-/tmp}/ff-run-all-launch.XXXXXX")" && [ -d "$_
   fi
   chmod 755 "$_lo_dir/rodir"
 
+  # 50-L: develop の前進を見る鮮度検査（FRESHNESS_SUITES。Issue `#3342`）は、記録の有無・形式に関係なく
+  # 最初に起動し、残りは従来の並びのまま。逐次・入れ子・記録を渡さない明示引数の並びは変えない。
+  # 同じ名前の疑似 suite を 6 本、登録順の途中と末尾に鮮度検査が来る並びで渡す。1 本（hold に書いた名前）が
+  # 残り 5 本の終了まで 1 スロットを塞ぐので、もう 1 スロットの起動は 1 本ずつになり、開始の並びが揺れない。
+  # hold 以外は hold の開始を待ってから終わる（起動が負荷で遅れても、hold は開始の 1・2 番目に入る）。
+  _lf_names="lf-a lf-b shared-version-convergence lf-c changelog-fragments lf-d"
+  _lf_args=()
+  for _lf_n in $_lf_names; do
+    mkdir -p "$_lo_dir/lf/$_lf_n"
+    cat > "$_lo_dir/lf/$_lf_n/verify.sh" <<'PROBE'
+#!/usr/bin/env bash
+set -euo pipefail
+name="${0%/*}"; name="${name##*/}"
+hold="$(cat "${0%/*}/../hold")"
+printf 'S %s\n' "$name" >>"$FF_RUN_ALL_PROBE_LOG"
+n=0
+if [ "$name" = "$hold" ]; then
+  until [ "$(awk '$1 == "E" { n++ } END { print n + 0 }' "$FF_RUN_ALL_PROBE_LOG")" -ge 5 ]; do
+    n=$((n + 1)); [ "$n" -le 600 ] || break; sleep 0.1
+  done
+elif [ -n "$hold" ]; then
+  until awk -v h="$hold" '$1 == "S" && $2 == h { f = 1 } END { exit !f }' "$FF_RUN_ALL_PROBE_LOG"; do
+    n=$((n + 1)); [ "$n" -le 200 ] || break; sleep 0.1
+  done
+fi
+printf 'E %s\n' "$name" >>"$FF_RUN_ALL_PROBE_LOG"
+PROBE
+    chmod +x "$_lo_dir/lf/$_lf_n/verify.sh"
+    _lf_args+=("$_lo_dir/lf/$_lf_n/verify.sh")
+  done
+  _lf_run() { # <hold の suite（空なら塞がない）> <記録のパス（空なら与えない）> <同時実行数> [追加の env 代入...]
+    local hold="$1" rec="$2" jobs="$3"
+    shift 3
+    printf '%s' "$hold" > "$_lo_dir/lf/hold"
+    : > "$_lo_dir/probe.log"
+    [ -z "$rec" ] || set -- "$@" FF_RUN_ALL_ELAPSED_RECORD="$rec"
+    if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ELAPSED_RECORD \
+      "$@" FF_RUN_ALL_JOBS="$jobs" FF_RUN_ALL_PROBE_LOG="$_lo_dir/probe.log" \
+      FF_GATE_RECORD_FILE="$RUN_GATE_RECORD" bash "$RUNNER" "${_lf_args[@]}" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
+  }
+  # 開始の並び。hold の 1 本は並びから外し、開始が 2 番目までに入っていれば先頭に「hold+」を付ける。
+  # 6 本分そろわないログは空（どの期待とも一致しない）。
+  _lf_order() {
+    awk -v h="$(cat "$_lo_dir/lf/hold")" '
+      $1 == "S" { n++; if ($2 == h) { p = n; next } o = o (o == "" ? "" : " ") $2 }
+      END { if (n != 6) exit; print (h == "" ? "" : (p >= 1 && p <= 2 ? "hold+" : "late:")) o }' "$_lo_dir/probe.log"
+  }
+  _lf_expect() { # <期待> <検査名>
+    local got
+    got="$(_lf_order)"
+    if [ "$got" = "$1" ]; then
+      ok "$2"
+    else
+      bad "$2 — 開始の並び: '${got:-（probe ログが欠けている）}'"
+      dump_out
+    fi
+  }
+  _lf_note='鮮度検査 2 件（shared-version-convergence changelog-fragments）を先頭で起動'
+  printf 'changelog-fragments\t1\nshared-version-convergence\t2\nlf-a\t5\nlf-b\t100\nlf-d\t9\n' > "$_lo_dir/rec.tsv"
+  _lf_run changelog-fragments "$_lo_dir/rec.tsv" 2
+  expect_rc 0 "50-L: 鮮度検査を先頭へ動かした並列実行も rc=0"
+  _lf_expect "hold+shared-version-convergence lf-c lf-b lf-d lf-a" \
+    "50-L: 記録がある回は鮮度検査の 2 本を最初に起動し、残りは記録なし・秒の降順のまま"
+  expect_has "^🧵 起動順: 前回の経過秒の長い順（記録なし 1 件を先に、記録あり 5 件を秒の降順で起動）。${_lf_note}\$" \
+    "50-L: 先頭へ動かした鮮度検査を起動順の行で名乗る"
+  if [ "$(printf '%s\n' "$RUN_OUT" | awk '/^== / && $2 != "summary" { o = o (o == "" ? "" : " ") $2 } END { print o }')" = "$_lf_names" ]; then
+    ok "50-L: 見出しは登録順のまま"
+  else
+    bad "50-L: 鮮度検査を先頭へ動かした回の見出しが登録順でない"
+  fi
+  rm -f "$_lo_dir/rec.tsv"
+  _lf_run changelog-fragments "$_lo_dir/rec.tsv" 2
+  _lf_expect "hold+shared-version-convergence lf-a lf-b lf-c lf-d" \
+    "50-L: 記録が無い回も鮮度検査の 2 本を最初に起動し、残りは登録順"
+  expect_has "^🧵 起動順: 登録順（前回の経過秒の記録がありません: .*）。${_lf_note}\$" \
+    "50-L: 記録が無い回も理由と鮮度検査を名乗る"
+  printf 'lf-d\t40\nlf-c\tbad\n' > "$_lo_dir/rec.tsv"
+  _lf_run changelog-fragments "$_lo_dir/rec.tsv" 2
+  _lf_expect "hold+shared-version-convergence lf-a lf-b lf-c lf-d" \
+    "50-L: 記録の形式が崩れた回も鮮度検査の 2 本を最初に起動し、残りは登録順"
+  _lf_run lf-a "" 2
+  _lf_expect "hold+lf-b shared-version-convergence lf-c changelog-fragments lf-d" \
+    "50-L: 記録を与えない明示引数の実行は鮮度検査も登録順のまま"
+  printf 'lf-d\t40\n' > "$_lo_dir/rec.tsv"
+  _lf_run "" "$_lo_dir/rec.tsv" 1
+  _lf_expect "$_lf_names" "50-L: 逐次実行は鮮度検査も登録順のまま"
+  _lf_run lf-a "$_lo_dir/rec.tsv" 2 FF_RUN_ALL_NESTED=1
+  _lf_expect "hold+lf-b shared-version-convergence lf-c changelog-fragments lf-d" \
+    "50-L: 入れ子の実行は鮮度検査も登録順のまま"
+
   # 50-K: 記録へ載せるのは pass した suite だけ（赤の短い秒数で、直った次の回に後ろへ回さない）
   rm -f "$_lo_dir/rec.tsv"
   if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_PROBE_LOG \
@@ -348,9 +438,12 @@ if ! command -v git >/dev/null 2>&1; then
 else
   _lj_fx="$RUN_WORK/ff-run-all-launch-default"
   rm -rf "$_lj_fx"
-  mkdir -p "$_lj_fx/repo/tests/slow-a" "$_lj_fx/repo/tests/slow-b" "$_lj_fx/repo/tests/lj-required-probe" "$_lj_fx/repo/scripts"
+  mkdir -p "$_lj_fx/repo/tests/slow-a" "$_lj_fx/repo/tests/slow-b" "$_lj_fx/repo/tests/lj-required-probe" \
+    "$_lj_fx/repo/tests/changelog-fragments" "$_lj_fx/repo/scripts"
   cp "$FIXTURES/slow-a/verify.sh" "$_lj_fx/repo/tests/slow-a/verify.sh"
   cp "$FIXTURES/slow-b/verify.sh" "$_lj_fx/repo/tests/slow-b/verify.sh"
+  # 既定一覧の経路でも鮮度検査が先頭で起動することを見る材料（名前だけを借りる。Issue `#3342`）
+  cp "$FIXTURES/pass/verify.sh" "$_lj_fx/repo/tests/changelog-fragments/verify.sh"
   # REQUIRED_SUITES は空にできない（case 39 と同じ理由）ので、実行されない skip 分岐を持つ材料を 1 本置く。
   cat > "$_lj_fx/repo/tests/lj-required-probe/verify.sh" <<'PROBE'
 #!/usr/bin/env bash
@@ -360,13 +453,15 @@ if false; then
 fi
 exit 0
 PROBE
-  chmod +x "$_lj_fx/repo/tests/slow-a/verify.sh" "$_lj_fx/repo/tests/slow-b/verify.sh" "$_lj_fx/repo/tests/lj-required-probe/verify.sh"
+  chmod +x "$_lj_fx/repo/tests/slow-a/verify.sh" "$_lj_fx/repo/tests/slow-b/verify.sh" \
+    "$_lj_fx/repo/tests/lj-required-probe/verify.sh" "$_lj_fx/repo/tests/changelog-fragments/verify.sh"
   awk '
     /^  SCRIPTS=\($/ {
       print
       print "    \"$SCRIPT_DIR/slow-a/verify.sh\""
       print "    \"$SCRIPT_DIR/slow-b/verify.sh\""
       print "    \"$SCRIPT_DIR/lj-required-probe/verify.sh\""
+      print "    \"$SCRIPT_DIR/changelog-fragments/verify.sh\""
       in_scripts = 1
       next
     }
@@ -375,7 +470,7 @@ PROBE
     /^REQUIRED_SUITES=\($/ { print; print "  lj-required-probe"; in_required = 1; next }
     in_required && /^\)$/ { in_required = 0; print; next }
     in_required { next }
-    /^MISS_PROBE_BASELINE=\($/ { print; print "  slow-a"; print "  slow-b"; print "  lj-required-probe"; in_baseline = 1; next }
+    /^MISS_PROBE_BASELINE=\($/ { print; print "  slow-a"; print "  slow-b"; print "  lj-required-probe"; print "  changelog-fragments"; in_baseline = 1; next }
     in_baseline && /^\)$/ { in_baseline = 0; print; next }
     in_baseline { next }
     { print }
@@ -400,20 +495,20 @@ PROBE
     _lj_rec="$_lj_common/ff-dev-toolkit/run-all-elapsed.tsv"
     _lj_run "$_lj_fx/repo/tests/run-all.sh"
     expect_rc 0 "50-J: 既定一覧（複製リポジトリ）の並列実行が rc=0"
-    if out_matches "^🧵 起動順: 登録順（前回の経過秒の記録がありません: ${_lj_rec}）\$"; then
+    if out_matches "^🧵 起動順: 登録順（前回の経過秒の記録がありません: ${_lj_rec}）。鮮度検査 1 件（changelog-fragments）を先頭で起動\$"; then
       ok "50-J: 既定一覧は <git common dir>/ff-dev-toolkit/run-all-elapsed.tsv を絶対パスで名指しする"
     else
       bad "50-J: 既定一覧の記録の場所が期待（${_lj_rec}）と違う"
       dump_out
     fi
-    if [ "$(awk -F '\t' '$1 ~ /^(slow-a|slow-b|lj-required-probe)$/ && $2 ~ /^[0-9]+$/ { n++ } END { print n + 0 }' "$_lj_rec" 2>/dev/null)" -eq 3 ]; then
-      ok "50-J: 既定一覧の実行後、common dir の記録に 3 本分を書く"
+    if [ "$(awk -F '\t' '$1 ~ /^(slow-a|slow-b|lj-required-probe|changelog-fragments)$/ && $2 ~ /^[0-9]+$/ { n++ } END { print n + 0 }' "$_lj_rec" 2>/dev/null)" -eq 4 ]; then
+      ok "50-J: 既定一覧の実行後、common dir の記録に 4 本分を書く"
     else
       bad "50-J: 既定一覧の実行後に common dir の記録が書かれていない"
     fi
     _lj_run "$_lj_fx/wt/tests/run-all.sh"
     expect_rc 0 "50-J: 同じリポジトリの別 worktree の既定一覧も rc=0"
-    expect_has '^🧵 起動順: 前回の経過秒の長い順（記録なし 0 件を先に、記録あり 3 件を秒の降順で起動）$' \
+    expect_has '^🧵 起動順: 前回の経過秒の長い順（記録なし 0 件を先に、記録あり 4 件を秒の降順で起動）。鮮度検査 1 件（changelog-fragments）を先頭で起動$' \
       "50-J: 別 worktree の既定一覧は common dir の記録を使って並べ替える"
   fi
 fi

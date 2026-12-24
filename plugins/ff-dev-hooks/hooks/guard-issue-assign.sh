@@ -85,7 +85,7 @@ ${1}紐づく GitHub Project がある場合は Status も着手中の選択肢�
 rc=0
 cmd="$(printf '%s' "$input" | jq -r 'select(type == "object" and .tool_name == "Bash") | .tool_input.command | select(type == "string")' 2>/dev/null)" || rc=$?
 cwd="$(printf '%s' "$input" | jq -r 'if (.cwd | type) == "string" then .cwd else "" end' 2>/dev/null)" || cwd=""
-cmd="${cmd//$'\r'/}"
+ff_drop_cr cmd
 [ "$rc" -eq 0 ] || exit 0
 [ -n "$cmd" ] || exit 0
 case "$cmd" in

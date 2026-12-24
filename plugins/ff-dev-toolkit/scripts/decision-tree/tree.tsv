@@ -16,7 +16,7 @@
 #   rule    <node-id>   <キー>   <値>
 #     choice ノードの機械判定規則。root の 4 キーは route.sh のヘッダが意味を持つ
 #
-# 制約（--check が固定する）: 深さ（root から葉までの辺数）≤ 4、葉 ≤ 64、
+# 制約（--check が固定する）: 深さ（root から葉までの辺数）≤ 4、葉 ≤ 65、
 # 実在しない葉 / 到達不能なノード / 木に載っていないスキル・hook / 同じ (node, key) の rule の重複 /
 # 未知の rule キーはいずれも赤。葉の上限は「27 スキル + 起票時の 16 hook + 熟慮へ + アーカイブ候補
 # = 45」から、Wave 0 が hook を 2 本足したぶんを含めて 50 へ置いた。28 本目のスキル（gh-auth-doctor）で
@@ -27,6 +27,7 @@
 # guard-merge-wrapper の追加時は実在する葉が 62 本になったため上限を 1 本増やした。
 # guard-branch-name の追加時は実在する葉が 63 本になったため上限を 1 本増やした。
 # check-agents-md の追加時は実在する葉が 64 本になったため上限を 1 本増やした。
+# 31 本目のスキル（long-run）の追加時は実在する葉が 65 本になったため上限を 1 本増やした。
 
 # ---- 根: 経路分岐（fast / full / none）------------------------------------------------
 # 規則の評価順（route.sh）: contract-path に当たる path が 1 つでもあれば full →
@@ -79,6 +80,7 @@ answer	start	vague-issue	skill:refine-issue
 answer	start	known-pitfalls	skill:knowledge-lookup
 answer	start	impact	skill:assess-impact
 answer	start	spec-gates	skill:spec-driven
+answer	start	long-run	skill:long-run
 answer	start	none	none
 
 node	implement	select	実装で何を分担・走査するか

@@ -172,19 +172,19 @@ EOF
     printf 'precommit-suite: %s %s/%s/verify.sh' "$1" "$rel" "$2"
   }
 
-  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B・C・J の 5 suite を含める ----
+  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B・C・J の 6 suite を含める ----
   ps_reset
   r="$(ps_new ac1)"
   printf '#!/usr/bin/env bash\necho hook\n' >"$r/plugins/ff-dev-toolkit/hooks/new.sh"
   printf 'echo changed\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add -A
   ps_run "$r"
-  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C・J の 5 suite を一覧に含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C・J の 6 suite を一覧に含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "$(ps_suite_line C shellcheck-part2)"'
   ps_check '1b. 既存 suite の修正（M）だけでは G を足さない' eval '! has_text "$OUT" "precommit-suite: G "'
   ps_check '1c. 公開除外名簿に無い suite のコメント以外の変更は I（public-layout）を足し suite 名を渡す' eval \
     'has_line "$OUT" "$(ps_suite_line I public-layout)" && has_text "$OUT" "public-layout suites: alpha（"'
-  ps_check '1d. 一覧は回した数ではなく当たった suite 数を出す（run 6）' has_line "$OUT" 'precommit-suites: run 6'
+  ps_check '1d. 一覧は回した数ではなく当たった suite 数を出す（run 7）' has_line "$OUT" 'precommit-suites: run 7'
 
   ps_reset
   r="$(ps_new shell-outside-plugin)"
@@ -194,11 +194,11 @@ EOF
   ps_run "$r" --run
   ps_check '1e. プラグイン外の shell だけでも横断検査が回り、赤を名指す' eval \
     '[ "$RC" -eq 1 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/repository-test-contracts/verify.sh"'
-  ps_check '1e2. プラグイン外の shell だけの --run は C の 2 本を回し、J の run-all は回さない（Issue `#3228`）' eval \
-    'grep -qx repository-test-contracts "$ctl/ran" && grep -qx shellcheck "$ctl/ran" && [ "$(wc -l <"$ctl/ran" | tr -d " ")" = 2 ] && ! grep -qx run-all "$ctl/ran" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
+  ps_check '1e2. プラグイン外の shell だけの --run は C の 3 本を回し、J の run-all は回さない（Issue `#3228`）' eval \
+    'grep -qx repository-test-contracts "$ctl/ran" && grep -qx shellcheck "$ctl/ran" && grep -qx shellcheck-part2 "$ctl/ran" && [ "$(wc -l <"$ctl/ran" | tr -d " ")" = 3 ] && ! grep -qx run-all "$ctl/ran" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
 
   # 種別 J の境界（Issue `#3228`）: 接頭辞が似た外のパス・途中に現れるパス・他プラグイン・oss/・直下の scripts/ は J に当てない。
-  # 否定だけで緑にしないよう、同じ回に C の 2 行と件数（run 2）を要求する
+  # 否定だけで緑にしないよう、同じ回に C の 3 行と件数（run 3）を要求する
   ps_reset
   r="$(ps_new shell-outside-boundary)"
   mkdir -p "$r/plugins/ff-dev-toolkit-x" "$r/plugins/feelflow-design-guidelines/scripts" "$r/oss/ff-dev-toolkit" "$r/scripts" \
@@ -209,8 +209,8 @@ EOF
   done
   git -C "$r" add -A
   ps_run "$r"
-  ps_check '1f. プラグイン ff-dev-toolkit の外の shell だけの一覧は C の 2 本で、J の run-all を含めない（run 2）' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "precommit-suites: run 2" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
+  ps_check '1f. プラグイン ff-dev-toolkit の外の shell だけの一覧は C の 3 本で、J の run-all を含めない（run 3）' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "$(ps_suite_line C shellcheck-part2)" && has_line "$OUT" "precommit-suites: run 3" && ! has_text "$OUT" "$rel/run-all/verify.sh"'
 
   # 種別 J の当たり（Issue `#3228`）: プラグイン ff-dev-toolkit の中の shell は 1 本だけ stage しても J に当たる
   ps_reset
@@ -220,8 +220,8 @@ EOF
     printf '#!/usr/bin/env bash\necho inside\n' >"$r/$k"
     git -C "$r" add -- "$k"
     ps_run "$r"
-    ps_check "1g. プラグイン ff-dev-toolkit の中の shell（${k}）は J の run-all と C の 2 本を一覧に含める" eval \
-      '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+    ps_check "1g. プラグイン ff-dev-toolkit の中の shell（${k}）は J の run-all と C の 3 本を一覧に含める" eval \
+      '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "$(ps_suite_line C shellcheck-part2)"'
     git -C "$r" rm -q --cached -- "$k"; rm -f "$r/$k"
   done
 
@@ -233,7 +233,7 @@ EOF
   git -C "$r" add -- outside.sh "$rel/lib/probe.gitconfig"
   ps_run "$r"
   ps_check '1h. 外の shell とプラグインの中の *.sh 以外を一緒に stage した回は J の run-all を含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "$(ps_suite_line C shellcheck-part2)"'
   git -C "$r" rm -q --cached -- outside.sh; rm -f "$r/outside.sh"
   ps_run "$r"
   ps_check '1h2. プラグインの中の *.sh 以外だけの回は C も J も当てない（B は当てる）' eval \
@@ -252,7 +252,7 @@ EOF
   git -C "$r" add -- outside.sh plugins/ff-dev-toolkit/scripts/lib/wsl-notice.sh
   ps_run "$r"
   ps_check '1h4. 外の shell とプラグインの中の種別変更（T。symlink への置き換え）を一緒に stage した回は J の run-all を含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line J run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)" && has_line "$OUT" "$(ps_suite_line C shellcheck-part2)"'
   git -C "$r" reset -q --hard; rm -f "$r/outside.sh"
 
   # ---- PS2（AC2）: staged が空 → 対象なし、削除だけの回に回す判定器は評価する ----
@@ -301,14 +301,14 @@ EOF
   ps_run "$r" --run
   ps_check '3. --run で 1 本が非 0 なら rc=1 でその suite を名指す' eval \
     '[ "$RC" -eq 1 ] && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/shellcheck/verify.sh" && has_text "$OUT" "ng stub shellcheck violation at x.sh:1" && has_line "$OUT" "precommit-suite result: PASS $rel/run-all/verify.sh"'
-  ps_check '3b. 赤があっても残りの suite も回す（5 本すべて実行）' eval '[ "$(wc -l <"$ctl/ran" | tr -d " ")" = 5 ]'
+  ps_check '3b. 赤があっても残りの suite も回す（6 本すべて実行）' eval '[ "$(wc -l <"$ctl/ran" | tr -d " ")" = 6 ]'
   ps_reset; echo skip >"$ctl/suite-run-all"
   ps_run "$r" --run
   ps_check '3c. suite 全体の skip（行頭の ○ skip）は rc=2 で「実行できなかった」として名指す' eval \
     '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN suite 全体の skip $rel/run-all/verify.sh" && has_text "$OUT" "precommit-suites: failed 0 not-run 1"'
   ps_reset; echo partial >"$ctl/suite-run-all"
   ps_run "$r" --run
-  ps_check '3d. 字下げした部分 skip は終了コードで判定する（PASS）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 5"'
+  ps_check '3d. 字下げした部分 skip は終了コードで判定する（PASS）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 6"'
   ps_reset; echo partial >"$ctl/suite-run-all"
   OSTYPE=msys ps_run "$r" --run
   ps_check '3d2. MSYS（Git Bash）では字下げした部分 skip も「実行できなかった」（rc=2）' eval \
@@ -326,11 +326,11 @@ EOF
     '[ "$RC" -eq 1 ] && has_text "$OUT" "FAIL rc=1 $rel/shellcheck/verify.sh" && has_text "$OUT" "NOT-RUN suite 全体の skip $rel/run-all/verify.sh"'
   ps_reset
   ps_run "$r" --run
-  ps_check '3h. 全件 PASS なら rc=0（ok N）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 5"'
+  ps_check '3h. 全件 PASS なら rc=0（ok N）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 6"'
   ps_reset; echo stage >"$ctl/suite-shellcheck"
   ps_run "$r" --run
   ps_check '3j. 実行中に index が変わったら全件 PASS でも rc=2（未検査）' eval \
-    '[ "$RC" -eq 2 ] && has_text "$ERR" "実行中に index が変わった" && ! has_line "$OUT" "precommit-suites: ok 5"'
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "実行中に index が変わった" && ! has_line "$OUT" "precommit-suites: ok 6"'
   git -C "$r" rm -q --cached stage-probe.txt; rm -f "$r/stage-probe.txt"
   ps_reset; echo stage >"$ctl/judge-F"
   ps_run "$r" --run
@@ -666,7 +666,7 @@ EOF
   git -C "$r" add "$rel/rsh-fixture/verify.sh"
   ps_run "$r"
   ps_check '9a. 対の selftest を持つ consumer だけ stage → 一覧の precommit-suite: に対の selftest を含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line selftest rsh-fixture-selftest)" && has_line "$OUT" "precommit-suites: run 7"'
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line selftest rsh-fixture-selftest)" && has_line "$OUT" "precommit-suites: run 8"'
 
   # AC2: 期待件数ずれ（159 vs 162）→ --run で precommit-suite result: FAIL かつ rc=1
   ps_reset
@@ -697,8 +697,8 @@ EOF
   # 対照: consumer の実件数と selftest の期待件数が一致する版では PASS・rc=0
   ps_reset
   ps_run "$r" --run
-  ps_check '9b2. 期待件数が一致する対の selftest は --run で PASS・rc=0（ok 7）' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh" && has_line "$OUT" "precommit-suites: ok 7"'
+  ps_check '9b2. 期待件数が一致する対の selftest は --run で PASS・rc=0（ok 8）' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh" && has_line "$OUT" "precommit-suites: ok 8"'
 
   # 対の selftest のインデント付き部分 SKIP（LF / CRLF / stdout 改行なし+stderr / MSYS）はすべて NOT-RUN・rc=2
   ps_reset; echo partial >"$ctl/suite-rsh-selftest"
@@ -733,14 +733,14 @@ EOF
   ps_check '9b6. ログの skip 判定失敗（rc=2）は PASS にせず NOT-RUN・rc=2' eval \
     '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN ログの skip 判定に失敗（rc=2） $rel/rsh-fixture-selftest/verify.sh" && ! has_line "$OUT" "precommit-suite result: PASS $rel/rsh-fixture-selftest/verify.sh"'
 
-  # AC3: 対の selftest を持たない suite（alpha）だけ stage → 対は出力に出ず既存 A〜J（run 6）は不変
+  # AC3: 対の selftest を持たない suite（alpha）だけ stage → 対は出力に出ず既存 A〜J（run 7）は不変
   git -C "$r" reset -q --hard
   printf 'echo no-pair\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add "$rel/alpha/verify.sh"
   ps_reset
   ps_run "$r"
-  ps_check '9c. 対の selftest を持たない suite だけ stage → 対は出ず既存種別 A〜J（run 6）は不変' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "selftest-pairs: none" && ! has_text "$OUT" "precommit-suite: selftest " && ! has_text "$OUT" "-selftest/verify.sh" && has_line "$OUT" "precommit-suites: run 6"'
+  ps_check '9c. 対の selftest を持たない suite だけ stage → 対は出ず既存種別 A〜J（run 7）は不変' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "selftest-pairs: none" && ! has_text "$OUT" "precommit-suite: selftest " && ! has_text "$OUT" "-selftest/verify.sh" && has_line "$OUT" "precommit-suites: run 7"'
 
   # 重複統合: 種別 G（adapter-env-isolation-selftest）と対の selftest が重なったら G,selftest で 1 回だけ実行
   git -C "$r" reset -q --hard

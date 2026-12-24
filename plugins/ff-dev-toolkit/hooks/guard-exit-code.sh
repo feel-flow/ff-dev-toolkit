@@ -229,16 +229,53 @@ if ff_l4_skipped 'exit-code'; then exit 0; fi
 # 複製している」を参照。verify.sh が静的に照合する）。
 GATE_NAME='run-all.sh'
 
+# 入力の全文に ${s//x/y} を使わない。bash 3.2 は一致のたびに残りの全体を調べ直すので、所要が長さの 3 乗で伸び、
+# 64 KB の HTML を書くコマンドで 40 秒を超えて、集約入口に検査の途中で打ち切られる（Issue `#3315`）。区切り文字での
+# 分割と結合は長さに比例し、外部コマンドも要らない。下の 2 つは、対応する置換と同じ文字列を返す。
+
+# <文字列> <区切り文字の並び> <つなぎ（0〜1 文字）> → _ff_joined。区切り文字を 1 つずつ、つなぎへ置き換える。
+# 区切りに空白・タブを渡すと、続いた並びを 1 つにまとめる（前後の空白を落としてから呼ぶ）。
+join_fields() {
+  local IFS="$2" text="$1" joiner="$3" ends=""
+  # 分割は末尾の区切りを 1 つ落とすので、つなぎで補う。
+  case "$text" in *["$2"]) ends="$joiner" ;; esac
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $text
+  set +f
+  IFS="$joiner"
+  _ff_joined="$*$ends"
+}
+
+# <文字列> <\ の直後の文字の並び> <置き換え先> → _ff_joined。「\ とその 1 文字」を置き換え先に替える。
+replace_escapes() {
+  local IFS='\' text="$1" chars="$2" to="$3" ends="" field i=0
+  local -a parts
+  case "$text" in *'\') ends='\' ;; esac
+  set -f
+  # shellcheck disable=SC2086 # 分割が目的。glob は set -f で止めてある
+  set -- $text
+  set +f
+  parts=("${1-}")
+  shift
+  for field in "$@"; do
+    i=$((i + 1))
+    case "$field" in
+      ["$chars"]*) parts[$i]="$to${field#?}" ;;
+      *) parts[$i]="\\$field" ;;
+    esac
+  done
+  IFS=''
+  _ff_joined="${parts[*]}$ends"
+}
+
 # 候補判定は full literal prefix と語境界だけを見る。shellの引用・wrapperの解釈は共有検出器へ残す。
 consumer_gate_normalize() {
   local text="$1" trim=$' \t\r'
   text="${text#"${text%%[!$trim]*}"}"
   text="${text%"${text##*[!$trim]}"}"
-  text="${text//$'\t'/ }"
-  while :; do
-    case "$text" in *'  '*) text="${text//  / }" ;; *) break ;; esac
-  done
-  _ff_consumer_gate_text="$text"
+  join_fields "$text" $' \t' ' '
+  _ff_consumer_gate_text="$_ff_joined"
 }
 
 # raw JSONでは宣言の先頭語を粗く探すだけにする。Unicode/escapeの表記差はjqでの抽出後に扱う。
@@ -295,8 +332,10 @@ gwc_git_word_re='(^|[^A-Za-z0-9_.-])[Gg][Ii][Tt](\.[Ee][Xx][Ee])?([^A-Za-z0-9_.-
 gwc_subcmd_re='(^|[^A-Za-z0-9_.-])(add|commit|push|merge)([^A-Za-z0-9_.-]|$)'
 gwc_norm_match() {
   local base="$1" require_subcmd="$2" s_strip s_slash
-  s_strip="${base//\\/}"
-  s_slash="${base//\\//}"
+  join_fields "$base" '\' ''
+  s_strip="$_ff_joined"
+  join_fields "$base" '\' '/'
+  s_slash="$_ff_joined"
   if ! [[ $s_strip =~ $gwc_git_word_re ]] && ! [[ $s_slash =~ $gwc_git_word_re ]]; then
     return 1
   fi
@@ -308,12 +347,9 @@ git_write_chain_raw_candidate() {
   case "$1" in
     *'\u'*|*"\$'"*) return 0 ;;
   esac
-  local s="${1//\\n/ }"
-  s="${s//\\t/ }"
-  s="${s//\\r/ }"
-  s="${s//\'/}"
-  s="${s//\"/}"
-  gwc_norm_match "$s" 1
+  replace_escapes "$1" ntr ' '
+  join_fields "$_ff_joined" "'\"" ''
+  gwc_norm_match "$_ff_joined" 1
 }
 
 git_write_chain_candidate() {
@@ -321,9 +357,10 @@ git_write_chain_candidate() {
     *';'*|*"$nl"*|*'&'*|*'|'*|*'`'*|*'('*|*"\$'"*) : ;;
     *) return 1 ;;
   esac
-  local s="${1//\\"$nl"/}"
-  s="${s//\'/}"
-  s="${s//\"/}"
+  local s
+  replace_escapes "$1" "$nl" ''
+  join_fields "$_ff_joined" "'\"" ''
+  s="$_ff_joined"
   case "$1" in
     *"\$'"*)
       gwc_norm_match "$s" 0 && return 0
@@ -429,7 +466,8 @@ fi
 # Windows の jq.exe は改行を \r\n で出す。`$(…)` が落とすのは末尾だけなので、値の区切りと
 # command 内の改行に残る \r を落とす（落とさないと `Bash\r` が下の case に当たらず、
 # ガードが黙って素通りする。Issue `#2017`）。
-meta="${meta//$'\r'/}"
+join_fields "$meta" $'\r' ''
+meta="$_ff_joined"
 
 run_bg=0
 case "$meta" in
@@ -612,7 +650,7 @@ if [ "$ff_ack_exit_code_stmt" -ne 1 ] && git_write_chain_candidate "$cmd"; then
     if [ "$gwc_also_ec" -eq 0 ] \
       && [ "${CLAUDECODE:-}" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] \
       && [ -z "${GROK_PLUGIN_ROOT:-}" ] \
-      && printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse" and (has("model") | not) and ((.tool_input.command // "") | contains("\r") | not)' >/dev/null 2>&1 \
+      && printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse" and ((has("model") | not) or ((.context_window | type) == "object" and (has("turn_id") | not))) and ((.tool_input.command // "") | contains("\r") | not)' >/dev/null 2>&1 \
       && [ "$(type -t ff_git_write_chain_rewrite 2>/dev/null)" = "function" ]; then
       gwc_rewritten="$(ff_git_write_chain_rewrite "$cmd")" || gwc_rewritten=""
       if [ -n "$gwc_rewritten" ] && [ -r "${BASH_SOURCE[0]%/*}/guard-zsh-glob.sh" ]; then
@@ -747,10 +785,11 @@ unset ff_exit_code_any_launch
 [ -n "$hits" ] || exit 0
 
 # 入力書き換えを確認した Claude hook 環境だけが対象。他ホストは従来の deny。
+# 入力の形の見分け方（model だけで決めない理由）は hooks/guard-zsh-glob.sh の is_claude_code_host と同じ（Issue `#3323`）。
 # allow を返さず、ホストの通常の権限判定を保つ。全tool_inputを複製する。
 if [ "${CLAUDECODE:-}" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] \
   && [ -z "${GROK_PLUGIN_ROOT:-}" ] \
-  && printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse" and (has("model") | not)' >/dev/null 2>&1; then
+  && printf '%s' "$input" | jq -e '.hook_event_name == "PreToolUse" and ((has("model") | not) or ((.context_window | type) == "object" and (has("turn_id") | not)))' >/dev/null 2>&1; then
   rewrite_helper="${BASH_SOURCE[0]%/*}/../tests/lib/exit-code-rewrite.sh"
   if [ -r "$rewrite_helper" ] && source "$rewrite_helper" \
     && [ "$(type -t ff_exit_code_rewrite)" = function ]; then

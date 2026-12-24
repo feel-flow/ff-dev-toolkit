@@ -260,8 +260,9 @@ fi
 # Issue #840: 非対話の単発実行（codex exec）の判別。codex exec は headless で承認を
 # 尋ねられないため approval policy が never に固定され、hook 入力へは
 # permission_mode="bypassPermissions" として現れる（対話 TUI は "default"）。
-# Claude Code の UserPromptSubmit 入力は model を含まないため、model の有無が
-# ホスト判別（既存の Stop hook と同じ規約）、permission_mode が対話性の判別。
+# ホスト判別は Stop hook と同じ規約（model があり、Claude Code の形〔context_window の
+# オブジェクトがあり turn_id が無い。v2.1.345 以降。Issue `#3323`〕でない）、permission_mode が
+# 対話性の判別。
 CODEX_EXEC_INPUT='{"hook_event_name":"UserPromptSubmit","session_id":"s1","turn_id":"t1","prompt":"差分をレビューして","model":"gpt-5.6-sol","permission_mode":"bypassPermissions","transcript_path":"/tmp/rollout.jsonl","cwd":"/tmp"}'
 
 run_context_hook __unset__ "$CODEX_EXEC_INPUT"
@@ -275,6 +276,12 @@ assert_injects "Codex 対話（permission_mode=default）は従来どおり注�
 
 run_context_hook __unset__ '{"hook_event_name":"UserPromptSubmit","session_id":"s1","turn_id":"t1","prompt":"作業を完了して","permission_mode":"bypassPermissions"}'
 assert_injects "Claude Code の bypassPermissions（model なし）は注入を維持"
+
+run_context_hook __unset__ '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"作業を完了して","permission_mode":"bypassPermissions","model":"claude-x","context_window":{"context_window_size":200000}}'
+assert_injects "model も載せる Claude Code（v2.1.345 以降の形）の bypassPermissions は注入を維持"
+
+run_context_hook __unset__ '{"hook_event_name":"UserPromptSubmit","session_id":"s1","turn_id":"t1","prompt":"作業を完了して","permission_mode":"bypassPermissions","model":"gpt-x","context_window":{}}'
+assert_skips "turn_id を持つ入力は context_window があっても Codex 非対話として扱う"
 
 # prompt は利用者制御のテキストで、判定に使うフィールド名をそのまま引用できる。
 # 部分文字列 grep へ実装が縮退すると、この入力（model はトップレベルに無い）が
@@ -1332,6 +1339,16 @@ assert_continuation "散文が定型文を引用しただけでは実施済み�
 
 run_hook '{"hook_event_name":"Stop","session_id":"s1","stop_hook_active":false,"last_assistant_message":"ok","model":"","transcript_path":"/nonexistent"}'
 assert_continuation "空文字の model は Codex ホストと見なさない"
+
+# Claude Code v2.1.345 以降は Stop の入力にも model を載せる（Issue `#3323`）。Codex と読み違えると、
+# 自動の振り返りが一度も出ず、出ないこと自体も分からない。
+run_hook '{"hook_event_name":"Stop","session_id":"s1","stop_hook_active":false,"last_assistant_message":"ok","model":"claude-x","context_window":{"context_window_size":200000},"transcript_path":"/nonexistent"}'
+assert_continuation "model も載せる Claude Code の Stop（v2.1.345 以降の形）は Codex と見なさない"
+for codex_shape in '"turn_id":"t1"' '"turn_id":"t1","context_window":{}' '"context_window":null' '"context_window":"x"' '"context_window":[]'; do
+  run_hook '{"hook_event_name":"Stop","session_id":"s1","stop_hook_active":false,"last_assistant_message":"ok","model":"gpt-x",'"$codex_shape"',"transcript_path":"/nonexistent"}'
+  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "Claude Code の形でない model 付きの Stop は従来どおり無音: $codex_shape"
+  else bad "Claude Code の形でない model 付きの Stop が無音でない: $codex_shape exit=$RC output=[$OUT]"; fi
+done
 
 end_group chain-boundary
 fi
