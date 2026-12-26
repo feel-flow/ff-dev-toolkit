@@ -11,12 +11,14 @@
 # 空振り検出: 語の全体が $'…' の本文ファイルを読まない形へ戻すと、重複の拒否（bf-ansi-c）が「未確認」の通知に変わって赤（2026-12-24 macOS 実測）。
 # 空振り検出: 本文ファイルが無い・切れたリンク・ディレクトリ・FIFO・権限なし・上限超え・未確定のパスは、どれも黙って通さず理由つきの「未確認」に
 #   することを要求する。直す前の判定では、401 行目より後ろの重複・FIFO・ディレクトリ・上限超え・同じ呼び出しで書き換えるファイルを黙って通していた（2026-12-24 実測）。
+# 応答しない gh / git の回は tests/guard-merge-wrapper/collision-stall-cases.sh が見る（この suite の時間予算に余裕が無いため）。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET="$ROOT/hooks/guard-issue-collision.sh"
 . "$SCRIPT_DIR/../lib/adapter-env-isolation.sh"
 . "$SCRIPT_DIR/../lib/git-fixture.sh"
+. "$SCRIPT_DIR/../lib/stall-command.sh"
 isolate_hook_env "FF_DEV_TOOLKIT_SKIP FF_ISSUE_COLLISION_ACK" "$TARGET"
 unset FF_ISSUE_COLLISION_ACK
 ORIG_PATH="$PATH"
@@ -175,6 +177,7 @@ note_expected() {
 }
 
 # 判定ロジックの単体検証ヘルパ（hook 入口の起動コストを毎回払わず、代表ケースは上の hook e2e で検証する）
+. "$ROOT/scripts/lib/bounded-run.sh"
 . "$ROOT/tests/lib/review-shell-lex.sh"
 . "$ROOT/tests/lib/shell-cwd-track.sh"
 . "$ROOT/tests/lib/issue-collision-scan.sh"
@@ -409,6 +412,8 @@ PASS=$((PASS + 2))
 mkdir -p "$tmp/plugin/hooks" "$tmp/plugin/tests/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/plugin/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-collision-scan.sh" "$tmp/plugin/tests/lib/"
+mkdir -p "$tmp/plugin/scripts/lib"
+cp "$ROOT/scripts/lib/bounded-run.sh" "$tmp/plugin/scripts/lib/"
 printf '\nff_issue_collision_judge() { printf "allow\\n"; return 0; }\n' >> "$tmp/plugin/tests/lib/issue-collision-scan.sh"
 export STUB_LS=$'abc\trefs/heads/feature/#9-other\n'
 export STUB_GH_RC=0
@@ -601,8 +606,6 @@ EOF" 1
   budget_out="$(
     IC_QTMP="$tmp/budget-qtmp"
     mkdir -p "$IC_QTMP"
-    IC_TMO="timeout"
-    IC_PERL=""
     IC_START_SEC=0
     SECONDS=10
     IC_BR_HITS="$(printf 'release/%s9-deploy\t0123456789abcdef0123456789abcdef01234567\t%s\t1\n' "$h" "$repo")"
@@ -613,29 +616,15 @@ EOF" 1
   }
   printf 'ok meta-time-budget-cutoff\n'
 
-  # 期限強制コマンド（timeout / gtimeout / perl）が無い環境では補足照会を起こさず不明で即返却する
-  notmo_out="$(
-    IC_QTMP="$tmp/notmo-qtmp"
-    mkdir -p "$IC_QTMP"
-    IC_TMO=""
-    IC_PERL=""
-    IC_START_SEC="$SECONDS"
-    STUB_GH_SLEEP=20
-    IC_BR_HITS="$(printf 'release/%s9-deploy\t0123456789abcdef0123456789abcdef01234567\t%s\t1\n' "$h" "$repo")"
-    ff_ic_emit_branches
-  )"
-  [ "$notmo_out" = "$(printf 'branch release/%s9-deploy\t不明\t不明' "$h")" ] || {
-    echo "no-timeout-tool guard failed: [$notmo_out]" >&2; exit 1
-  }
-  printf 'ok meta-no-timeout-tool\n'
+  # PATH の写しは 1 つだけ作り、perl を残した回の後に perl も外して使い回す（写しを作る時間を抑える）
+  limited_path="$(ff_path_without "$tmp/limited" timeout gtimeout)" || { echo 'cannot build PATH without timeout' >&2; exit 1; }
 
-  # timeout/gtimeout が無くても perl があれば perl alarm で期限付き補足照会できる
+  # timeout / gtimeout が無くても perl があれば期限付き補足照会できる
   if command -v perl >/dev/null 2>&1; then
     perltmo_out="$(
       IC_QTMP="$tmp/perltmo-qtmp"
       mkdir -p "$IC_QTMP"
-      IC_TMO=""
-      IC_PERL="perl"
+      PATH="$limited_path"
       IC_START_SEC="$SECONDS"
       export STUB_LOG=$'Perl User\nperl@example.invalid'
       STUB_WT="$(printf 'worktree %s\nHEAD 0123456789abcdef0123456789abcdef01234567\nbranch refs/heads/release/%s9-deploy\n' "$repo" "$h")"$'\n\n'
@@ -644,10 +633,26 @@ EOF" 1
       ff_ic_emit_branches
     )"
     [ "$perltmo_out" = "$(printf 'branch release/%s9-deploy\tPerl User <perl@example.invalid>\tあり（%s）' "$h" "$repo")" ] || {
-      echo "perl alarm fallback failed: [$perltmo_out]" >&2; exit 1
+      echo "perl-only lookup failed: [$perltmo_out]" >&2; exit 1
     }
   fi
   printf 'ok meta-perl-timeout\n'
+  rm -f "$tmp/limited/perl"
+
+  # 時間の上限を掛ける手段（perl / timeout / gtimeout）が無い環境では補足照会を起こさず不明で即返却する
+  notmo_out="$(
+    IC_QTMP="$tmp/notmo-qtmp"
+    mkdir -p "$IC_QTMP"
+    PATH="$limited_path"
+    IC_START_SEC="$SECONDS"
+    export STUB_LOG=$'Unbounded User\nunbounded@example.invalid'
+    IC_BR_HITS="$(printf 'release/%s9-deploy\t0123456789abcdef0123456789abcdef01234567\t%s\t1\n' "$h" "$repo")"
+    ff_ic_emit_branches
+  )"
+  [ "$notmo_out" = "$(printf 'branch release/%s9-deploy\t不明\t不明' "$h")" ] || {
+    echo "no-timeout-tool guard failed: [$notmo_out]" >&2; exit 1
+  }
+  printf 'ok meta-no-timeout-tool\n'
 
   : > "$ra/.stub-ls"
   printf 'abc\trefs/heads/feature/%s10-existing\n' "$h" > "$rb/.stub-ls"
@@ -681,12 +686,6 @@ emit_meta_case() { # <label> <expected_line>
   got="$(
     IC_QTMP="$tmp/meta-qtmp"
     rm -rf "$IC_QTMP" && mkdir -p "$IC_QTMP"
-    IC_TMO=""
-    IC_PERL=""
-    if command -v timeout >/dev/null 2>&1; then IC_TMO="timeout"
-    elif command -v gtimeout >/dev/null 2>&1; then IC_TMO="gtimeout"
-    elif command -v perl >/dev/null 2>&1; then IC_PERL="perl"
-    fi
     IC_START_SEC="$SECONDS"
     IC_BR_HITS="$(printf 'release/%s9-deploy\t%s\t%s\t1\n' "$h" "$sha40" "$repo")"
     ff_ic_emit_branches
@@ -907,6 +906,8 @@ printf 'ok real-git compound cd rewrite executed\n'
 mkdir -p "$tmp/mut-rw/hooks" "$tmp/mut-rw/tests/lib" "$tmp/mut-meta/hooks" "$tmp/mut-meta/tests/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-rw/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-collision-scan.sh" "$tmp/mut-rw/tests/lib/"
+mkdir -p "$tmp/mut-rw/scripts/lib"
+cp "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-rw/scripts/lib/"
 printf '\nff_ic_rewrite_cmd() { return 1; }\n' >> "$tmp/mut-rw/tests/lib/issue-collision-scan.sh"
 run_real "git switch -c 'feature/${h}9-mut'" "$real_work_canon" "$tmp/mut-rw/hooks/guard-issue-collision.sh"
 printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
@@ -915,6 +916,8 @@ if extract_rewrite "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permission
 fi
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-meta/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-collision-scan.sh" "$tmp/mut-meta/tests/lib/"
+mkdir -p "$tmp/mut-meta/scripts/lib"
+cp "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-meta/scripts/lib/"
 printf '\nff_ic_branch_author_local() { return 1; }\nff_ic_worktree_status() { printf "不明"; }\n' >> "$tmp/mut-meta/tests/lib/issue-collision-scan.sh"
 export STUB_GH_API_RC=1
 run_real "git switch -c 'feature/${h}9-mut'" "$real_work_canon" "$tmp/mut-meta/hooks/guard-issue-collision.sh"
@@ -1081,6 +1084,8 @@ PASS=$((PASS + 6))
 mkdir -p "$tmp/mut-reopen/hooks" "$tmp/mut-reopen/tests/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-reopen/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-collision-scan.sh" "$tmp/mut-reopen/tests/lib/"
+mkdir -p "$tmp/mut-reopen/scripts/lib"
+cp "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-reopen/scripts/lib/"
 printf '\nff_ic_query_reopen() { return 0; }\n' >> "$tmp/mut-reopen/tests/lib/issue-collision-scan.sh"
 run "gh pr reopen 10" "$tmp/mut-reopen/hooks/guard-issue-collision.sh"
 [ -z "$OUT" ] || { echo "reopen-drop mutation unexpectedly emitted output: $OUT" >&2; exit 1; }

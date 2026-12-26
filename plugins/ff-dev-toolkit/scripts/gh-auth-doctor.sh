@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gh の認証を文脈ごとに `gh api user` で測る診断と、device flow での再ログイン。bash 3.2 対応。
+# gh の認証を文脈ごとに `gh api user` で測る診断と、device flow での再ログイン・権限の追加。bash 3.2 対応。
 set -euo pipefail
 
 # Windows の作業機では gh が 3 つの文脈（このシェル = Claude の Bash ツール / PowerShell / WSL）で
@@ -170,29 +170,31 @@ ff_assert_script_plugin_root() {
 }
 ff_assert_script_plugin_root "${BASH_SOURCE[0]}" || exit 1
 # ff-dev-toolkit-script-root-guard:end
-# 中断コードが 1 なのは、本スクリプトの 2 / 3 が判定結果（判定不能が残った / 要復旧の文脈が
-# ある）だから。ガードの停止は判定ではなく中断なので 1 を使う。
+# 中断コードが 1 なのは、本スクリプトの 2 / 3 / 4 が判定結果（判定不能が残った / 要復旧の文脈が
+# ある / 要る権限が足りない）だから。ガードの停止は判定ではなく中断なので 1 を使う。
 
 SCRIPT_PATH="$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 MODE=diagnose
 GH_HOST_NAME=github.com
 WSL_DISTRO=""
 LOG_FILE=""
+SCOPES=""
 CODE_WAIT=60
 APPROVE_WAIT=960
 PROBE_TIMEOUT=60
 usage() {
-  echo 'Usage: gh-auth-doctor.sh [diagnose] [--hostname HOST] [--wsl-distro NAME] [--probe-timeout SECONDS]'
-  echo '       gh-auth-doctor.sh login [--hostname HOST] [--log FILE] [--code-wait SECONDS] [--approve-wait SECONDS]'
-  echo 'Exit（diagnose）: 0=全文脈 ok, 3=要復旧の文脈あり, 2=判定不能が残った（要復旧なし）, 1=起動不能/不正引数'
-  echo 'Exit（login）: 0=read-back で認証を確認, 3=read-back が ok にならない, 2=one-time code を読み取れない, 1=起動不能/不正引数/環境変数のトークンあり'
+  echo 'Usage: gh-auth-doctor.sh [diagnose] [--hostname HOST] [--wsl-distro NAME] [--probe-timeout SECONDS] [--scopes LIST]'
+  echo '       gh-auth-doctor.sh login [--hostname HOST] [--log FILE] [--code-wait SECONDS] [--approve-wait SECONDS] [--scopes LIST]'
+  echo '  --scopes LIST: 作業に要る権限（OAuth スコープ）をコンマ区切りで渡す。diagnose は足りているかを報告し、login は足す'
+  echo 'Exit（diagnose）: 0=全文脈 ok, 3=要復旧の文脈あり, 4=要る権限が足りない（要復旧なし）, 2=判定不能が残った（要復旧・権限の不足なし）, 1=起動不能/不正引数'
+  echo 'Exit（login）: 0=read-back で認証を確認, 3=read-back が ok にならない（権限を確かめられない回を含む）, 4=足す権限が入っていない・元の権限が消えた, 2=one-time code を読み取れない, 1=起動不能/不正引数/環境変数のトークンあり/今の権限を読めない'
 }
 case "${1:-}" in
   diagnose|login) MODE="$1"; shift ;;
 esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --hostname|--wsl-distro|--log|--code-wait|--approve-wait|--probe-timeout)
+    --hostname|--wsl-distro|--log|--code-wait|--approve-wait|--probe-timeout|--scopes)
       [ "$#" -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 1; }
       case "$1" in
         --hostname) GH_HOST_NAME="$2" ;;
@@ -201,6 +203,7 @@ while [ "$#" -gt 0 ]; do
         --code-wait) CODE_WAIT="$2" ;;
         --approve-wait) APPROVE_WAIT="$2" ;;
         --probe-timeout) PROBE_TIMEOUT="$2" ;;
+        --scopes) SCOPES="${SCOPES}${SCOPES:+,}$2" ;;
       esac
       shift 2 ;;
     --help|-h) usage; exit 0 ;;
@@ -222,10 +225,28 @@ for value in "$CODE_WAIT" "$APPROVE_WAIT" "$PROBE_TIMEOUT"; do
     ''|*[!0-9]*|0*|???????*) echo "--code-wait / --approve-wait / --probe-timeout は 1〜999999 の秒数で指定してください: ${value}" >&2; exit 1 ;;
   esac
 done
+# 要る権限は呼ぶ側が渡す（どれが要るかは導入先の事情なので、一覧を持たない）。gh の引数と案内に入るので
+# 文字種を閉じ、重複を落としてコンマ区切りへ揃える。トークンが取り違えて渡されうるので、トークンの形
+# （gho_… などの接頭辞・旧形式の 40 桁）は権限名として受け付けず、不正な値は表示しない。
+if [ -n "$SCOPES" ]; then
+  scope_list=""
+  case "$SCOPES" in
+    *[[:upper:]]*|*[!A-Za-z0-9_:,\ ]*) ;;
+    *)
+      for value in ${SCOPES//,/ }; do
+        case "$value" in gh[a-z]_*|github_pat_*) scope_list=""; break ;; esac
+        if [ "${#value}" -ge 40 ]; then scope_list=""; break; fi
+        case ",${scope_list}," in *",${value},"*) ;; *) scope_list="${scope_list}${scope_list:+,}${value}" ;; esac
+      done ;;
+  esac
+  [ -n "$scope_list" ] || { echo '--scopes は英小文字・数字・_・: の権限名をコンマ区切りで指定してください（例: project,read:org）' >&2; exit 1; }
+  SCOPES="$scope_list"
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/gh-auth-doctor.XXXXXX")"
 LOGIN_PID=""
-# 背景で起動した gh auth login は、どの経路で抜けても止める（残すと承認されたときに資格情報だけが
+GH_FLOW='gh auth login'
+# 背景で起動した device flow の gh は、どの経路で抜けても止める（残すと承認されたときに資格情報だけが
 # 裏で書き換わる）。TERM で止まらなければ KILL を送り、それでも残れば黙らずに知らせる。
 stop_login() {
   local n=0
@@ -237,7 +258,7 @@ stop_login() {
       if ! kill -9 "$LOGIN_PID" 2>/dev/null; then :; fi
       sleep 1
       if kill -0 "$LOGIN_PID" 2>/dev/null; then
-        echo "⚠️ gh auth login（pid ${LOGIN_PID}）を止められませんでした。利用者には承認しないよう伝え、プロセスを手で止めてください" >&2
+        echo "⚠️ ${GH_FLOW}（pid ${LOGIN_PID}）を止められませんでした。利用者には承認しないよう伝え、プロセスを手で止めてください" >&2
       fi
     fi
   fi
@@ -328,6 +349,74 @@ probe_shell() {
   classify "$rc" "$WORK/out" "$WORK/err"
 }
 
+# 要る権限（SCOPES）が、このシェルの gh のトークンにあるかを見る。gh 自身と同じく、応答の X-Oauth-Scopes を
+# 読む（トークンの値は要らない）。測るのはこのシェルだけ — login で権限を足せる文脈がここだけだから。
+# 空のヘッダーは OAuth スコープを持たない種類のトークンでも返るので、gh と同じく「読めない」に倒す。
+# 直前の probe_shell の STATE / DETAIL を読む。
+SCOPE_STATE=""
+SCOPE_DETAIL=""
+SCOPE_MISSING=""
+SCOPE_GRANTED=""
+read_scopes() { # → SCOPE_STATE（ok / missing / unknown）・SCOPE_DETAIL・SCOPE_MISSING・SCOPE_GRANTED
+  local rc=0 line="" granted="" want="" auth="$STATE" auth_detail="$DETAIL"
+  local STATE="" DETAIL=""  # classify の書き込みを、認証の判定へ漏らさない
+  SCOPE_STATE=unknown; SCOPE_DETAIL=""; SCOPE_MISSING=""; SCOPE_GRANTED=""
+  if env_token_set; then
+    SCOPE_DETAIL="このシェルの ${ENV_TOKEN_NAMES} のトークンには、device flow で権限を足せません。発行元の設定で権限を確かめるか、環境変数を外して測り直す"
+    return 0
+  fi
+  if [ "$auth" != ok ]; then SCOPE_DETAIL="このシェルの認証が ok ではない: ${auth_detail}"; return 0; fi
+  # 色付けを強いる変数があると、ヘッダー名に制御文字が混ざって読めない。
+  ( unset CLICOLOR_FORCE GH_FORCE_TTY
+    with_timeout gh api --hostname "$GH_HOST_NAME" --include user --jq .login < /dev/null > "$WORK/out" 2> "$WORK/err" ) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    mask_tokens "$WORK/out"; mask_tokens "$WORK/err"
+    classify "$rc" "$WORK/out" "$WORK/err"
+    SCOPE_DETAIL="$DETAIL"
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line//$'\r'/}"
+    [ -n "$line" ] || break  # 空行から先は本文
+    case "$line" in
+      [Xx]-[Oo][Aa]uth-[Ss]copes:*) granted="${line#*:}"; granted="${granted//[[:space:]]/}" ;;
+    esac
+  done < "$WORK/out"
+  if [ -z "$granted" ]; then
+    SCOPE_DETAIL='応答に OAuth スコープがありません（fine-grained PAT・GitHub App のトークンなど、OAuth スコープを持たない種類のトークン）。発行元の設定で権限を確かめる'
+    return 0
+  fi
+  # 値は refresh の引数と、消えた権限を戻す案内にも載る。
+  case "$granted" in
+    *[!A-Za-z0-9_:,]*) SCOPE_DETAIL='応答の OAuth スコープに、権限名として読めない文字があります'; return 0 ;;
+  esac
+  SCOPE_GRANTED="$granted"
+  for want in ${SCOPES//,/ }; do
+    scope_granted "$want" "$granted" || SCOPE_MISSING="${SCOPE_MISSING}${SCOPE_MISSING:+,}${want}"
+  done
+  if [ -z "$SCOPE_MISSING" ]; then SCOPE_STATE=ok; else SCOPE_STATE=missing; fi
+}
+
+# 上位の権限は下位を含み、GitHub は上位だけを返す（project があれば read:project は並ばない）。文字列の一致
+# だけで見ると、足りている権限を不足と報告し、足しても読み戻せない。綴り違いを足りていると読まないよう、
+# 包含は GitHub の文書か gh 本体（権限不足の案内）で確かめられる組だけを見る。
+scope_granted() { # <要る権限> <トークンの権限（コンマ区切り）>
+  local name="${1#*:}" uppers="" s=""
+  case "$1" in
+    read:project|read:user) uppers="$name" ;;
+    read:*) uppers="write:${name} admin:${name}" ;;
+    write:*) uppers="admin:${name}" ;;
+    repo:status|repo:invite|repo_deployment|public_repo|security_events) uppers=repo ;;
+    user:email|user:follow) uppers=user ;;
+    codespace:secrets) uppers=codespace ;;
+    manage_runners:enterprise|manage_billing:enterprise) uppers=admin:enterprise ;;
+  esac
+  for s in "$1" $uppers; do
+    case ",$2," in *",${s},"*) return 0 ;; esac
+  done
+  return 1
+}
+
 # PowerShell を子プロセスとして起動し、その PATH の gh で測る。gh が PowerShell の PATH に無い回を
 # 判定不能として分けるため、Get-Command の不在を 97 で返す（gh 自身は 97 を使わない）。
 # 子はこのシェルの環境を引き継ぐ。gh の参照先を変える変数（トークン・設定ディレクトリ・既定ホスト）は
@@ -409,19 +498,40 @@ mask_tokens() { # <file>
 # トークンは gh が資格情報ストアへ書くだけで、本スクリプトは読まない・出さない（`gh auth token` を
 # 呼ばない）。承認の完了は gh の終了で知り、最後に `gh api user` で read-back する。gh の出力は
 # 既定では一時領域に置いて終了時に消し、--log を渡したときだけ伏せ字にして残す（伏せ字は EXIT trap が
-# 当てるので、途中で止められた回にも効く）。
+# 当てるので、途中で止められた回にも効く）。--scopes を渡した回は、権限がトークンに入ったかも読み戻す。
 login_device() {
-  local log="$WORK/login.log" rc=0 waited=0 line="" code="" url="" alive=1 pid=""
+  local log="$WORK/login.log" rc=0 waited=0 line="" code="" url="" alive=1 pid="" stopped=0 last="" before=""
   local code_re='([[:upper:][:digit:]]{4}-[[:upper:][:digit:]]{4})'
   local url_re='(https?://[^[:space:]]+/login/device)'
+  local gh_args=(auth login --hostname "$GH_HOST_NAME" --git-protocol https --web)
   if ! command -v gh >/dev/null 2>&1; then echo 'gh が見つかりません（PATH）' >&2; exit 1; fi
   if env_token_set; then
     echo "❌ このシェルには ${ENV_TOKEN_NAMES} が設定されています。gh は環境変数を優先して device flow を受け付けないので、環境変数を外してから再実行してください" >&2
     exit 1
   fi
+  if [ -n "$SCOPES" ]; then
+    # refresh は今の権限を保ったまま足す（login は gh の最小の権限と渡した権限だけで作り直す）。認証が
+    # 切れている回は保つ権限を読めず、未ログインでは refresh が受け付けないので、login へ渡す。
+    probe_shell
+    if [ "$STATE" = broken ]; then
+      gh_args+=(--scopes "$SCOPES")
+    else
+      # gh は今の権限を読めなくても警告だけで続け、承認後のトークンから今の権限が消える。OAuth スコープを
+      # 持たない種類のトークンは、gh の最小の権限（repo など）を持つトークンへ置き換わる。先に読めた回だけ
+      # 起動し、読めた権限も渡す（gh 自身の読み取りだけが失敗しても消えない）。
+      read_scopes
+      if [ "$SCOPE_STATE" = unknown ]; then
+        echo "❌ 今の権限を読めないので、権限を足す device flow を起動しませんでした（起動すると、今の権限が失われうる）: ${SCOPE_DETAIL}" >&2
+        exit 1
+      fi
+      before="$SCOPE_GRANTED"
+      GH_FLOW='gh auth refresh'
+      gh_args=(auth refresh --hostname "$GH_HOST_NAME" --scopes "${SCOPES},${before}")
+    fi
+  fi
   [ -z "$LOG_FILE" ] || log="$LOG_FILE"
   : > "$log"
-  ( unset GH_DEBUG DEBUG; GH_PROMPT_DISABLED=1 exec gh auth login --hostname "$GH_HOST_NAME" --git-protocol https --web ) \
+  ( unset GH_DEBUG DEBUG; GH_PROMPT_DISABLED=1 exec gh "${gh_args[@]}" ) \
     < /dev/null > "$log" 2>&1 &
   LOGIN_PID=$!
   pid="$LOGIN_PID"
@@ -431,7 +541,8 @@ login_device() {
     while IFS= read -r line || [ -n "$line" ]; do
       line="${line//$'\r'/}"
       case "$line" in
-        *one-time\ code*) if [ -z "$code" ] && [[ $line =~ $code_re ]]; then code="${BASH_REMATCH[1]}"; fi ;;
+        # gh 2.101.0 以降の既定では、クリップボードへ入れて `One-time code (…) copied to clipboard` と出す
+        *[Oo]ne-time\ code*) if [ -z "$code" ] && [[ $line =~ $code_re ]]; then code="${BASH_REMATCH[1]}"; fi ;;
       esac
       if [ -z "$url" ] && [[ $line =~ $url_re ]]; then url="${BASH_REMATCH[1]}"; fi
     done < "$log"
@@ -446,9 +557,9 @@ login_device() {
     if [ "$alive" -eq 1 ]; then stop_login; else LOGIN_PID=""; fi
     wait "$pid" 2>/dev/null || rc=$?
     if [ -n "$LOG_FILE" ]; then
-      echo "❌ gh auth login から one-time code を読み取れませんでした（rc=${rc}。gh の出力: ${LOG_FILE}）" >&2
+      echo "❌ ${GH_FLOW} から one-time code を読み取れませんでした（rc=${rc}。gh の出力: ${LOG_FILE}）" >&2
     else
-      echo "❌ gh auth login から one-time code を読み取れませんでした（rc=${rc}。gh の出力を確かめるには --log FILE を付けて再実行する）" >&2
+      echo "❌ ${GH_FLOW} から one-time code を読み取れませんでした（rc=${rc}。gh の出力を確かめるには --log FILE を付けて再実行する）" >&2
     fi
     exit 2
   fi
@@ -462,16 +573,54 @@ login_device() {
     waited=$((waited + 1))
   done
   if kill -0 "$pid" 2>/dev/null; then
+    stopped=1
     stop_login
-    echo "承認を ${APPROVE_WAIT} 秒待っても gh auth login が終わらないので止めました。read-back で確かめます"
+    echo "承認を ${APPROVE_WAIT} 秒待っても ${GH_FLOW} が終わらないので止めました。read-back で確かめます"
   fi
   wait "$pid" 2>/dev/null || rc=$?
   LOGIN_PID=""
-  [ "$rc" -eq 0 ] || echo "gh auth login が rc=${rc} で終わりました。read-back で確かめます"
+  [ "$rc" -eq 0 ] || echo "${GH_FLOW} が rc=${rc} で終わりました。read-back で確かめます"
+  if [ -n "$SCOPES" ] && [ "$rc" -ne 0 ] && [ "$stopped" -eq 0 ]; then
+    # 別のアカウントで承認した回など、同じ操作を繰り返しても直らない理由を利用者へ渡す。
+    mask_tokens "$log"
+    while IFS= read -r line || [ -n "$line" ]; do line="${line//$'\r'/}"; [ -z "$line" ] || last="$line"; done < "$log"
+    echo "gh の最後の出力: ${last:0:200}"
+  fi
   probe_shell
   echo "READBACK=${STATE} ${DETAIL}"
+  [ -z "$SCOPES" ] || report_added_scopes "$rc" "$before"
   [ "$STATE" = ok ] || exit 3
   exit 0
+}
+
+# --scopes を渡した login の読み戻し。gh の終了コードだけでは、権限が入ったと言わない（利用者は承認画面で
+# 権限を減らせる）。gh が途中で終わった回は承認が保存されないので、読み戻せなくても足されていないと言える
+# （元から持っていたかは言えない）。足した権限のほかに、元からあった権限が消えていないかも見る。
+report_added_scopes() { # <gh の終了コード> <起動前の権限（コンマ区切り。読んでいない回は空）>
+  local s="" lost=""
+  read_scopes
+  case "$SCOPE_STATE" in
+    ok) echo "SCOPES=ok ${SCOPES}" ;;
+    missing) echo "SCOPES=missing ${SCOPE_MISSING}" ;;
+    *)
+      echo "SCOPES=unknown ${SCOPE_DETAIL}"
+      if [ "$1" -eq 0 ]; then
+        echo "⚠️ 権限（${SCOPES}）がトークンに入ったかを確かめられません。理由を解消してから、同じ --scopes の診断で測り直してください"
+        exit 3
+      fi ;;
+  esac
+  if [ "$SCOPE_STATE" != unknown ]; then
+    for s in ${2//,/ }; do scope_granted "$s" "$SCOPE_GRANTED" || lost="${lost}${lost:+,}${s}"; done
+    [ -z "$lost" ] || echo "❌ 元からあった権限が消えました: ${lost}。戻すには、利用者の承認を取ってから --scopes ${lost} で起動し直してください"
+  fi
+  case "$SCOPE_STATE" in
+    ok) [ -z "$lost" ] || exit 4; return 0 ;;
+    missing) echo "❌ 権限は入っていません: ${SCOPE_MISSING}" ;;
+    *) echo "❌ この回では、権限は入っていません: ${SCOPES}（元から持っていたかは、読み戻せないので分からない）" ;;
+  esac
+  echo '同じ DEVICE_CODE は使い回せません。やり直すときは同じコマンドを起動し直し、新しく出る DEVICE_CODE を利用者へ伝えてください'
+  [ "$SCOPE_STATE" = missing ] || exit 3
+  exit 4
 }
 
 if [ "$MODE" = login ]; then login_device; fi
@@ -489,10 +638,12 @@ if [ "$WINDOWS" -eq 1 ]; then
   # 本スクリプトの引数にパスは無いので、変換を止めて argv をそのまま渡す。
   export MSYS2_ARG_CONV_EXCL='*'
   probe_shell; record bash
+  [ -z "$SCOPES" ] || read_scopes
   probe_powershell; record powershell
   probe_wsl; record wsl
 else
   probe_shell; record shell
+  [ -z "$SCOPES" ] || read_scopes
 fi
 
 n_ok=0; n_broken=0; n_unknown=0
@@ -511,7 +662,9 @@ done
 echo "集計: ok=${n_ok} 要復旧=${n_broken} 判定不能=${n_unknown}"
 # 復旧の案内は壊れている文脈にだけ出す。どの文脈にもログアウトは案内しない — keyring を共有する
 # 文脈では、1 つのログアウトが他の文脈のトークンまで失効させる。
-login_hint="bash \"${SCRIPT_PATH}\" login --hostname ${GH_HOST_NAME}"
+login_cmd="bash \"${SCRIPT_PATH}\" login --hostname ${GH_HOST_NAME}"
+login_hint="${login_cmd}${SCOPES:+ --scopes ${SCOPES}}"
+scope_note="${SCOPES:+権限も足すので、先に利用者の承認を取る。}"
 wsl_d=""
 [ -z "$WSL_NAME" ] || wsl_d="-d ${WSL_NAME} "
 for i in "${!KEYS[@]}"; do
@@ -523,8 +676,8 @@ for i in "${!KEYS[@]}"; do
         bash|shell) if env_token_set; then echo "復旧（${key}）: このシェルの ${ENV_TOKEN_NAMES} が無効です。環境変数を外すか有効な値にする（gh は保存済みの資格情報より環境変数を優先する）"; continue; fi ;;
       esac
       case "$key" in
-        bash) echo "復旧（bash）: このシェルで device flow を起動する — 利用者と対話しているセッションから、ホストの背景実行で ${login_hint} を起動し、表示された DEVICE_CODE を利用者へ伝えて DEVICE_URL をブラウザで開いて承認してもらう（利用者が PowerShell でログインし直しても、このシェルの gh には届かないことがある）" ;;
-        shell) echo "復旧（shell）: このシェルで device flow を起動する — 利用者と対話しているセッションから、ホストの背景実行で ${login_hint} を起動し、表示された DEVICE_CODE を利用者へ伝えて DEVICE_URL をブラウザで開いて承認してもらう" ;;
+        bash) echo "復旧（bash）: このシェルで device flow を起動する — ${scope_note}利用者と対話しているセッションから、ホストの背景実行で ${login_hint} を起動し、表示された DEVICE_CODE を利用者へ伝えて DEVICE_URL をブラウザで開いて承認してもらう（利用者が PowerShell でログインし直しても、このシェルの gh には届かないことがある）" ;;
+        shell) echo "復旧（shell）: このシェルで device flow を起動する — ${scope_note}利用者と対話しているセッションから、ホストの背景実行で ${login_hint} を起動し、表示された DEVICE_CODE を利用者へ伝えて DEVICE_URL をブラウザで開いて承認してもらう" ;;
         powershell) echo "復旧（powershell）: 利用者の PowerShell で gh auth login -h ${GH_HOST_NAME} -w を実行してもらう。ログアウトはしない（資格情報を共有する他の文脈まで壊れる）" ;;
         wsl) echo "復旧（wsl）: 利用者の PowerShell から wsl ${wsl_d}-- gh auth login -h ${GH_HOST_NAME} -w を実行し、続けて wsl ${wsl_d}-- gh auth setup-git を実行してもらう（WSL のプロンプトに入らず、PowerShell から打つ）" ;;
       esac ;;
@@ -536,6 +689,14 @@ for i in "${!KEYS[@]}"; do
       esac ;;
   esac
 done
+case "$SCOPE_STATE" in
+  ok) echo "権限（${KEYS[0]}）: 不足なし（${SCOPES}）" ;;
+  missing)
+    echo "権限（${KEYS[0]}）: 不足 ${SCOPE_MISSING}。足すのは資格情報の変更なので、利用者の承認を取ってから、ホストの背景実行で次の 1 行を起動する"
+    echo "${login_cmd} --scopes ${SCOPE_MISSING}" ;;
+  unknown) echo "権限（${KEYS[0]}）: 確かめられません（${SCOPES}）— ${SCOPE_DETAIL}" ;;
+esac
 [ "$n_broken" -eq 0 ] || exit 3
-[ "$n_unknown" -eq 0 ] || exit 2
+[ "$SCOPE_STATE" != missing ] || exit 4
+[ "$n_unknown" -eq 0 ] && [ "$SCOPE_STATE" != unknown ] || exit 2
 exit 0

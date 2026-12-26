@@ -132,8 +132,10 @@
 # 設計原則:
 #   - fail-open: 全 Bash 呼び出しに割り込むため、自身の不具合や解析不能な形、
 #     `gh` / `jq` 不在では黙って許可（exit 0・無出力）に倒す。検査不能を
-#     「違反」と読み替えない。GitHub MCP 経路だけは、判定を省略した理由を出して通す
-#     （無出力にしない）。
+#     「違反」と読み替えない。GitHub MCP 経路は、判定を省略した理由を出して通す
+#     （無出力にしない）。gh の応答が時間の上限までに返らない回と、上限を掛けられない
+#     環境では、Bash 経路でも理由を出して通す（待たせたうえに検査もしていないため）。
+#     上限より前に未記入を見つけた回は、残りの Issue を読めなくても止める。
 #   - 互換性: bash 3.2（stock macOS）互換。連想配列・readarray を使わない。
 #     大文字小文字の吸収と本文の走査は `LC_ALL=C awk` で行う（grep は不一致と
 #     エラーの区別が実装依存で、fail-open が fail-closed へ反転しうる）。
@@ -153,6 +155,8 @@
 # 空・壊れた環境で command not found → stdin 未読のまま exit 0 となり、書き手（ホスト）が
 # EPIPE / SIGPIPE を受ける。opt-out も stdin を読み切ってから抜ける。
 # -d '' は EOF で非 0 を返すが input には内容が入っている。
+# HOOK_STARTED は照会の時間の上限の起点。フックの枠は起動から数えるので、照会より前の処理も含める。
+HOOK_STARTED=$SECONDS
 input=""
 IFS= read -r -d '' input || true
 
@@ -755,81 +759,88 @@ if [ -f "$GH_REST_LIB" ] && [ ! -L "$GH_REST_LIB" ] && [ -r "$GH_REST_LIB" ] \
   GH_REST_AVAILABLE=1
 fi
 
-PR_JSON=""
-PR_USED_REST=0
-guard_fetch_pr_json() {
-  local err_tmp="" out="" err_text="" rc=0
-  PR_JSON=""
-  PR_USED_REST=0
+# ---- 照会の時間の上限 ----------------------------------------------------------
+# gh は応答が無いと返らない。フックの枠（10 秒）で切られると、理由を出せないうえに gh のプロセスも残るので、枠より前に
+# 自分で打ち切る（Issue `#3412`）。Git Bash の Bash 経路は枠が 25 秒で、gh の起動も遅いので全体の秒を広げる。
+# GitHub MCP の経路は、どの環境でもホストの枠（10 秒）に合わせる。
+GH_LIB_DIR="${BASH_SOURCE[0]%/*}/../scripts/lib"
+GH_LIMIT_ONE=4
+GH_LIMIT_ALL=8
+# shellcheck source=../scripts/lib/wsl-notice.sh
+if [ "$GUARD_ROUTE" = "bash" ] && . "$GH_LIB_DIR/wsl-notice.sh" 2>/dev/null \
+   && [ "$(type -t ff_host_is_msys)" = "function" ] && ff_host_is_msys "${OSTYPE:-}"; then
+  GH_LIMIT_ALL=16
+fi
+late_skip() { # <理由>  時間の上限に関わる理由は、Bash 経路でも出して通す
+  [ "$GUARD_ROUTE" = "mcp" ] && mcp_skip "$1"
+  jq -n --arg m "ℹ️ ff-dev-toolkit guard（工数実績）: $1" \
+    '{systemMessage: $m, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $m}}' 2>/dev/null
+  exit 0
+}
+# shellcheck source=../scripts/lib/bounded-run.sh
+if ! . "$GH_LIB_DIR/bounded-run.sh" 2>/dev/null || [ "$(type -t ff_bounded_within)" != "function" ]; then
+  late_skip "時間の上限を掛ける部品 scripts/lib/bounded-run.sh を読めないため、閉じる Issue の工数実績を検査せずに通しました。"
+fi
+
+# ここから後の gh は、REST の共有ライブラリの中の gh api も含めて、すべて上限つきになる。
+# 打ち切った回（142）と上限を掛けられない回（127）は、GH_CUT_FILE があればそこにも番号を残す
+# （REST の関数は失敗の番号を 1 へ丸めるので、終了コードでは伝わらない）。
+gh() {
+  local rc=0
+  ff_bounded_within "$HOOK_STARTED" "$GH_LIMIT_ALL" "$GH_LIMIT_ONE" gh "$@" </dev/null || rc=$?
+  case "$rc" in
+    127 | 142) [ -z "${GH_CUT_FILE:-}" ] || printf '%s' "$rc" > "$GH_CUT_FILE" ;;
+  esac
+  return "$rc"
+}
+GH_CUT_FILE=""
+
+# 照会 1 回。応答を GUARD_JSON へ入れ、読めなければ非 0 を返す。GraphQL を使えない環境では REST で読み直す
+# （GUARD_USED_REST=1）。時間の上限に関わる失敗だけ、番号を GUARD_CUT に残す。
+GUARD_JSON=""
+GUARD_USED_REST=0
+GUARD_CUT=""
+guard_fetch() { # <REST の関数> <その第 1 引数> <gh の引数>…
+  local rest_fn="$1" rest_key="$2" err_tmp="" err_text="" rc=0
+  shift 2
+  GUARD_USED_REST=0
+  GUARD_CUT=""
   err_tmp="$(mktemp 2>/dev/null)" || err_tmp=""
-  if [ -n "$SELECTOR" ]; then
-    out="$(cd "$CWD" 2>/dev/null && gh pr view "$SELECTOR" ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json number,body,url,closingIssuesReferences 2>"${err_tmp:-/dev/null}")" || rc=$?
+  GUARD_JSON="$(cd "$CWD" 2>/dev/null && gh "$@" 2>"${err_tmp:-/dev/null}")" || rc=$?
+  [ "$rc" -eq 0 ] || GUARD_JSON=""
+  case "$rc" in
+    127 | 142) GUARD_CUT="$rc" ;;
+    *)
+      if [ -z "$GUARD_JSON" ] && [ -n "$err_tmp" ]; then
+        err_text="$(cat "$err_tmp" 2>/dev/null)"
+        if [ "$GH_REST_AVAILABLE" -eq 1 ] && ff_gh_is_graphql_unavailable "$err_text"; then
+          : > "$err_tmp"
+          GUARD_JSON="$(GH_CUT_FILE="$err_tmp"; "$rest_fn" "$rest_key" "$REPO" "$CWD" /dev/null)" || GUARD_JSON=""
+          GUARD_USED_REST=1
+          GUARD_CUT="$(cat "$err_tmp" 2>/dev/null)"
+        fi
+      fi
+      ;;
+  esac
+  [ -z "$err_tmp" ] || rm -f "$err_tmp"
+  [ -n "$GUARD_JSON" ]
+}
+guard_cut_reason() {
+  if [ "$GUARD_CUT" = 142 ]; then
+    printf 'gh の応答が時間の上限（1 回 %s 秒・フックの起動から %s 秒）までに返らなかった' "$GH_LIMIT_ONE" "$GH_LIMIT_ALL"
   else
-    out="$(cd "$CWD" 2>/dev/null && gh pr view ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json number,body,url,closingIssuesReferences 2>"${err_tmp:-/dev/null}")" || rc=$?
+    printf '時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できない'
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
-    [ -z "$err_tmp" ] || rm -f "$err_tmp"
-    PR_JSON="$out"
-    return 0
-  fi
-  if [ -n "$err_tmp" ]; then
-    err_text="$(cat "$err_tmp" 2>/dev/null || true)"
-    rm -f "$err_tmp"
-  fi
-  if [ "$GH_REST_AVAILABLE" -eq 1 ] && ff_gh_is_graphql_unavailable "$err_text"; then
-    out="$(ff_gh_rest_pr_view "$SELECTOR" "$REPO" "$CWD" /dev/null)" || return 1
-    [ -n "$out" ] || return 1
-    PR_JSON="$out"
-    PR_USED_REST=1
-    return 0
-  fi
-  return 1
 }
 
-guard_fetch_issue_json() {
-  local num="$1" err_tmp="" out="" err_text="" rc=0
-  err_tmp="$(mktemp 2>/dev/null)" || err_tmp=""
-  out="$(cd "$CWD" 2>/dev/null && gh issue view "$num" ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json body,state 2>"${err_tmp:-/dev/null}")" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
-    [ -z "$err_tmp" ] || rm -f "$err_tmp"
-    printf '%s' "$out"
-    return 0
-  fi
-  if [ -n "$err_tmp" ]; then
-    err_text="$(cat "$err_tmp" 2>/dev/null || true)"
-    rm -f "$err_tmp"
-  fi
-  if [ "$GH_REST_AVAILABLE" -eq 1 ] && ff_gh_is_graphql_unavailable "$err_text"; then
-    ff_gh_rest_issue_view "$num" "$REPO" "$CWD" /dev/null
-    return $?
-  fi
-  return 1
-}
-
-guard_fetch_issue_comments_json() {
-  local num="$1" err_tmp="" out="" err_text="" rc=0
-  err_tmp="$(mktemp 2>/dev/null)" || err_tmp=""
-  out="$(cd "$CWD" 2>/dev/null && gh issue view "$num" ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json comments 2>"${err_tmp:-/dev/null}")" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
-    [ -z "$err_tmp" ] || rm -f "$err_tmp"
-    printf '%s' "$out"
-    return 0
-  fi
-  if [ -n "$err_tmp" ]; then
-    err_text="$(cat "$err_tmp" 2>/dev/null || true)"
-    rm -f "$err_tmp"
-  fi
-  if [ "$GH_REST_AVAILABLE" -eq 1 ] && ff_gh_is_graphql_unavailable "$err_text"; then
-    ff_gh_rest_issue_comments "$num" "$REPO" "$CWD" /dev/null
-    return $?
-  fi
-  return 1
-}
-
-guard_fetch_pr_json \
-  || mcp_skip "${REPO} の PR ${SELECTOR} を gh で読めない（認証切れ・オフライン・PR が見つからない）ため、閉じる Issue の工数実績を確認せずに通しました。"
-pr_json="$PR_JSON"
-[ -n "$pr_json" ] || mcp_skip "${REPO} の PR ${SELECTOR} を gh で読めない（認証切れ・オフライン・PR が見つからない）ため、閉じる Issue の工数実績を確認せずに通しました。"
+if ! guard_fetch ff_gh_rest_pr_view "$SELECTOR" pr view ${SELECTOR:+"$SELECTOR"} ${GH_ARGS[0]:+"${GH_ARGS[@]}"} \
+  --json number,body,url,closingIssuesReferences; then
+  [ -z "$GUARD_CUT" ] \
+    || late_skip "$(guard_cut_reason)ため、${REPO:-現在のリポジトリ} の PR ${SELECTOR:-（現在のブランチ）} を読めず、閉じる Issue の工数実績を確認せずに通しました。"
+  mcp_skip "${REPO} の PR ${SELECTOR} を gh で読めない（認証切れ・オフライン・PR が見つからない）ため、閉じる Issue の工数実績を確認せずに通しました。"
+fi
+pr_json="$GUARD_JSON"
+PR_USED_REST="$GUARD_USED_REST"
 
 pr_unparsed="${REPO} の PR ${SELECTOR} を gh で読めたが内容を解釈できないため、閉じる Issue の工数実績を確認せずに通しました。"
 pr_number="$(printf '%s' "$pr_json" | jq -r '.number // empty' 2>/dev/null)" || mcp_skip "$pr_unparsed"
@@ -1069,6 +1080,8 @@ refs_report_state() {
 
 unfilled=""
 refs_blocked=""
+# 時間の上限で照会を打ち切った Issue。以後の Issue は照会しない（待ち時間を積み上げない）
+cut_at=""
 # MCP 経路だけが使う: gh で読めなかった Issue（Bash 経路は従来どおり読み飛ばすだけ）
 unread=""
 refs_fetch_unread=""
@@ -1093,8 +1106,11 @@ while IFS= read -r row; do
     truncated=1
     break
   fi
-  issue_json="$(guard_fetch_issue_json "$num")" || issue_json=""
-  if [ -z "$issue_json" ]; then
+  if ! guard_fetch ff_gh_rest_issue_view "$num" issue view "$num" ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json body,state; then
+    if [ -n "$GUARD_CUT" ]; then
+      cut_at="#${num}"
+      break
+    fi
     if [ "$kind" = "C" ]; then
       unread="${unread:+$unread, }#${num}"
     else
@@ -1102,6 +1118,7 @@ while IFS= read -r row; do
     fi
     continue
   fi
+  issue_json="$GUARD_JSON"
   # 既に CLOSED の Issue は対象外（`/close-issue <PR番号>` が効かず停止が恒久化する）
   issue_state="$(printf '%s' "$issue_json" | jq -r '.state // ""' 2>/dev/null)"
   issue_state="${issue_state//$'\r'/}"
@@ -1114,11 +1131,14 @@ while IFS= read -r row; do
       # 閉じる Issue の記入は報告印で代替しない
       unfilled="${unfilled:+$unfilled, }#${num}"
     else
-      comments_json="$(guard_fetch_issue_comments_json "$num")" || comments_json=""
-      if [ -z "$comments_json" ]; then
+      if ! guard_fetch ff_gh_rest_issue_comments "$num" issue view "$num" ${GH_ARGS[0]:+"${GH_ARGS[@]}"} --json comments; then
+        if [ -n "$GUARD_CUT" ]; then
+          cut_at="#${num}"
+          break
+        fi
         refs_comments_unread="${refs_comments_unread:+$refs_comments_unread, }#${num}"
       else
-        report_state="$(refs_report_state "$comments_json" "$report_marker")"
+        report_state="$(refs_report_state "$GUARD_JSON" "$report_marker")"
         case "$report_state" in
           hit) ;;
           miss) refs_blocked="${refs_blocked:+$refs_blocked, }#${num}" ;;
@@ -1132,6 +1152,8 @@ $queue
 EOF
 
 if [ -z "$unfilled" ] && [ -z "$refs_blocked" ]; then
+  [ -z "$cut_at" ] \
+    || late_skip "$(guard_cut_reason)ため、${REPO:-現在のリポジトリ} の PR ${pr_number} が参照する Issue の照会を ${cut_at} で打ち切り、工数実績を確認しきらずに通しました。"
   [ -z "$unread" ] || mcp_skip "${REPO} の PR ${pr_number} が閉じる Issue（${unread}）を gh で読めないため、その Issue の工数実績を確認せずに通しました。"
   [ -z "$refs_fetch_unread" ] || mcp_skip "${REPO} の PR ${pr_number} の Refs 先 Issue（${refs_fetch_unread}）を gh で読めないため、その Issue の工数実績を確認せずに通しました。"
   [ -z "$refs_comments_unread" ] || mcp_skip "${REPO} の PR ${pr_number} の Refs 先 Issue（${refs_comments_unread}）のコメントを読めないため、完了報告の有無を確認せずに通しました。"

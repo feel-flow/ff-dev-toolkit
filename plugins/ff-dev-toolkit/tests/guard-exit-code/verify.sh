@@ -73,12 +73,13 @@
 # 空振り検出: Issue `#2907`（`#2837` 1 行引用符付き exit / `#2816` `|| { echo/printf ...; exit N; }` / `#2839` 前処理・ログ要約 / 閉じたトップレベル if・heredoc 準備行）は bg-prefix.sh（BM29〜BM33）・prefix-invariance.sh（PS の quoted-exit 復帰・PM2）・静的走査の self-test probe が持つ。各規則を単独で外す変異 BM29〜BM33・PM2 が該当 pass/fire 集合を反転させて赤になる（2026-11-29 macOS 実測）。
 # 空振り検出: 終了コードを返している背景実行の本文を、知らない語が前後にあっても止めない規則（Issue `#3322`。検出器の bg_propagates）は prefix-invariance.sh（PU / PN）と bg-prefix.sh（pass-3322-* / fire-3322-*・BM34〜BM58、宣言したゲートの BG）が持つ。検出器を修正前の版（origin/develop 436b051b0）へ戻したツリーでは、prefix-invariance.sh が 2 件失敗（PU は 144 件中 142 件で止める）、bg-prefix.sh が 47 件失敗する（2026-12-22 macOS 実測。正常は 33/0 と 494/0）。
 # 空振り検出: 上限つきで待つ繰り返しとゲートを 1 行に書いた背景実行の本文を止めない規則（Issue `#3340`。検出器の bg_cut_waits）は bg-prefix.sh（pass-3340-* / fire-3340-*・宣言したゲートの curl・上限の無い待ちの BU・BM59〜BM80）が持つ。pass-3340 の until / while / for の 3 本が集合に無い、expect.tsv と fire-*.txt の数が合わない、変異の置換が当たらない、のいずれも赤。検出器を修正前の版（origin/develop 9a16edf86）へ戻したツリーでは bg-prefix.sh が 63 件失敗し、本文の判定で外れるのは pass-3340-* の 8 本だけで、fire-3340-* の 35 本は同じタグ・同じ行で止まる（2026-12-24 macOS 実測。正常は 679/0）。
+# 空振り検出: 見つからない timeout の代わりに勧める 1 行（Issue `#3412`）は、理由文から取り出せない回と、代役が起動していない回も赤。`alarm` を掛けて `exec` する前の文面へ戻すと「上限で止める」の 1 件が赤（代役が自分で終わる 9 秒まで戻らない。2026-12-25 macOS 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/*.sh hooks/asdd-feature.mjs hooks/hooks.json scripts/asdd/config.mjs
 # run-all-depends: tests/lib/exit-code-*.sh tests/lib/heredoc-strip*.sh tests/lib/wait-bounds*.sh
 # run-all-depends: tests/lib/git-write-chain-scan*.sh tests/lib/rg-stdin-scan*.sh tests/lib/zsh-word-split-prefix*.sh
-# run-all-depends: tests/lib/adapter-env-isolation.sh tests/lib/asdd-gate-drain.sh tests/lib/crlf-jq-shim.sh tests/lib/git-fixture.sh
+# run-all-depends: tests/lib/adapter-env-isolation.sh tests/lib/asdd-gate-drain.sh tests/lib/crlf-jq-shim.sh tests/lib/git-fixture.sh tests/lib/stall-command.sh
 # run-all-depends: scripts/lib/stop-block*.sh scripts/lib/l4-declarations.tsv
 # run-all-depends: docs-template/04-quality/TESTING.md
 # run-all-not-depends: /docs/08-knowledge/OBSERVATIONS.md 説明の言及（fixture の出典の観測）
@@ -102,6 +103,8 @@ HOOKS_JSON="$PLUGIN_ROOT/hooks/hooks.json"
 . "$SCRIPT_DIR/../lib/asdd-gate-drain.sh"
 # shellcheck source=../lib/crlf-jq-shim.sh
 . "$SCRIPT_DIR/../lib/crlf-jq-shim.sh"
+# shellcheck source=../lib/stall-command.sh
+. "$SCRIPT_DIR/../lib/stall-command.sh"
 
 [ -f "$TARGET" ] || { echo "✗ guard-exit-code.sh が見つかりません: $TARGET" >&2; exit 1; }
 [ -f "$DETECTOR" ] || { echo "✗ 検出器が見つかりません: $DETECTOR" >&2; exit 1; }
@@ -426,6 +429,29 @@ fi
 
 echo "guard-exit-code: 背景実行の名簿外と、上限の無い待ちと、見つからない timeout"
 WAIT_BEFORE=$((PASS + FAIL))
+# 見つからない timeout の代わりに勧める 1 行を理由文から取り出し、実際に動かす。SIGALRM と SIGTERM で終わらない
+# コマンドとその子も上限で止まること、上限内に終わる回は引数・標準入力・終了コードがそのままなこと、勧めた 1 行を
+# この hook 自身が止めないことを見る（Issue `#3412`。`alarm` を掛けて `exec` する形は最初の 1 つを満たさない）。
+wait_advice_cases() {
+  local advice cut kept rc=0 gone=0 started=$SECONDS
+  advice="$(printf '%s\n' "$REASON" | grep -E '^  perl -e .*SECONDS.*cmd args$')" || advice=""
+  if [ -z "$advice" ]; then bad "見つからない timeout の案内が無い: [$REASON]"; return 0; fi
+  ok "見つからない timeout は perl の 1 行を案内する"
+  ff_stall_write "$TEST_TMP/stall" || bad "案内の 1 行: 止まりにくい代役を作れない"
+  cut="${advice/SECONDS/2}"; cut="${cut/cmd args/$TEST_TMP/stall 9}"
+  STALL_PIDS="$TEST_TMP/stall-pids" bash -c "$cut" </dev/null >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 142 ] && [ $((SECONDS - started)) -le 6 ]; then ok "案内の 1 行は SIGALRM で終わらないコマンドも上限で止める"
+  else bad "案内の 1 行が上限で止まらない（rc=${rc}・$((SECONDS - started)) 秒）"; fi
+  ff_stall_gone "$TEST_TMP/stall-pids" || gone=$?
+  if [ "$gone" -eq 0 ]; then ok "案内の 1 行はコマンドもその子も残さない"; else bad "案内の 1 行がプロセスを残した（rc=${gone}）"; fi
+  printf '%s\n' 'cat; printf "|%s" "$1"; exit 3' > "$TEST_TMP/kept.sh"
+  kept="${advice/SECONDS/5}"; kept="${kept/cmd args/bash $TEST_TMP/kept.sh a\\ b}"
+  rc=0
+  kept="$(printf in | bash -c "$kept" 2>&1)" || rc=$?
+  if [ "$kept:$rc" = 'in|a b:3' ]; then ok "案内の 1 行は上限内に終わる回の入出力と終了コードを変えない"; else bad "案内の 1 行の結果が違う: [$kept] rc=${rc}"; fi
+  run_hook "${cut}" "PATH=$WITHOUT_BIN"
+  assert_pass "案内の 1 行をこの hook は止めない"
+}
 wait_cases() {
 run_hook_bg 'E2E_PORT=4399 npm run ci:local > log 2>&1; echo "ci exit $?"'
 assert_fire "背景実行の名簿外コマンドが診断で終端する形を deny"
@@ -536,10 +562,7 @@ run_hook 'echo timeout 5 true' "PATH=$WITHOUT_BIN"
 assert_pass "echo の引数に timeout があってもコマンド位置でなければ素通し"
 run_hook 'timeout 30 true' "PATH=$WITHOUT_BIN"
 assert_fire "command -v で見つからない timeout を deny"
-case "$REASON" in
-  *"perl -e 'alarm SECONDS; exec @ARGV'"*) ok "見つからない timeout は perl alarm を案内する" ;;
-  *) bad "見つからない timeout の案内が無い: [$REASON]" ;;
-esac
+wait_advice_cases
 run_hook 'gtimeout 5 true' "PATH=$WITH_BIN"
 assert_fire "timeout があっても gtimeout が無ければ deny"
 run_hook 'FF_TIMEOUT_ACK=1 timeout 30 true' "PATH=$WITHOUT_BIN"

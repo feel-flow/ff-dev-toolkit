@@ -109,13 +109,13 @@ if [ "$asdd_rc" -ne 0 ]; then
 fi
 
 lib_dir="${BASH_SOURCE[0]%/*}/../tests/lib"
-for helper in "$lib_dir/review-shell-lex.sh" "$lib_dir/shell-cwd-track.sh" "$lib_dir/issue-collision-scan.sh"; do
+for helper in "$lib_dir/../../scripts/lib/bounded-run.sh" "$lib_dir/review-shell-lex.sh" "$lib_dir/shell-cwd-track.sh" "$lib_dir/issue-collision-scan.sh"; do
   # shellcheck disable=SC1090
   if [ ! -r "$helper" ] || [ ! -s "$helper" ] || ! . "$helper"; then
     note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: 判定ヘルパを読めないため、照会せずに通しました。"
   fi
 done
-for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_issue_collision_judge; do
+for fn in ff_run_bounded ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_issue_collision_judge; do
   [ "$(type -t "$fn")" = function ] || note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: 判定関数が無いため、照会せずに通しました。"
 done
 

@@ -2,6 +2,8 @@
 #
 # weekly-health-contract: 週次 CI 健全性判定 scripts/check-weekly-run-all-health.sh の
 # 挙動検査（Issue #1086 / #1017 統合。ADR-045）。
+# 週 1 回の通し検査（非公開側の定期実行）の赤で公開を止める判定 scripts/check-weekly-full-gate.sh と、
+# その目印を書く workflow の失敗起票の検査は cases/full-gate.sh に置く（Issue `#3395`。ADR-106）。
 #
 # なぜ 1 suite か: #1017（exit 契約の三値が実測されていない）と #1086（cron 生存と成功実績の
 # 分離）は**同一スクリプトの同一判定経路**を対象にする。exit 契約は判定結果の写像なので、
@@ -39,6 +41,7 @@
 #
 # gh は PATH 先頭のスタブへ差し替えるため、本 suite はネットワークに触れない。
 # 空振り検出: 2026-12-23 Issue `#3306`。run の run_started_at が欠落・空文字・null・非 ISO 8601・UTC 以外の fixture は各 exit 2（判定不能）で赤側へ倒れることを測る。修正前の判定器（updated_at 順・updated_at で鮮度）へ戻すと 14 件が赤（84 件中 70 pass）、並べ替えを created_at へ戻す変異で re-run 系 2 件、鮮度を updated_at へ戻す変異で期限切れ単独 1 件、同時刻の id 決着を外す変異で 2 件、進行中 run の並べ替えを updated_at へ戻す変異で 1 件、run_started_at の UTC の検査を外す変異で 1 件が赤、無変異 84 件 rc=0。
+# 空振り検出: 2026-12-25 Issue `#3395`（cases/full-gate.sh。macOS / Bash 3.2.57、木の複製へ 1 つずつ適用、無変異 157 件 rc=0）。判定スクリプトが無い・workflow が無い・ケースのファイルが無い・失敗起票の step の名前が変わるは各 1 件赤、判定が無出力で 0 を返すと 64 件赤。照会 4 種の失敗・空・壊れた JSON・項目なし、実行の項目 9 種の欠落、正の整数でない試行の番号 3 種、Issue の項目 4 種の欠落、件数だけの応答、ページの無い応答は、すべて exit 2 になることを測る。判定を外す 22 変異（開いた Issue・Issue 無しの赤・run ID の照合・timed_out・閉じた Issue の探索・再開日・event の絞り込みと応答の確認・件数の照合・照会失敗・未知の結論・開始時刻順・全ページ・目印の位置・PR の除外・取り消しの知らせ・環境変数の入口・照会の順・試行の番号の照合と形・案内に書く試行の番号）と、workflow の 13 変異（目印を消す・手動にも付ける・集約する・cron・手動の起動・定期の起動・permissions・run: への式の直接展開・起動の種類で分けない待ち行列・目印に試行の番号が無い・番号の決め打ち・題名に試行の番号が無い・手動の赤を集約しない）はすべて赤、SURVIVED 0 件。
 
 set -uo pipefail
 
@@ -771,7 +774,8 @@ fi
 # 現れる読み**を環境読み取りとみなす。現行の
 # `MAX_AGE_DAYS="$(... "$MAX_AGE_DAYS" ...)"` は先行行に `MAX_AGE_DAYS=14` があるため
 # 誤検出しない。
-undeclared="$(awk '''
+undeclared_env_reads() { # $1: 判定スクリプト / stdout: 最初の代入より前に読まれる大文字変数
+  awk '''
   {
     # コメント行も走査対象に含める（コメントだけ除外すると、そこに書かれた読み取りを
     # 見落とす形の空振りが起きる）。誤検出が出たらコメントの書き方を直す。
@@ -800,7 +804,9 @@ undeclared="$(awk '''
       if (!(name in first_assign) || first_use[name] <= first_assign[name]) print name
     }
   }
-''' "$CHECKER" | sort)"
+''' "$1" | sort
+}
+undeclared="$(undeclared_env_reads "$CHECKER")"
 if [ -z "$undeclared" ]; then
   ok "負テスト: 判定スクリプトは環境変数を 1 つも読まない（自己参照代入の既定取りを含めて構造で塞ぐ）"
 else
@@ -911,6 +917,12 @@ if [ "${_big_sched:-0}" -gt 140000 ] && [ "${_big_disp:-0}" -gt 140000 ]; then
 else
   bad "大きな実行履歴の fixture を作れていない（schedule ${_big_sched:-0} / dispatch ${_big_disp:-0} バイト。この検査は何も測っていない）"
 fi
+
+# --- 週 1 回の通し検査（非公開側の定期実行）の赤で公開を止める判定（ADR-106）---------
+FULL_GATE_CASES_REACHED=0
+# shellcheck source=cases/full-gate.sh
+. "$SCRIPT_DIR/cases/full-gate.sh"
+[ "$FULL_GATE_CASES_REACHED" -eq 1 ] || bad '週 1 回の通し検査のケース（cases/full-gate.sh）を最後まで実行していない'
 
 echo
 if [ "$FAIL" -gt 0 ]; then

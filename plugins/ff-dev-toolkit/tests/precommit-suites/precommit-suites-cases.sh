@@ -34,6 +34,7 @@ run_precommit_suites_cases() {
 mode=pass
 if [ -f '$ctl/suite-$2' ]; then mode="\$(<'$ctl/suite-$2')" || exit 2; fi
 echo "$2" >>'$ctl/ran'
+echo "$2 \${MallocSpaceEfficient-unset}" >>'$ctl/malloc'
 case "\$mode" in
   pass) echo "  ok stub $2"; exit 0 ;;
   fail) echo "  ng stub $2 violation at x.sh:1"; exit 1 ;;
@@ -119,6 +120,47 @@ skip_line_precommit_scan() {
 EOF
   }
 
+  # 依存の宣言と時間予算の判定 CLI の stub。振る舞いは制御ファイル depends / budget で変える（実物を使うケースは
+  # depends-budget-cases.sh）。基線は @default-limit だけなので、既定では変えた suite を測らない
+  ps_stub_clis() { # repo
+    mkdir -p "$1/$rel/changed-select" "$1/$rel/time-budget"
+    cat >"$1/$rel/changed-select/select.sh" <<EOF
+echo "\$*" >>'$ctl/depends-calls'
+mode=pass
+if [ -f '$ctl/depends' ]; then mode="\$(<'$ctl/depends')" || exit 2; fi
+case "\$mode" in
+  pass) echo 'changed-select check: declared=3 violations=0'; exit 0 ;;
+  violation) echo '✗ alpha: 宣言に無い参照: x.sh'; echo 'changed-select check: declared=3 violations=1'; exit 1 ;;
+  empty) echo 'changed-select check: declared=0 violations=0'; exit 0 ;;
+  noline) exit 0 ;;
+  inconsistent) echo 'changed-select check: declared=3 violations=1'; exit 0 ;;
+  crash) echo 'awk: crashed' >&2; exit 1 ;;
+  stage)
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    cd "\$(<'$ctl/depends-repo')" && echo probe >stage-probe.txt && git add stage-probe.txt || exit 2
+    echo 'changed-select check: declared=3 violations=0'; exit 0 ;;
+  undetermined) echo 'select.sh check: 判定不能' >&2; exit 2 ;;
+esac
+EOF
+    cat >"$1/$rel/time-budget/budget.sh" <<EOF
+echo "\$*" >>'$ctl/budget-calls'
+cat >'$ctl/budget-in'
+echo "judge \${MallocSpaceEfficient-unset}" >>'$ctl/malloc'
+n="\$(awk 'END { print NR }' '$ctl/budget-in')"
+mode=pass
+if [ -f '$ctl/budget' ]; then mode="\$(<'$ctl/budget')" || exit 2; fi
+case "\$mode" in
+  pass) echo "time-budget: judged=\$n over=0 unmeasured=0 calibration=1ms ref=1ms"; exit 0 ;;
+  over) echo "✗ 時間予算: stub over" >&2; echo "time-budget: judged=\$n over=1 unmeasured=0 calibration=1ms ref=1ms"; exit 1 ;;
+  short) echo "time-budget: judged=\$((n - 1)) over=0 unmeasured=0 calibration=1ms ref=1ms"; exit 0 ;;
+  noline) exit 0 ;;
+  unmeasured) echo "time-budget: judged=\$n over=0 unmeasured=1 calibration=1ms ref=1ms"; exit 2 ;;
+  undetermined) echo '✗ 時間予算: stub undetermined' >&2; exit 2 ;;
+esac
+EOF
+    printf '@calibration-ms\t147\n@default-limit\t180\n' >"$1/$rel/time-budget/baseline.tsv"
+  }
+
   ps_workflow() { # repo body-of-list
     mkdir -p "$1/oss/ff-dev-toolkit/.github/workflows"
     printf 'jobs:\n  run:\n    steps:\n      - run: |\n          EXCLUDED_SSOT_SUITES="%s"\n          for e in $EXCLUDED_SSOT_SUITES; do :; done\n' "$2" \
@@ -134,6 +176,7 @@ EOF
     cp "$TESTS_DIR/../scripts/lib/wsl-notice.sh" "$repo/plugins/ff-dev-toolkit/scripts/lib/"
     cp "$TESTS_DIR/lib/precommit-selftest-pairs.sh" "$repo/$rel/lib/"
     ps_stub_judges "$repo"
+    ps_stub_clis "$repo"
     while read -r k n; do
       if [ "$n" = public-layout ]; then ps_stub_public_layout "$repo"; else ps_stub_suite "$repo" "$n"; fi
     done <<EOF

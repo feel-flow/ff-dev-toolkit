@@ -188,6 +188,14 @@ else:sys.exit(99)
     # and an actual two-clone Git transport in sync-sha-contract.
     with (root/'scripts/lib/release-issue-functions.sh').open('a', encoding='utf-8') as stream:
         stream.write('\nissue_begin() { :; }\nissue_require_execution_arguments() { :; }\n')
+    # The weekly full-gate check reads the private repository with live gh, like the Issue
+    # coordinator; its judgement is covered by weekly-health-contract. This stand-in records
+    # the calls: live runs ask it even with --github-input, a file-mode dry-run never does.
+    weekly_gate=root/'scripts/check-weekly-full-gate.sh'
+    weekly_gate.write_text('#!/bin/bash\necho called >>"$TEST_WEEKLY_GATE_CALLS"\necho WEEKLY_GATE=clear\n')
+    weekly_gate.chmod(0o755)
+    env['TEST_WEEKLY_GATE_CALLS']=str(T/'weekly-gate-calls')
+    weekly_gate_plan=re.compile(rb'^PLAN: bash scripts/check-weekly-full-gate\.sh .*$',re.M)
     shutil.copytree(ROOT/P/'scripts/lib',root/P/'scripts/lib')
     (root/P/'.claude-plugin').mkdir(parents=True)
     (root/P/'.claude-plugin/plugin.json').write_text('{"name":"ff-dev-toolkit","version":"1.1.0"}\n')
@@ -302,7 +310,11 @@ printf '%s\\n' 'fixture-media@1.0.0'
     def parity(name,args,label,d=data,health_repo='repo',reject_mode='all'):
         build(d,health_repo)
         g=invoke(name,args,file=False);f=invoke(name,args,reject_mode=reject_mode)
-        check((g.returncode,g.stdout,g.stderr)==(f.returncode,f.stdout,f.stderr),label,repr((g.returncode,g.stdout[-400:],g.stderr[-200:],f.returncode,f.stdout[-400:],f.stderr[-200:])))
+        # The one intended difference: a file-mode dry-run leaves the weekly check to the live run
+        # and says so with exactly one PLAN line in place of the gh mode's answer.
+        planned=1 if '--dry-run' in args else 0
+        f_stdout,found=weekly_gate_plan.subn(b'WEEKLY_GATE=clear',f.stdout)
+        check(found==planned and (g.returncode,g.stdout,g.stderr)==(f.returncode,f_stdout,f.stderr),label,repr((g.returncode,g.stdout[-400:],g.stderr[-200:],f.returncode,f.stdout[-400:],f.stderr[-200:])))
         return f
     def missing(name,args,op,field='',mutate=None,reject_mode='all'):
         build()
@@ -521,6 +533,14 @@ printf '%s\\n' 'fixture-media@1.0.0'
     check(q.returncode==2 and scalar(q,'RELEASE_DUE')=='unknown','optional sync SKIP keeps release caller stop meaning')
     preflight_calls=gh_preflight_calls()
     check(len(preflight_calls)==12 and all(c==['api','--help'] for c in preflight_calls),'file-mode live release runs invoke only local gh api --help preflight',repr(preflight_calls))
+    # Whether a run asks the weekly check: live file-mode yes, file-mode dry-run no (PLAN only), --due no.
+    def weekly_calls():
+        p=T/'weekly-gate-calls';return len(p.read_text().splitlines()) if p.exists() else 0
+    for args,mode,asked,planned in [(('--public',pub,'--only','release'),'preflight-only',1,0),(('--public',pub,'--only','gate','--dry-run'),'all',0,1),
+                                    (('--due','--drift-count','1','--last-sync-sha',base),'all',0,0)]:
+        build();before=weekly_calls();q=invoke(release,args,reject_mode=mode)
+        check(q.returncode==0 and weekly_calls()-before==asked and len(weekly_gate_plan.findall(q.stdout))==planned,
+              f'file mode {" ".join(str(x) for x in args if str(x).startswith("--"))}: weekly full-gate check asked {asked} time(s), planned {planned}',repr((q.returncode,weekly_calls()-before,q.stdout[-400:],q.stderr[-300:])))
     check(not (T/'gh-leaks').exists(),'file mode gh leaks=0 (dry-run/standalone/due reject all gh; live release rejects everything except local capability preflight)')
     # Exercise the actual prepare_finalize body and actual capture/delegate/checker.
     # Only the outer writing snapshot is inert; DRY_RUN=1 prevents commits/pushes.

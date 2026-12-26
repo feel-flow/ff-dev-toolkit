@@ -143,7 +143,48 @@ SSOT_SETUP="$REPO_ROOT/.github/actions/run-all-setup/action.yml"
 # step 名だけを見る後段の突き合わせでは拾えない片側劣化 — name を保ったまま fetch の
 # if ガードを落とす・GITHUB_REF_NAME へ差し替える — が全ゲート緑で通る。両側へ回す。
 PUBLIC_WF="$REPO_ROOT/oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml"
+# 「Point origin/HEAD at the remote default branch」の step の本文（run: | の中身）を取り出す。
+origin_head_step_body() { # $1=workflow か action のファイル
+  awk '
+    !on && /^ *- name: Point origin\/HEAD at the remote default branch$/ { on = 1; next }
+    on && !body && /^ *run: \|$/ { body = 1; next }
+    on && !body && /^ *- / { exit }
+    body && NF { match($0, /^ */); if (!ind) ind = RLENGTH; if (RLENGTH < ind) exit; print substr($0, ind + 1) }
+  ' "$1"
+}
+# step の本文を動かす相手。develop と、develop の先端を含む topic、含まない stale を持つ。
+CI_ORIGIN="$TMP/ci-origin"
+make_ci_origin() {
+  ff_git_fixture_init "$CI_ORIGIN" \
+    && git -C "$CI_ORIGIN" symbolic-ref HEAD refs/heads/develop \
+    && git -C "$CI_ORIGIN" commit -q --allow-empty -m 'develop 1' \
+    && git -C "$CI_ORIGIN" branch stale \
+    && git -C "$CI_ORIGIN" commit -q --allow-empty -m 'develop 2' \
+    && git -C "$CI_ORIGIN" checkout -q -b topic \
+    && git -C "$CI_ORIGIN" commit -q --allow-empty -m 'topic 1' \
+    && git -C "$CI_ORIGIN" checkout -q develop
+}
+# actions/checkout と同じ取り方（選んだブランチの ref だけ）で checkout し、step の本文を動かした後で、HEAD が
+# 既定ブランチの先端を含むと判定されるかと、履歴が 1 件のままかを 1 行で返す。
+run_origin_head_step() { # $1=本文のファイル $2=ブランチ [$3=取る履歴の件数。省くと全部]
+  local dir="$TMP/ci-checkout" verdict=behind
+  rm -rf "$dir"
+  if ! { ff_git_fixture_init "$dir" && git -C "$dir" remote add origin "file://$CI_ORIGIN" \
+    && git -C "$dir" fetch -q --no-tags ${3:+"--depth=$3"} origin "+refs/heads/$2:refs/remotes/origin/$2" \
+    && git -C "$dir" checkout -q -B "$2" "refs/remotes/origin/$2"; }; then
+    echo setup-failed
+    return 0
+  fi
+  if ! (cd "$dir" && GITHUB_RUN_ATTEMPT=1 bash -e "$1") >"$TMP/ci-step.log" 2>&1; then
+    echo step-failed
+    return 0
+  fi
+  ! git -C "$dir" merge-base --is-ancestor refs/remotes/origin/HEAD HEAD || verdict=contains
+  echo "$verdict shallow=$(git -C "$dir" rev-parse --is-shallow-repository)"
+}
+
 if [[ -f "$WEEKLY_WF" ]]; then
+  make_ci_origin || bad "origin/HEAD の step を動かす使い捨ての repository を作れない"
   # 共有 action の不在は「本文契約が当たる先が無い」なので名指しで赤にする（無音で抜けない）。
   [[ -f "$SSOT_SETUP" ]] || bad "共有セットアップ action が見つからない（origin/HEAD の本文契約が空振りする）: ${SSOT_SETUP#"$REPO_ROOT"/}"
   # 配線: 週次 workflow の checkout の直後の step が共有 action であること。action だけ正しくても
@@ -200,14 +241,14 @@ if [[ -f "$WEEKLY_WF" ]]; then
     # 「先行ガードを効かせたい回」— ref が無い（既定ブランチ以外からの dispatch）か、初回試行で
     # ない（Re-run）— だけ。fetch を囲む if ブロックを構造ごと取り出して照合する（全文への存在
     # 確認だと、fetch が条件の外へ出ても、条件が入れ替わっても通ってしまう）。
-    fetch_count="$(grep -c 'git fetch origin "+refs/heads/${default_branch}' "$_wf" || true)"
+    fetch_count="$(grep -c 'git fetch .*origin "+refs/heads/${default_branch}' "$_wf" || true)"
     if [ "$fetch_count" != 1 ]; then
       bad "週次 CI（${_wf_label}）の default branch fetch が 1 箇所ではない（${fetch_count} 箇所。無条件経路が増えると基準が live 先端で上書きされる）"
     else
       fetch_block="$(awk '
         /^[[:space:]]*if / { buf = $0; collecting = 1; next }
         collecting { buf = buf "\n" $0 }
-        collecting && /git fetch origin "\+refs\/heads\/\$\{default_branch\}/ { print buf; exit }
+        collecting && /git fetch .*origin "\+refs\/heads\/\$\{default_branch\}/ { print buf; exit }
       ' "$_wf")"
       if [ -z "$fetch_block" ]; then
         bad "週次 CI（${_wf_label}）の default branch fetch が if ブロックに囲まれていない（走行中に進んだ先端で基準が上書きされる）"
@@ -229,6 +270,34 @@ if [[ -f "$WEEKLY_WF" ]]; then
           bad "週次 CI（${_wf_label}）の fetch 条件が OR ではない（片方しか成立しない回で基準 ref を用意できない）"
         fi
       fi
+    fi
+
+    # step の本文を使い捨ての repository で動かし、checkout が履歴を 1 件しか取らない回でも、既定ブランチの先端を
+    # 含むブランチを「base が先行している」と誤判定しないことを見る。本当に先行している回は、先行と出たままにする。
+    step_body="$TMP/origin-head-step.sh"
+    origin_head_step_body "$_wf" >"$step_body"
+    while IFS='|' read -r _branch _depth _want _desc; do
+      _got="$(run_origin_head_step "$step_body" "$_branch" "$_depth")"
+      if [[ -s "$step_body" && "$_got" == "$_want" ]]; then
+        ok "週次 CI（${_wf_label}）の step を動かすと、${_desc}"
+      else
+        bad "週次 CI（${_wf_label}）の step を動かした結果が違う（${_desc}）: ${_got}（想定 ${_want}）"
+        sed 's/^/    | /' "$TMP/ci-step.log" >&2 2>/dev/null || true
+      fi
+    done <<'CASES'
+topic|1|contains shallow=false|履歴 1 件の checkout でも、既定ブランチの先端を含むブランチを先行と誤判定しない
+stale|1|behind shallow=false|既定ブランチの先端を含まないブランチは、先行のまま
+topic||contains shallow=false|履歴がそろった checkout でも失敗しない
+develop|1|contains shallow=true|既定ブランチの 1 回目は fetch せず、履歴 1 件のまま
+CASES
+    # 検出力の実測: 履歴を全部取る指定を外した写しでは、同じ判定が誤判定へ戻るか。
+    step_mutant="$TMP/origin-head-step.mutant.sh"
+    sed 's/unshallow=--unshallow/unshallow=/' "$step_body" >"$step_mutant"
+    _got="$(run_origin_head_step "$step_mutant" topic 1)"
+    if ! cmp -s "$step_body" "$step_mutant" && [[ "$_got" == 'behind shallow=true' ]]; then
+      ok "週次 CI（${_wf_label}）の step から --unshallow を外すと誤判定へ戻る（変異注入で実測）"
+    else
+      bad "週次 CI（${_wf_label}）の --unshallow を外す変異が当たらないか、赤化しない: ${_got}"
     fi
   done
 fi

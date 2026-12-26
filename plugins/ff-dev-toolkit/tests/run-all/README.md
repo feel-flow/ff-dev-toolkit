@@ -24,7 +24,7 @@ fail-silent に反転するため、ランナーを集約実行へ変えまし�
 | 事象 | suite 側 | ランナー側の扱い |
 |---|---|---|
 | 成功 | exit 0（`○ skip` 行なし） | passed |
-| 経過時間の上限超過 | 検査用のプロセスグループを停止 | `suite timeout` と検査名・上限秒を出し、failed に数えて続行（case 61） |
+| 経過時間の上限超過 | 検査用のプロセスグループを停止 | `suite timeout` と検査名・上限秒を出して続行し、ほかの suite の後に 1 本ずつ 1 回だけ回し直した結果で数える。2 回目も超過なら failed（case 61） |
 | 失敗 | 非 0 | failed（全体は非 0 終了）。**マーカーの有無に関わらず failed** |
 | 環境都合で検証本体をまるごと実行できない | exit 0 + 行頭 `○ skip` の行 | skipped（失敗として数えないが、サマリーで名指しする） |
 | ファイルが無い / 実行ビットが無い | — | not-run（ループは継続し、全体は非 0 終了） |
@@ -54,6 +54,9 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 隠しません。高速モードでは除外分が未実行のため、全 pass でもこの行を名乗らず専用の完了文言になります。
 変更ベースの選択 `FF_RUN_ALL_CHANGED`〔ADR-062〕も部分実行なので同じく名乗りません）。
 
+赤の回の後に、赤の検査だけを 1 回回し直して合格にする `FF_RUN_ALL_RERUN_RED=1`（ADR-106）は、
+所要を分けるため別の suite `tests/run-all-rerun-red` で検証します。
+
 ## 検証ケース（verify.sh）
 
 | ケース | 渡す疑似 suite | 主な期待 |
@@ -80,7 +83,7 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 26 | （run-all.sh を一時複製 tree へコピーし引数なしで実行。stub の導出材料は `FF_RUN_ALL_DUMP_DECLARATIONS=1` から受け取る。26-A〜26-H） | 既定一覧の統合動作とモード行列（既定＝高速モード除外／`FF_RUN_ALL_FULL=1`／`FF_RUN_ALL_FAST=0`／矛盾する同時指定／不正値／必須 suite の skip が fail-closed のまま）を実測する。`FF_RUN_ALL_FULL=1` の明示だけが全件モードの用途の注意を 1 行出し（26-B）、公開同期の gate 段（`FF_RELEASE_GATE_HEAD` あり）では出さない（26-B2。Issue `#3004`） |
 | case 27 | pass, pass-selftest, orphan-selftest（`FF_RUN_ALL_FAST=1`） | 対になる本体 suite を持たない `-selftest` は高速モードでも実行される。単独実行でも「0 件実行」の経路には落ちず、除外 0 件のサマリー文言が出て、名指しが 1 件も除外されなければ警告しない |
 | case 29 | （run-all.sh を一時複製し、走行中に末尾を書き換える疑似 suite） | 走行中にランナー自身が書き換えられた実行はサマリー行を出さず非 0 で終わる（証拠に使えない旨も報告）。指紋照合とサマリー出力が同一関数に同居することも静的に固定する |
-| case 30 | fail, pass, skip, not-executable, missing（`FF_RUN_ALL_JOBS=1` と `4` を比較）／slow-a〜d（`FF_RUN_ALL_JOBS=2`、同時実行数より多い 4 本） | 並列実行でも終了コードと出力（並列告知・計測・既知の負荷診断3形・空行を除く全文）が逐次実行と一致する。合成対照で他の警告・suite出力・集計の保持も確認する。出力は suite 単位でまとまり、見出しは完了順ではなく登録順に並び、最大同時実行数が上限の 2 に届き、3 以上にならない（fixture の probe ログから数える。保証するのは「2 本が実際に重なる」と「上限を超えない」までで、後半の組が重なることや、空いたスロットへすぐ投入する速さは測らない。所要時間の比較は負荷と壁時計の巻き戻しで揺れるので使わない。Issue `#2062`）。スロット再充填の経路も通す |
+| case 30 | fail, pass, skip, not-executable, missing（`FF_RUN_ALL_JOBS=1` と `4` を比較）／slow-a〜d（`FF_RUN_ALL_JOBS=2`、同時実行数より多い 4 本） | 並列実行でも終了コードと出力（並列告知・赤を知らせる行（`early-fail:`）・計測・既知の負荷診断3形・空行を除く全文）が逐次実行と一致する。合成対照で他の警告・suite出力・集計の保持も確認する。出力は suite 単位でまとまり、見出しは完了順ではなく登録順に並び、最大同時実行数が上限の 2 に届き、3 以上にならない（fixture の probe ログから数える。保証するのは「2 本が実際に重なる」と「上限を超えない」までで、後半の組が重なることや、空いたスロットへすぐ投入する速さは測らない。所要時間の比較は負荷と壁時計の巻き戻しで揺れるので使わない。Issue `#2062`）。スロット再充填の経路も通す |
 | case 32 | pass, skip（`FF_RUN_ALL_JOBS=` 1 / zero / 未指定 / 上限超過値） | `FF_RUN_ALL_JOBS` の解決を実測する。`1` は逐次へ復帰、解釈できない値は 1 行警告して継続。未指定時は CPU 由来の値へ解決される（上限 8）。入れ子実行は明示指定が無ければ逐次。上限を超える値は警告のうえ既定へ倒す |
 | case 34 | pass, kill-wrapper, skip（`FF_RUN_ALL_JOBS=2`） | rc を残さず子プロセスが消えた suite は passed でも failed でもなく **not-run** に数えられる。後続 suite の実行も止まらない |
 | case 36 | （tests 直下の verify.sh とリポジトリ直下の scripts/*.sh の静的監査 + 変異 fixture） | テンプレート付き `mktemp -d ... 2>&1` が成功経路で実体（`-d`）を検査しない形の再混入ガード。同一行・代入直後 8 行以内の多行形も検査済みに含める。走査 30 件未満はこの検査自体が不成立。成功経路の `-d` 検査を落とした複製を未検査として検出することも実測する |
@@ -99,6 +102,9 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 58 | tg-probe, tg-required-probe（一時領域内・`/tmp`・一時領域外の隔離リポジトリと symlink。`cases/tmpdir-root-guard.sh`） | リポジトリルートが一時領域（`$TMPDIR`・`/tmp`・`/private/tmp`・`/var/tmp`・`/private/var/tmp`、symlink 経由の物理パス・末尾 `/`・APFS 大文字小文字非区別 `-ef` 同一性を含む）の配下にある既定一覧・`FF_RUN_ALL_CHANGED`・`FF_RUN_ALL_FULL=1` 起動を起動直後に **rc=3** で停止し、suite 未実行・`gate-record` 非生成・理由と配置/モード/変更ベースを反映した一時領域外 worktree 作成手順（`finish.sh clean-gate`・手動例・`precheck --gate-record` 保持注意）を案内する（Issue `#3070`）。一時領域外の通常リポジトリ・兄弟接頭辞ディレクトリ・明示引数・検査専用モード（試算モード `FF_RUN_ALL_SELECT_ONLY=1` 含む）・オプトアウト `FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1` は正常通過し、不正値は警告のうえ fail-closed、dirty ガードより先に停止し、子 suite へ `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` を継承しない。判定無効化・物理パス/同一性外し・unset 外しの 3 変異対照を常時実測 |
 | case 59 | ok-probe, req-probe, changelog-fragments, shared-version-convergence（隔離 bare origin + work/writer クローン + 待機ログ同期待機。`cases/wait-base-freshness.sh`） | `FF_RUN_ALL_WAIT=1` で先行処理を待機して明けた（`GATE_DID_WAIT=1`）時点で、`FF_RUN_ALL_CHANGED` 指定時または鮮度検査 suite（`FRESHNESS_SUITES`）を含む場合に比較対象 base を `remote.<remote>.fetch` 逆引き refspec で非対話 fetch（`--no-tags --no-write-fetch-head`）して `git merge-base --is-ancestor` を照合し、base が `HEAD` より先行していれば suite を 1 つも実行せず・既存 `gate-record` と `FETCH_HEAD` を汚さず・待機マーカーを掃除して **rc=1** で鮮度停止し、クォート済み `git merge` / `git rebase` と元モード維持の再実行コマンドを案内する（Issue `#3041`）。非先行通過（59-C / C2）、`GATE_DID_WAIT=0` の無通信・既存経路維持（59-D1 / D2）、CI（`GITHUB_ACTIONS=true`）の非 fetch 照合（59-E1 / E2）、オフライン fetch 失敗の userinfo 秘匿警告と既存ローカル参照フォールバック（59-F1 / F2）、非鮮度明示引数 / `FF_RELEASE_GATE_HEAD` 除外・祖先 base 前進再評価・非既定 base ref（59-G1〜G4）、同名別パス非誤判定・解決後重複排除と完全修飾案内・カスタム refspec 逆引き・シェルメタ文字クォートと revspec 非 fetch・複数 base 同時先行・固定 SHA 保持・祖先 base 前進後の再選択判定（59-H1〜H7）、および実体集合照合（59-0）と 3 変異対照（59-M1〜M3）を常時実測 |
 | case 60 | malloc-probe-a, malloc-probe-b, スタブ `time-budget/budget.sh`（実ランナー明示引数 + 既定一覧レプリカ。`cases/malloc-env-isolation.sh`） | 親環境から継承された `MallocSpaceEfficient=1` を `run-all.sh` 起動時に解除し、逐次・並列の子 suite（60-A / 60-B）および `budget.sh judge` 入口プロセス（60-B）のいずれにも継承されないことを固定する（Issue `#3107`）。`unset MallocSpaceEfficient` を除去した変異版レプリカでは両方に `MallocSpaceEfficient=1` が継承されること（60-M1）を常時実測 |
+| case 61 | stuck, neighbor, pass ／ once-a, once-b, long, pass ／ once-fail, self124, pass（一時領域に作る。上限を 2〜4 秒へ縮めた複製ランナー。`cases/suite-timeout.sh`） | 上限を超えた suite を子孫ごと止め、残りは続ける（61-A〜61-F・61-I）。上限は前回の経過秒から決める（61-G・61-H）。止めた suite はほかの suite の終了後に 1 本ずつ 1 回だけ回し直し、その結果・経過秒・CPU 時間だけを数える。次の回の上限に使う記録は、回し直しの短い秒で下げない（61-J）。並列のゲートは、回し直し中の TERM でも suite の終了を待たずに止まる（case 54-K）。2 回目も超過した suite（61-C）と、回し直しが別の理由で落ちた suite（61-K）は赤。上限以外の赤は、自分で 124 を返した suite も含めて回し直さない（61-K）。上限を超えた suite が無い回は、回し直しの行を出さない（61-G。Issue `#3270` / `#3386`） |
+| case 62 | probe-a, probe-b（一時リポジトリの既定一覧。`finish.sh` は本物、`gh` はスタブ。`cases/security-notice.sh`） | セキュリティ確認の記録が無い（62-A）・古い（62-B）PR では、最初の suite の前に `security-record: 要確認` が 1 行だけ出る。記録が最新（62-C。代替レビューの記録も）・PR が無い（62-F）回は何も出さない。PR を読めない（62-D）・応答しない（62-E）回は `未確認` の 1 行を出して先へ進み、`gh` の子も残さない。PR の差分に確認が要らなければ何も出さず、名指しの実行では問い合わせもしない。PR を読めない回は、既定ブランチとの差分に確認が要らなくても `未確認` を出す（62-G）。ブランチ名の無い回は、先端が同じ PR を探す（62-H）。比較元のコミットが手元に無い回は `origin/<ブランチ>` で判定し、同じ名前のタグとまぎれない（62-I）。remote がローカルのパスなら問い合わせない（62-J）。比較元が既定ブランチと違う PR も、PR の比較元で判定する（62-K）。記録を判定できない回（62-L）と、同じブランチの PR が 2 件ある回（62-N）は `未確認` を出す。応答を待つ間に TERM を受けたら、上限を待たずに終わり、`gh` の子も残さない（62-M）。TERM の回を除き、どの回も集計と終了コードは変わらない（Issue `#3388`） |
+| case 63 | changelog-fragments, ef-rest-a, 名簿の 2 本, ef-required, ef-red（名簿の 2 本は `EARLY_LAUNCH_SUITES` の先頭から名前を借りる。一時 git リポジトリの既定一覧レプリカ。`cases/early-fail.sh`） | 並列実行で suite が赤で終わったら、ほかの suite が走っている間に `early-fail:` の行を 1 行出し、`log=` のファイルを読める（63-B。登録順の先頭の suite が、走行中のログにその行が現れるのを待って記録する）。残りは最後まで走り、その行のほかは逐次の回と全文・終了コードが同じ（63-A / 63-B）。起動順は鮮度検査 → 速い検査の名簿（書いた順）→ 残り（63-C）。全部緑なら出さず、全文が逐次の回と同じ（63-D）。変更範囲で選ばれていない名簿の suite は足さない（63-E）。名簿の名前は登録一覧に実在し、鮮度検査と重ならない（63-0）。上限で止めた回（終了コード 124）で出さないことと、回し直しで決まった赤で出すことは case 61-B / 61-J / 61-K が縛る（Issue `#3389`） |
 
 ケース番号には欠番があります。Issue #1022 でランナー契約の核心 4 領域（集計 / skip 判定 / fail-closed 経路 /
 選択モード）へ絞り、同じ検出対象を別の疑似 suite で二重に踏んでいたケースを**検出力単位で統合**したためです。
@@ -160,6 +166,9 @@ tests/run-all/
 │   ├── wait-base-freshness.sh       # case 59: 待機明け base 先行の鮮度停止と変異実測
 │   ├── startup-output-and-root.sh   # case 56・58: 出力と配置の起動契約
 │   ├── unit-isolation.sh            # case 57: 自己検証とゲート間の排他の境界
+│   ├── suite-timeout.sh             # case 61: suite ごとの時間上限と、止めた suite の回し直し
+│   ├── security-notice.sh           # case 62: セキュリティ確認の記録が古いか無い回の知らせ
+│   ├── early-fail.sh                # case 63: 速い検査の先行起動と、赤が決まった時点の 1 行
 │   ├── elapsed-and-selection.sh     # case 45・47: 経過秒と変更ベースの部分ゲート
 │   ├── execution-contracts.sh       # case 48〜51・53: 境界の継承・起動順・再実行コマンド
 │   └── その他の cases              # 上の cases の中から読む（case 47・53・56・58）
@@ -295,3 +304,15 @@ FF_RUN_ALL_FULL=1 bash plugins/ff-dev-toolkit/tests/run-all.sh
   | 一時領域ルートガードの判定を無効化する / 物理パス解決と `-ef` 照合を外す / `ff_suite_env_isolate` から `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` の `unset` を外す | case 58-A / 58-C1 / 58-H2（自己変異は 58-I1 / 58-I2 / 58-I3） |
   | 待機明け base 鮮度停止の判定を無効化する / ローカル経路の `git fetch` を外す / `ff_scripts_include_freshness_suite` を常時偽にする | case 59-A / 59-B（自己変異は 59-M1 / 59-M2 / 59-M3） |
   | `run-all.sh` 起動時の `unset MallocSpaceEfficient` を外す | case 60-A / 60-B（自己変異は 60-M1） |
+  | 上限で止めた suite の回し直しを呼ばない / 2 回目の超過も保留する / 回し直しに上限を掛けない | case 61-A / 61-C |
+  | 上限以外の赤も回し直す / 1 回目の CPU 時間も渡す | case 61-K |
+  | ほかの suite の終了を待たずに回し直す / 1 回目の経過秒やマーカーも数える / 1 回目の終了コードを消さない / 記録を回し直しの秒で常に上書きする | case 61-J |
+  | 並列でも逐次経路で回し直す（TERM が suite の終了まで効かない） | case 54-K |
+  | セキュリティ確認の記録の知らせを呼ばない / 知らせたら止める / 読めない回を黙る / `gh` に上限を掛けない / `gh` の子だけを止める / 比較元を同じ名前のタグで代える / PR を探す前に既定ブランチとの差分で抜ける / 判定できない回を黙る / コマンド置換で待つ | case 62-A / 62-D / 62-E / 62-I / 62-K / 62-L / 62-M |
+  | 赤を知らせる行（`early-fail:`）を出さない / 緑でも出す / 本文を出す時点まで遅らせる / 先頭の suite だけを `wait` する元の条件へ戻す / `log=` の先を違える | case 63-B |
+  | 最初の赤で、残りの suite を起動しない | case 63-B / 63-C |
+  | 速い検査の名簿を並べ替えに使わない / 名簿の中を前回の秒の順にする / 鮮度検査より先に起動する | case 63-C |
+  | 変更範囲で選ばれていない名簿の suite を足す | case 63-E |
+  | 名簿を空にする / 登録一覧に無い名前か、鮮度検査の名前を載せる | case 63-0 |
+  | 上限で止めた回（124）でも赤を知らせる行を出す | case 61-B / 61-J |
+  | 回し直しで決まった赤では、知らせる行を出さない | case 61-K |

@@ -507,7 +507,7 @@ fi
 # 判定器の写し（tests/lib/precommit-suites.sh の precommit_suites_table）と双方向に照合し、写しの種別ごとに
 # 判定（_precommit_kind_hit_<種別>）があることを確かめる。表に行・suite を足したのに判定器が拾わない回、
 # 判定器だけが持つ組がある回、判定の無い種別がある回を赤にする。判定器の振る舞い（振り分け・--run の
-# 集計・種別 I の一時 commit）は tests/precommit-exec-bit の precommit-suites-cases.sh が fixture で固定する。
+# 集計・種別 I の一時 commit・依存の宣言と時間予算）は tests/precommit-suites が fixture で固定する。
 PRECOMMIT_SUITES_LIB="$PLUGIN_ROOT/tests/lib/precommit-suites.sh"
 PRE_COMMIT_PUBLIC_HEADING='#### 公開配置の判定（種別 I）'
 check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| I. 公開配置（判定器で決まる条件付き追加） |' \
@@ -520,6 +520,10 @@ check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '. "$f" || exit 2; preco
   '固定表の一覧を一括判定器で出す呼び出し'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '. "$f" || exit 2; precommit_suites_scan "$r" --run'"'" \
   '固定表の suite を一括判定器で回す呼び出し'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '. "$f" || exit 2; precommit_suites_scan "$r" --light'"'" \
+  '軽量手順で依存の宣言と時間予算を一括判定器で確かめる呼び出し'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '| 1 | `precommit-suites: failed … time-budget over' \
+  '時間予算の超過を赤として報告する規定'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '当たった suite を手で選ばない' \
   '当たった suite を手で選ばない規定（固定表の一部を落とさない）'
 check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '| 2 | `precommit-suite result: NOT-RUN <理由> <path>`' \

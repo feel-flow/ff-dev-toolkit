@@ -340,6 +340,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_GUARD_SHELL_SAVE_TARGET`
 - `FF_HD_CMD`
 - `FF_HEREDOC_AWK`
+- `FF_HOSTILE_RUN_IMAGE`（危ない入力を実行する部品 `tests/lib/hostile-input-runner.sh` が使うコンテナのイメージ。既定 `node:24-slim`）
 - `FF_HOST_ROOT`
 - `FF_JOBS_CAP`
 - `FF_JOBS_LIMIT`
@@ -403,6 +404,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_RUN_ALL_ELAPSED_FIXTURE`
 - `FF_RUN_ALL_ELAPSED_RECORD`（並列実行の起動順に使う suite 別経過秒の記録のパス。明示引数の実行はこれを与えたときだけ並べ替える）
 - `FF_RUN_ALL_ELAPSED_NEW`（起動順の記録を書き直す awk へ、今回 pass した suite の秒数を渡す内部変数）
+- `FF_RUN_ALL_ELAPSED_RERUNS`（同じ awk へ、上限で止めて回し直した suite の名前を渡す内部変数）
 - `FF_RUN_ALL_LAUNCH_NAMES`（起動順を組み立てる awk へ suite 名の一覧を渡す内部変数）
 - `FF_RUN_ALL_TIME_BUDGET`（`off` で既定一覧の時間予算の判定を外す。基線を測っていない環境で回す私的な週次 CI 用。外した回は警告を出し、鮮度記録を partial にする。`off` / `on` / 空以外は 1 行警告して判定する）
 - `FF_RUN_ALL_FAST`
@@ -478,7 +480,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_TEST_PATH_PREFIX`
 - `FF_TEST_STUB_PAYLOAD`
 - `FF_TIME_BUDGET_CALIBRATION_MS`（時間予算の判定 CLI `tests/time-budget/budget.sh` へ較正値を固定して渡す fixture 用の口。`run-all.sh` はゲートの判定でこれを落とす）
-- `FF_TIME_BUDGET_REMEASURE_WAIT_SEC`（同じ CLI の、2 回目の単独測り直しの前に待つ秒数［既定 120］を差し替える fixture 用の口。0 は待たない。予算は緩まないのでゲートの判定でも落とさない）
+- `FF_TIME_BUDGET_REMEASURE_WAIT_SEC`（同じ CLI の、2 回目の単独測り直しの前に待つ秒数［既定 120］を差し替える口。fixture と、commit 前の一括判定が使う。0 は待たない。予算は緩まないのでゲートの判定でも落とさない）
 - `FF_TIMEOUT_REASON_EXIT_TRAP`
 - `FF_TIMEOUT`
 - `FF_TO`
@@ -547,6 +549,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_ROOT_SIDECAR_PATH`
 - `FF_RUN_ALL_ALLOW_DIRTY`
 - `FF_RUN_ALL_ALLOW_SKIP`
+- `FF_RUN_ALL_RERUN_RED`（`1` で、同じコミットの直前の赤の回から、赤の検査だけを 1 回回し直す。起動時に外すので、検査の中で起動するランナーには渡らない）
 - `FF_RUN_ALL_NESTED`
 - `FF_GROK_PROFILE`（Grok適用イベント検証の内部受渡し）
 - `FF_GROK_TREE`（物理checkoutの内部受渡し）

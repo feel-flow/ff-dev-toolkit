@@ -127,7 +127,7 @@ git diff --name-only -- <1) で得た staged パス>
 - 2) が空なら一致している。手順 7・8 をそのまま実行する
 - 2) が空でなければ、そこに並ぶファイルについて**プリフライトは判定できない**。ファイル名を名指しして「不一致のため判定不能」と報告し、「違反なし」とは書かない。緑扱いにせず commit へ進まない側の判定にする（fail-closed）
 - 次の一手は `git add <名指ししたファイル>` で作業ツリーの内容を staged へ揃え、手順 6 から回し直すこと。staged 側の内容のまま commit したいなら、代わりに `git restore --worktree -- <名指ししたファイル>` で作業ツリーを staged 内容へ戻してから回し直す
-- 1) が 0 件なら手順 7・8 はどちらも「対象なし」になる。一致確認も「対象なし」として 1 行で報告し、他の手順の結果は変えない。ただし削除も対象にする手順 8 の「staged SKILL 本線の容量」と「fixture consumer の判定」は 1) が 0 件でも回す（削除だけの commit を「対象なし」にしない）。同じ理由で削除も対象にする「skip 理由行の判定」も 1) が 0 件でも回す（手順 8 の `precommit_suites_scan` は、この 3 つと削除を数える種別 D・I を 1) が 0 件の回にも評価する）
+- 1) が 0 件なら手順 7・8 はどちらも「対象なし」になる。一致確認も「対象なし」として 1 行で報告し、他の手順の結果は変えない。ただし削除も対象にする手順 8 の「staged SKILL 本線の容量」と「fixture consumer の判定」は 1) が 0 件でも回す（削除だけの commit を「対象なし」にしない）。同じ理由で削除も対象にする「skip 理由行の判定」も 1) が 0 件でも回す（手順 8 の `precommit_suites_scan` は、この 3 つと、削除を数える種別 D・I と、依存の宣言の照合を 1) が 0 件の回にも評価する）
 
 手順 8 が回す suite にはリポジトリ全体を走査するもの（`sync-forbidden-patterns` の live 検査、`plugin-root-contract` の census）があり、staged していないファイルの作業ツリー内容も判定へ入る。本手順が保証するのは「staged パスについて、検査される内容と commit される内容が一致すること」までである。
 
@@ -146,12 +146,13 @@ git diff --name-only -- <1) で得た staged パス>
 **通常の局所変更（Tier 1）の実行範囲**。公開前に全件を実行し、PR で差分検証を行う環境では、まず下の一覧コマンドを実行する。成功し、対象が A・B・C・J のみ（またはこれらと E）で、変更 suite の対もないときは、次の軽量手順を使う。
 
 - 手順 6・7、staged の容量・断片・実行ビットの判定は維持する。変更したシェルはファイルごとに `bash -n` と `shellcheck --severity=error` も実行する。E があれば `changelog-fragments` を実行する。
+- 一括判定を `--light` で実行する。依存の宣言を照合し、変えた suite の時間予算を測る（下の「依存の宣言と時間予算」。固定表の suite は回さない）。測る suite があると数分かかることがあるので、Bash ツールの `timeout` に 600000 を明示する。
 - A・B・C・J の広域検査は commit 前の `--run` から外し、直接影響する検査を PR の差分ゲート、残りを公開前の全件ゲートで確認する。報告には「局所変更のため広域検査は後段」と明記し、一覧の取得を suite の合格に数えない。
 - 一覧や単体確認の失敗・未検査・実行中の index や対象ファイルの変化があれば commit しない。ほかの種別がある回、公開・安全境界・共有基盤の変更、影響不明の回、全件検証の機会がない環境では下記の固定表を `--run` で実行する。導入先の必須検査は常に優先する。
 
 **固定表を実行する場合**は、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 J の `run-all` と種別 C の `shellcheck`・`shellcheck-part2` は単体でも数分かかる（実測の経過時間の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜341 秒、`shellcheck-part2` は 111〜177 秒）。種別 C の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C・J 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
 
-**全件ゲートを置き換えない。** プリフライトは staged の先行検査。通常 PR の最終検証は変更ベースの部分ゲート、公開前・安全境界の変更は全件ゲートとする（配布先ではプロジェクトの必須検査と検証強度の規定を優先する）。
+**全件ゲートを置き換えない。** プリフライトは staged の先行検査。通常 PR の最終検証は変更ベースの部分ゲート、公開前は全件ゲートとする。安全境界の変更も、影響する検査を決められれば部分ゲートでよい（全件にする条件は [3 層モデル](../../docs-template/05-operations/deployment/workflow-principles.md#検証強度のリスク層別化3-層モデル)。配布先ではプロジェクトの必須検査と検証強度の規定を優先する）。
 
 **対象の分類は監視 glob ではなく固定表を使う。** 一覧の取得は軽量手順でも行う。表の suite 名が実在することは `tests/skill-frontmatter/verify.sh` が `tests/<name>/verify.sh` と機械照合する。
 
@@ -184,11 +185,13 @@ git diff --name-only -- <1) で得た staged パス>
 
 #### プリフライトの実行手順
 
-種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。固定表を実行する場合、当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 10 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、J は C に当たった回に ACDMRT のパスで判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B・C・J に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
+種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。固定表を実行する場合、当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 10 種別へ振り分け、あわせて staged の consumer（`tests/<名>/verify.sh`）に対する対の selftest（`tests/<名>-selftest/verify.sh`）も自動導出して同じ一覧・実行対象へ含める（下の「変更 suite の対の selftest」）。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、J は C に当たった回に ACDMRT のパスで判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B・C・J に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>`（対の selftest は種別 `selftest`）で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行・依存の宣言）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
 
 ```bash
 # 一覧だけ（suite は回さない）
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r"'
+# 軽量手順の場合に、依存の宣言と時間予算だけを確かめる（固定表の suite は回さない）
+bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --light'
 # 固定表を実行する場合に一覧の suite を直列に回す
 bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --run'
 ```
@@ -199,13 +202,15 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 |---|---|---|
 | 0 | 各 `precommit-suite result: PASS <path>` と `precommit-suites: ok N` | 違反なし（回した suite を列挙） |
 | 0 | `precommit-suites: none（対象なし）` | 対象なし |
+| 0 | `precommit-suites: light ok …` | `--light` だけ。依存の宣言と時間予算に違反なし。固定表の suite の合格には数えない |
 | 1 | `precommit-suite result: FAIL rc=N <path>` と出力の末尾、要約 `precommit-suites: failed N not-run M（全出力: <dir>）` | 赤。suite が名指しした違反箇所（`ファイル:行`）を列挙し、commit へ進まない |
-| 1 | `precommit-suites: violation …` | SKILL 本線の容量超過（下の「staged SKILL 本線の容量」の行を名指しする）。commit へ進まない |
-| 2 | `precommit-suite result: NOT-RUN <理由> <path>`・`precommit-suites 未検査: <理由>`・`precommit-suites: undetermined …` | 実行できなかった・判定できなかった。「違反なし」とも「対象なし」とも書かず、commit へ進まない |
+| 1 | `precommit-suites: failed … time-budget over（全出力: <dir>）` と `✗ 時間予算: <suite> が上限 N 秒…` | 変えた suite が時間予算を超えた。suite 名・上限・実測を書き、commit へ進まない |
+| 1 | `precommit-suites: violation …`・`precommit-suites: light violation …` | SKILL 本線の容量超過（下の「staged SKILL 本線の容量」の行を名指しする）か、依存の宣言の食い違い（`✗ <suite>: …` の行を名指しする）。commit へ進まない |
+| 2 | `precommit-suite result: NOT-RUN <理由> <path>`・`precommit-suites 未検査: <理由>`・`precommit-suites: undetermined …`・`precommit-suites: light undetermined …`・`… time-budget undetermined …` | 実行できなかった・判定できなかった。「違反なし」とも「対象なし」とも書かず、commit へ進まない |
 
-一覧だけの呼び出し（`--run` なし）は 0 = 判定済み（`run N` / `none`）、1 = SKILL 本線の容量超過、2 = 未検査を返す。固定表は本節が正本のまま残し、判定器が持つ写し（`precommit_suites_table`）との一致は `tests/skill-frontmatter` が双方向に照合する（表に行を足したのに判定器が拾わない回を赤にする）。
+一覧だけの呼び出し（引数なし）は 0 = 判定済み（`run N` / `none`）、1 = SKILL 本線の容量超過か依存の宣言の食い違い、2 = 未検査を返す。固定表は本節が正本のまま残し、判定器が持つ写し（`precommit_suites_table`）との一致は `tests/skill-frontmatter` が双方向に照合する（表に行を足したのに判定器が拾わない回を赤にする）。
 
-判定器が赤・実行できなかったと名指した suite を直したら、直したことの確認にはその suite だけを単体で回してよい。ただし直すために staged を変えたら、commit の前に `--run` を回し直す — 直した変更が別の種別の suite を新たに当てることがあり（例: 直すために足した `FF_*` 名で種別 B の `skill-count-consistency` が赤になる）、単体の回し直しだけでは拾えない。`--run` は実行中に index が変わった回も未検査（2）にする。単体のコマンドは次のとおりで、判定器が出すパスと同じである（種別 I は単体で回さない）:
+判定器が赤・実行できなかったと名指した suite を直したら、直したことの確認にはその suite だけを単体で回してよい。ただし直すために staged を変えたら、commit の前に一覧を取り直し、同じ手順（軽量手順なら `--light`、固定表なら `--run`）で回し直す — 直した変更が別の種別の suite を新たに当てることがあり（例: 直すために足した `FF_*` 名で種別 B の `skill-count-consistency` が赤になる）、単体の回し直しだけでは拾えない。`--light` と `--run` は、実行中に index が変わった回も未検査（2）にする。単体のコマンドは次のとおりで、判定器が出すパスと同じである（種別 I は単体で回さない）:
 
 ```bash
 bash plugins/ff-dev-toolkit/tests/docs-gates/verify.sh
@@ -319,6 +324,23 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 | `NOT-RUN 合成配置で suite 全体が skip した`・`NOT-RUN public-layout の完了行が無い` | 実行できなかった。公開配置で検査していないので違反なしとは書かず、skip した suite と理由を名指しする |
 
 判定は `public-layout` 自身の行（行頭の `✗ public-layout: ` / `✓ public-layout: `）と、合成配置の run-all の要約行だけで行う。合成配置の run-all は対象 suite の出力もそのまま流すので、対象 suite が出した「検査不成立」などの文言では分類しない。
+
+#### 依存の宣言と時間予算
+
+どちらも、通しの検査の終わりで初めて赤になっていたものである（OBS-631 / OBS-640）。一括判定が、通しの検査と同じ判定器で commit の前に見る。上限と判定の規則は判定器の側だけに置き、ここへ複製しない。
+
+- **依存の宣言**: `tests/changed-select/select.sh check` で、suite の `# run-all-depends:` と実際の参照を照合する。`tests/` に触れた回か、ファイルの追加・削除がある回に、一覧だけの呼び出しを含むすべての呼び出しで行う。コメントに書いたファイル名も参照に数えるので、コメントだけの変更でも行う。照合の相手は commit される内容（index）なので、stage していない変更や未追跡のファイルは結果に影響しない。公開 checkout では適用外とする（宣言が開発元のファイルを指すため）。
+- **時間予算**: 変えた suite を 1 本ずつ単独で回し、CPU 時間を `tests/time-budget/budget.sh judge` で判定する。`--light` と `--run` だけが測る。測るのは、コメント・空行以外が変わり、上限が 60 秒以下の suite である。60 秒を超えるものと上限の行が無いもの（新しい suite など）は測らずに名前を出し、通しの検査に判定を残す。作業ツリーの suite と `budget.sh` を使って測るので、どちらかに stage していない変更がある回は未検査にする。suite の中身を変えた回の多くは種別 I にも当たるので、`--run` の中で測る。`--light` で測るのは、公開 workflow の除外名簿に載った suite を変えた回である。
+
+| 出力 | 報告 |
+|---|---|
+| `run-all-depends: ok N` / `run-all-depends: none（…）` | 違反なし / 対象なし |
+| `✗ <suite>: 宣言に無い参照: <path>…` などと `run-all-depends: violation` | 名指しの suite の宣言を直して `git add` し直す。使うファイルなら `run-all-depends` へ足し、名前が出るだけなら `run-all-not-depends` へ理由つきで書く |
+| `time-budget: ok N` / `time-budget: none（…）` | 違反なし（測った N 本）/ 対象なし |
+| `time-budget: pending N` | 一覧だけの呼び出しでは測っていない。`--light` か `--run` で測るまで commit へ進まない |
+| `time-budget not measured: <suite>（…）` | 測っていない suite。名前と「通しの検査で判定する」を報告に残す（commit は止めない） |
+| `✗ 時間予算: <suite> が上限 N 秒…を超えました: 実測 …` | suite を軽くするか、ケースを別の suite へ分ける。上限は上げない |
+| `precommit-suites 未検査: <suite> の時間予算を測れません（…）` など | 失敗した・丸ごと skip した・時間を読めない。違反なしとは書かず、commit へ進まない |
 
 #### version claim と changelog 断片
 
@@ -437,11 +459,20 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
   または
 - ❌ 違反あり（`suite 名` が名指しした `ファイル:行` を列挙、commit へ進まない）
   または
+- ○ 後段（軽量手順の回。「局所変更のため広域検査は後段」と書き、`precommit-suites: light ok` を suite の合格に数えない）
+  または
 - ○ 対象なし（staged に固定表のどの種別も無い／ソースリポジトリではない）
   または
 - ❌ 実行できなかった（`suite 名` — 不在 / 依存不足 / skip。「違反なし」とは書かない、commit へ進まない。Windows の Git Bash で skip または 600 秒以内に戻らないときは、WSL のホームディレクトリ配下へ clone し、`npm ci --prefix plugins/ff-dev-toolkit/mcp` の後に同じ suite を回す）
   または
 - ❌ 判定不能（手順 6 の一致確認が不一致。「違反なし」とは書かない、commit へ進まない）
+
+### 依存の宣言と時間予算
+- ✅ 違反なし（`run-all-depends: ok N` / `time-budget: ok N`。測っていない suite があれば名前と「通しの検査で判定する」を添える）
+- ○ 対象なし（`run-all-depends: none` / `time-budget: none`）
+- ○ 測定なし（変えた suite がすべて `time-budget not measured:`。suite 名と「通しの検査で判定する」を書き、「違反なし」とは書かない）
+- ❌ 赤（食い違った suite とパス、または超えた suite・上限・実測を列挙、commit へ進まない）
+- ❌ 未検査（`precommit-suites 未検査:` の理由、または `time-budget: pending`。「違反なし」とは書かず、commit へ進まない）
 
 ### version 随伴（claim / changelog 断片）
 - ✅ 違反なし（`check-version-claims.sh` rc=0 / `changelog-fragment: ok N`）

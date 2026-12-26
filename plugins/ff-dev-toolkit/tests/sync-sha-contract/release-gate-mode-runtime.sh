@@ -12,13 +12,14 @@ release_gate_mode_cases() {
   head="$(git -C "$SSOT" rev-parse HEAD)"
   for health in healthy failed; do
     if [[ "$health" == failed ]]; then : >"$STATE/health.bad"; else rm -f "$STATE/health.bad"; fi
-    for mode in none changed fast-off fast-on full conflicting; do
+    for mode in none changed fast-off fast-on full rerun-red conflicting; do
       setting=()
       case "$mode" in
         changed) setting=(FF_RUN_ALL_CHANGED=HEAD~1) ;;
         fast-off) setting=(FF_RUN_ALL_FAST=0) ;;
         fast-on) setting=(FF_RUN_ALL_FAST=1) ;;
         full) setting=(FF_RUN_ALL_FULL=1) ;;
+        rerun-red) setting=(FF_RUN_ALL_RERUN_RED=1) ;;
         conflicting) setting=(FF_RUN_ALL_CHANGED=HEAD~1 FF_RUN_ALL_FULL=1 FF_RUN_ALL_FAST=1) ;;
       esac
       rm -f "$state_file"; : >"$STATE/runall-env.log"; : >"$STATE/health.log"
@@ -107,9 +108,10 @@ OUT
   # 実際のneutral前進と名指し再検査も親のCHANGED/FASTから分離する。
   : >"$STATE/runall-env.log"; rm -f "$STATE/recheck.log"
   printf 'neutral\n' >"$STATE/runall.advance"
-  FF_RUN_ALL_CHANGED=HEAD~1 FF_RUN_ALL_FAST=1 run_orch --only gate
+  FF_RUN_ALL_CHANGED=HEAD~1 FF_RUN_ALL_FAST=1 FF_RUN_ALL_RERUN_RED=1 run_orch --only gate
   # 再検査も gate と同じ全件の指定（FF_RUN_ALL_FULL=1）で回る
   if [[ "$RC" -eq 0 ]] && grep -qx 'full=1 fast=<unset> changed=<unset> nested=<unset> argc=2' "$STATE/runall-env.log" \
+    && ! grep -q 'rerun-red leaked' "$STATE/runall-env.log" \
     && grep -qx 'recheck 1 plugins/ff-dev-toolkit/tests/changelog-fragments/verify.sh plugins/ff-dev-toolkit/tests/shared-version-convergence/verify.sh' "$STATE/recheck.log"; then
     ok 'freshness recovery explicitly rechecks its suites in the full mode without inherited selectors'
   else bad 'freshness recovery kept inherited selectors or missed the recheck'; dump; fi

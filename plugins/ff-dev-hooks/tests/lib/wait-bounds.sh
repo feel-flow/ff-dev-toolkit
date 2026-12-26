@@ -179,6 +179,13 @@ ff_wait_bounds_scan() { # <command> <background 0|1>
   '
 }
 
+# timeout の代わりに勧める 1 行。perl が親として残り、上限で子をプロセスグループごと SIGKILL で止める。
+# `alarm` を掛けてから `exec` する形は勧めない。その形で SIGALRM を受けるのはコマンド自身で、Go 製の gh のように
+# SIGALRM では終わらないコマンドには効かない（Issue `#3412`）。フックの中の照会は scripts/lib/bounded-run.sh を使う。
+# 子を別のプロセスグループに置くので、対話端末から直接使うと、端末の入力を読むコマンドは止まったまま上限になる。
+# shellcheck disable=SC2016 # perl の変数
+ff_wait_bounds_perl="perl -e '"'$s=shift; defined($p=fork) or die; unless($p){setpgrp; exec @ARGV; exit 127} $SIG{$_}=sub{kill KILL=>-$p; exit 142} for qw(ALRM HUP INT TERM); alarm $s; waitpid $p,0; exit($?&127 ? 128+($?&127) : $?>>8)'"'"
+
 # タグを deny 文へ写す。ack が 1 の系統は出さない。判定不能は非 0。
 ff_wait_bounds_reason() { # <command> <background 0|1> <timeout-ack 0|1> <unbounded-ack 0|1>
   local cmd="$1" bg="${2:-0}" ack_timeout="${3:-0}" ack_unbounded="${4:-0}"
@@ -194,8 +201,8 @@ ff_wait_bounds_reason() { # <command> <background 0|1> <timeout-ack 0|1> <unboun
         name="${name%% *}"
         printf '%s\n' "⚠️ ff-dev-toolkit guard（終了コードの誤読・握り潰し）: この環境の command -v では \`${name}\` が見つかりません。" \
           "\`${name} ${sec}\` は終了コード 127 になり、後ろのコマンドは走りません。" \
-          "次の形へ書き換えてください:" \
-          "  perl -e 'alarm SECONDS; exec @ARGV' -- cmd args" \
+          "次の形へ書き換えてください（SECONDS は上限の秒で、1 以上の整数。過ぎたらコマンドを子ごと止め、終了コード 142 で終わります。端末の入力を読むコマンドには使えません）:" \
+          "  $ff_wait_bounds_perl SECONDS cmd args" \
           "このコマンドに限って通す: コマンドの先頭へ環境代入 FF_TIMEOUT_ACK=1 を付けて再実行する"
         return 0
         ;;

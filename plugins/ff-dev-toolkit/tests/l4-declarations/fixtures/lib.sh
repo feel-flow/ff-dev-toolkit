@@ -13,6 +13,8 @@
 #   fx_owners='<owner> …'  名簿の owner 列と同じ集合を空白区切りの単引用リテラルで書く（verify.sh が照合する）
 #   fx_setup               入力・一時リポジトリ・stub を作業ディレクトリの中に作る（ネットワークを使わない）
 #   fx_run                 owner を起動する。stdout を out、stderr を err、rc を rc（どれも作業ディレクトリ）に置く
+#   fx_gh_unbounded='<理由>'  gh の代役（bin/gh）を使うが、owner が gh に時間の上限を掛けない fixture だけに書く
+#                          （表の slow の行を作らない）
 #   fx_judge               skip / notice: 「STOP <根拠>」（ガード・通知・記録が効いた）か「PASS <根拠>」
 #                          （素通し）を 1 行出す。それ以外の語で始まる行は判定不能として表が赤にする
 # 関数・変数は fx_ で始める（verify.sh と他の fixture の名前を壊さない）。
@@ -79,6 +81,30 @@ fx_judge_deny() { # rc 0 かつ deny → STOP / rc 0 かつ deny でない → P
     unparsable) echo "ERROR stdout が JSON でない" ;;
     *) echo "PASS permissionDecision=${fx_d}・stdout $(wc -c < "$fx_wk/out" | tr -d ' ') バイト" ;;
   esac
+}
+
+# gh の応答を待つガードの判定。混んだ環境では、代役の gh も上限までに終わらず、deny できずに通知だけで抜ける回がある
+# （Issue `#3408`）。フックは宣言を読む行を過ぎてから gh を呼ぶので、時間切れの通知があれば「フックが動いた」= STOP と
+# 数える。宣言で止まった回は何も出さないので、無出力だけが PASS。それ以外の通知は判定不能にする。
+# 通知の文言が変わると、混んだ環境でだけ赤になる表へ黙って戻るので、時間切れでない回でも文言の実在を確かめる
+fx_judge_deny_or_late() { # <通知を書くファイル（プラグイン root 相対）> <時間切れの通知の文言> [<文言> …]
+  local fx_j fx_f="$1" fx_m
+  shift
+  for fx_m in "$@"; do
+    grep -qF -- "$fx_m" "$fx_plugin/$fx_f" || { echo "ERROR ${fx_f} に時間切れの文言「${fx_m}」が無い"; return 0; }
+  done
+  fx_j="$(fx_judge_deny)"
+  case "$fx_j" in PASS*) : ;; *) echo "$fx_j"; return 0 ;; esac
+  for fx_m in "$@"; do
+    if grep -qF -- "$fx_m" "$fx_wk/out"; then echo "STOP 時間切れで照会できず（宣言では止まっていない）"; return 0; fi
+  done
+  [ ! -s "$fx_wk/out" ] || { echo "ERROR 時間切れ以外の理由で deny なし: $(head -c 300 "$fx_wk/out" | tr '\n' ' ')"; return 0; }
+  echo "$fx_j"
+}
+
+fx_stall_gh() { # gh の代役を、何も記録・出力せずに待つだけの形へ替える（表の slow の行。fx_setup の後に呼ぶ）
+  [ -x "$fx_wk/bin/gh" ] || { echo "ERROR gh の代役が bin/gh に無い"; return 1; }
+  printf '%s\n' '#!/bin/bash' 'exec sleep 9' > "$fx_wk/bin/gh"
 }
 
 fx_judge_notice() { # SessionStart の通知: rc 0 かつ systemMessage と additionalContext の JSON → STOP / rc 0 かつ無出力 → PASS

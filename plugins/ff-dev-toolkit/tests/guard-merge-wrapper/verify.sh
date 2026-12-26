@@ -3,6 +3,20 @@
 # 直接 gh pr merge / GitHub MCP merge_pull_request を実行前に止めてラッパー利用を案内する。
 # gh は stub で、ネットワークへ出ない。
 # 空振り検出: 隔離コピーへの変異（hooks.json Bash/MCP 登録削除・ff_merge_wrapper_judge allow 固定・404 二段判別 ff_mw_repo_readable 固定・stop-block.sh 削除）のいずれも陽性対照つきで検出する（2026-11-28 macOS / Bash 3.2 実測）。
+# 空振り検出: 応答しない gh の代役が起動していない回・止まった代役が残った回は stall-* と bounded-run の「残らない」が赤、代役の起動が記録されない回は bounded-run の対照が赤、perl が無い・PATH を組めない回も赤（2026-12-25 macOS / Bash 3.2 実測。Issue `#3408`）。
+# 変異検出: scripts/lib/bounded-run.sh への変異 11 種はどれも赤（同じ環境で実測）: 子だけを止めてグループを止めない・時間切れを rc 142 にしない・SIGKILL で
+#   終わった回をすべて時間切れと数える・TERM を子へ回さない・timeout を -s KILL から -k 1 へ戻す・timeout の 137 を 142 へ寄せない・上限より前の 137 も
+#   時間切れと数える・経過時間（SECONDS）の差で見分ける・fd 3 / fd 4 をコマンドへ渡す・手段が無いと上限なしで起動する。
+#   guard-merge-closing-keyword.sh に perl を必須へ戻すのも赤。
+#   直す前の形（perl の alarm の後に exec）では、timeout を外した PATH の stall-without-timeout が 9 秒かかって赤。
+# 空振り検出: guard-issue-collision.sh の照会が応答しない回（collision-stall-cases.sh）は、代役が 1 度も起動していない回と、結果が 10 件そろわない回も赤にする。
+# 変異検出: 直す前の guard-issue-collision.sh の判定（timeout だけ、または perl の alarm の後に exec、または上限なし）では、照会 5 種 × timeout の有無の
+#   10 件が、どれも戻るまで 20 秒かかって赤になる（2026-12-25 macOS / Bash 3.2 実測。代役は SIGALRM と SIGTERM を無視する）。
+# 空振り検出: gh を照会する残り 5 本のフック（hook-gh-stall-cases.sh。Issue `#3412`）は、代役が 1 度も起動していない回・代役か子が残った回・
+#   結果が 20 件そろわない回も赤にする。
+# 変異検出: 直す前の 5 本では 20 件がすべて赤（戻るまで 12〜37 秒。2026-12-25 macOS / Bash 3.2 実測。代役は SIGALRM と SIGTERM を無視する）。
+#   直した後の 5 本への変異 15 種もすべて赤: 上限を外す（5 本）・全体の秒だけを外す（工数実績・自己アサイン・着手時の注意）・全体の秒を 80 にする・
+#   通知を消す・REST の打ち切りの番号を落とす・先に見つけた未記入を忘れる・番号指定のマージの記録を落とす。
 # 空振り検出: 集約入口が ASDD 無効時に子を起動せず空出力を返すと asdd-off-bash-runner-denies-other-repo が赤になる（macOS / Bash 3.2 実測）。
 set -euo pipefail
 
@@ -22,6 +36,8 @@ unset FF_MERGE_WRAPPER_ACK GH_REPO GH_HOST
 . "$SCRIPT_DIR/../lib/github-mcp-fixture.sh"
 # shellcheck source=../../scripts/lib/wsl-notice.sh
 . "$ROOT/scripts/lib/wsl-notice.sh"
+# shellcheck source=../lib/stall-command.sh
+. "$SCRIPT_DIR/../lib/stall-command.sh"
 
 command -v jq >/dev/null || { echo 'jq required' >&2; exit 1; }
 [ -s "$TARGET" ] || { echo 'hook missing' >&2; exit 1; }
@@ -62,6 +78,7 @@ fi
 if [ -n "${STUB_GH_SLEEP:-}" ]; then
   sleep "$STUB_GH_SLEEP"
 fi
+if [ -n "${STUB_GH_STALL:-}" ]; then exec "$STUB_GH_STALL" 9; fi
 case "${1:-}" in
   api)
     shift
@@ -741,6 +758,41 @@ DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision /
 REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
 assert_deny "timeout-stale-required-keeps-deny" "scripts/stale-timeout.sh" "参照元: stale-cache" "上限を超えた"
 
+# SIGALRM でも SIGTERM でも終わらない gh（本物の gh は SIGALRM で終わらない。Issue `#3408`）。timeout / gtimeout の
+# 有無のどちらでも、上限（POSIX 2 秒 / MSYS 3 秒）+ 余裕の内に戻り、gh もその子も残さない
+ff_stall_write "$tmp/stall" || bad "stall-stub"
+stall_case() { # <ラベル> <PATH>
+  local started=$SECONDS gone=0
+  reset_state
+  RC=0
+  : > "$tmp/stall-pids"
+  OUT="$(jq -nc --arg c 'gh pr merge --repo acme/guarded 507 --squash' --arg d "$outside" \
+    '{tool_name:"Bash",hook_event_name:"PreToolUse",tool_input:{command:$c},cwd:$d}' \
+    | PATH="$2" STUB_GH_STALL="$tmp/stall" STALL_PIDS="$tmp/stall-pids" bash "$TARGET" 2>"$tmp/stderr")" || RC=$?
+  DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)"
+  MESSAGE="$(printf '%s' "$OUT" | jq -r '.systemMessage // empty' 2>/dev/null || true)"
+  CONTEXT="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true)"
+  if [ $((SECONDS - started)) -lt 7 ]; then ok "$1-returns-in-time"; else bad "$1-returns-in-time took $((SECONDS - started))s"; fi
+  assert_note "$1-emits-note" "acme/guarded" "上限を超えた"
+  ff_stall_gone "$tmp/stall-pids" || gone=$?
+  if [ "$gone" -eq 0 ]; then ok "$1-leaves-no-process"; else bad "$1-leaves-no-process rc=$gone"; fi
+}
+stall_case stall-default-path "$PATH"
+if NOTMO_PATH="$(ff_path_without "$tmp/no-timeout" timeout gtimeout gh)"; then
+  stall_case stall-without-timeout "$tmp/bin:$NOTMO_PATH"
+else
+  bad "stall-without-timeout: timeout を外した PATH を作れない"
+fi
+
+# shellcheck source=collision-stall-cases.sh
+. "$SCRIPT_DIR/collision-stall-cases.sh"
+
+# shellcheck source=hook-gh-stall-cases.sh
+. "$SCRIPT_DIR/hook-gh-stall-cases.sh"
+
+# shellcheck source=bounded-run-cases.sh
+. "$SCRIPT_DIR/bounded-run-cases.sh"
+
 # ---- 9. GitHub MCP 経路（merge_pull_request）--------------------------------------------
 # CLI の GH_HOST が別ホストを向いていても GitHub MCP は既定 github.com を照会して deny する
 reset_state
@@ -931,7 +983,7 @@ mkdir -p "$tmp/mut-allow/hooks" "$tmp/mut-allow/tests/lib" "$tmp/mut-allow/scrip
 cp "$ROOT/hooks/guard-merge-wrapper.sh" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-allow/hooks/"
 cp "$ROOT/tests/lib/"*.sh "$tmp/mut-allow/tests/lib/"
 cp "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" \
-   "$ROOT/scripts/lib/stop-block.sh" "$ROOT/scripts/lib/wsl-notice.sh" "$tmp/mut-allow/scripts/lib/"
+   "$ROOT/scripts/lib/stop-block.sh" "$ROOT/scripts/lib/wsl-notice.sh" "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-allow/scripts/lib/"
 reset_state
 run_bash 'gh pr merge --repo acme/guarded 800 --squash' "$outside" "$tmp/mut-allow/hooks/guard-merge-wrapper.sh"
 assert_deny "mut-allow:positive-control" "scripts/merge-pr.sh"
@@ -949,7 +1001,7 @@ mkdir -p "$tmp/mut-404/hooks" "$tmp/mut-404/tests/lib" "$tmp/mut-404/scripts/lib
 cp "$ROOT/hooks/guard-merge-wrapper.sh" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-404/hooks/"
 cp "$ROOT/tests/lib/"*.sh "$tmp/mut-404/tests/lib/"
 cp "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" \
-   "$ROOT/scripts/lib/stop-block.sh" "$ROOT/scripts/lib/wsl-notice.sh" "$tmp/mut-404/scripts/lib/"
+   "$ROOT/scripts/lib/stop-block.sh" "$ROOT/scripts/lib/wsl-notice.sh" "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-404/scripts/lib/"
 reset_state
 run_bash 'gh pr merge --repo acme/private-unreadable 8011 --squash' "$outside" "$tmp/mut-404/hooks/guard-merge-wrapper.sh"
 assert_note "mut-404:positive-control" "acme/private-unreadable"
@@ -968,7 +1020,7 @@ mkdir -p "$tmp/mut-nostop/hooks" "$tmp/mut-nostop/tests/lib" "$tmp/mut-nostop/sc
 cp "$ROOT/hooks/guard-merge-wrapper.sh" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-nostop/hooks/"
 cp "$ROOT/tests/lib/"*.sh "$tmp/mut-nostop/tests/lib/"
 cp "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" \
-   "$ROOT/scripts/lib/wsl-notice.sh" "$tmp/mut-nostop/scripts/lib/"
+   "$ROOT/scripts/lib/wsl-notice.sh" "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-nostop/scripts/lib/"
 reset_state
 run_bash 'gh pr merge --repo acme/guarded 803 --squash' "$outside" "$tmp/mut-nostop/hooks/guard-merge-wrapper.sh"
 case "$REASON" in

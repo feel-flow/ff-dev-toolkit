@@ -31,8 +31,8 @@
 #
 # 設計原則:
 #   - fail-soft: 記録できない（ディレクトリを作れない・書けない・jq / git / gh 不在・
-#     解析できないコマンド形）ときは黙って exit 0。ワークフローを止めない。記録が欠けた
-#     Issue は読み手が `(unmeasured)` として 0 と区別する（黙って 0 にしない）
+#     gh の応答が 4 秒の上限までに返らない・解析できないコマンド形）ときは黙って exit 0。
+#     ワークフローを止めない。記録が欠けた Issue は読み手が `(unmeasured)` として 0 と区別する（黙って 0 にしない）
 #   - 無出力: PreToolUse の stdout は判定として解釈されうるので、何も書かない
 #   - 互換性: bash 3.2（stock macOS）互換
 #
@@ -206,7 +206,11 @@ if [ "$EVENT" = "end" ]; then
   esac
   if [ -z "$BRANCH" ] && [ -n "$MERGE_SEL" ]; then
     command -v gh >/dev/null 2>&1 || exit 0
-    BRANCH="$(cd "$CWD" 2>/dev/null && gh pr view "$MERGE_SEL" ${REPO_ARGS[0]:+"${REPO_ARGS[@]}"} --json headRefName --jq '.headRefName' 2>/dev/null)" || BRANCH=""
+    # gh は応答が無いと返らない。フックの枠（10 秒）で切られると gh のプロセスが残るので、枠より前に自分で
+    # 打ち切り、ほかの失敗と同じく記録しない（Issue `#3412`）
+    # shellcheck source=../scripts/lib/bounded-run.sh
+    . "${BASH_SOURCE[0]%/*}/../scripts/lib/bounded-run.sh" 2>/dev/null || exit 0
+    BRANCH="$(cd "$CWD" 2>/dev/null && ff_run_bounded 4 gh pr view "$MERGE_SEL" ${REPO_ARGS[0]:+"${REPO_ARGS[@]}"} --json headRefName --jq '.headRefName' 2>/dev/null)" || BRANCH=""
   fi
 fi
 

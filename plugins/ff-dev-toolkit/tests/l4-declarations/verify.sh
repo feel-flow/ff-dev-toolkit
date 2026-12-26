@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # L4 宣言（利用者が書く SKIP / ACK）の名簿 scripts/lib/l4-declarations.tsv と、実装・公開文書・試験の隔離の照合（ADR-087）。
-# 空振り検出: tests/l4-declarations-selftest の合成 root への変異で 1 件ずつ実測した（2026-11-10 macOS / Bash 3.2.57。無変異の合成 root と、plugin.json の version を 1.1.0 にした写しは rc 0・✗ 0 件。selftest の所要は macOS で約 30〜45 秒）: 名簿の不在・0 行（見出しとコメントだけ）・0 バイト・列の数の違い・空の欄は N0 で rc 1、owner の実体の不在・legacy 列に旧名を書き戻す・remove_after に版を書く・legacy_value_rule に廃止した eq1 を書く・retired-stop を kind=ack の行に書く・副作用系の鍵の retired-stop を外す・副作用の無い鍵に retired-stop を書くは N1、名簿から 1 行消す・hook の鍵の文字列を変える・鍵を変数で渡すは N2、retired-stop の鍵の呼び出しから 'retired-stop' を外す・それ以外の鍵に足す・第 2 引数に旧名のリテラルを書く・第 3 引数（nonempty）を足す・第 2 引数を変数で渡す・.claude/hooks/ の呼び出しで retired-stop でない鍵に 'retired-stop' を足すは N3、PUBLIC-SURFACE 4-3 から 1 行消す・4-3 の節が無いは N4、README の鍵の表から 1 行消す・oss/ff-dev-toolkit/ があるのに README が無い・公開同期の配置の root の README.md から鍵を 1 行消すは N5（陽性の対照は公開同期の配置で root の README.md を読む）、名簿に無い ACK の名前は N6、hooks/・tests/lib/（行末にコメントを持つ行）・.claude/hooks/ の非コメント行に旧名の形を書き戻す・走査先の hooks/ が無い（走査の空振り）・走査先に読めないファイルがある（grep の rc 2）は N7（陽性の対照は hook のコメント行の旧名の形）、stop-block-contract / isolate_hook_env の unset を 1 つ消す・印を消す・印の間で名前をコメントへ移す・旧名の列挙を消す・旧名の列挙をコメントにするは N9、読み込み行から [ -r ] を外す・変数経由で 2 行に分けて読む・引用の無い path で読む・決まった形の後ろへ確かめない読み込みを繋ぐ・決まった形を行末のコメントに書くだけ・読み込み行を全部消す（1 件も無い）は N13、共通関数へコマンド置換を足すは U2、値の文法の許す文字の検査を外す・空の要素（,,）の検査を外す・covers を外す・旧名の検出を値 1 のときだけへ倒す・第 2 引数なしでも旧名で止める・末尾の _GUARD を外さない・注記を置かない・source 時の注記の初期化を外す・旧名から導いた鍵と呼び出しの鍵の照合を外す・注記の代入を鍵の照合より前へ動かす・空の値の変数も旧名として数える・retired-stop で止めた回に旧名を記録しない・呼び出しごとに旧名の記録を空へ戻さないは U1、新しい鍵を読まない stub・打ち間違いでも素通しする stub・ガードが旧名で素通しする stub・副作用系の stub が旧名で止まらない・名簿の鍵に fixture が無い・名簿に無い鍵の fixture・fx_owners の違い・owner を起動しない fixture・判定が常に素通しの fixture は N10、通知から停止文の 1 行を外す・通知を systemMessage だけに出す・副作用系の文を外す・通知の fixture が無い・値 0 のガードの旧名でもガードを止める置き換えを勧める・副作用系の鍵を動かすなら旧名を外すだけでよいを添えない・旧名だけの回に更新通知と L4 宣言の文を並べないは N12、停止文の共通形が 次の一手 へ注記を添えない・注記が FF_DEV_TOOLKIT_SKIP=<鍵> を名指さないは N14 が赤（表の外を狙う変異は表の fixture を外した写しで測る）。鍵 decision-tree の fixture は selftest の合成 root に載らないので、実物の写しへの変異で実測した（2026-12-23 WSL の Ubuntu 24.04 / Bash 5.2.21。ルータだけを眠らせて打ち切らせた回と、フックの date だけを眠らせてルータを起動させなかった回は、どちらも rc 0・✗ 0 件）: 宣言を読む行を外すは new・lg0-plain・lg1-guard の行、新しい鍵だけを読まないは new の行（どちらも打ち切らせた回と重ねても同じ）、ルータの実体が無い（時間切れ以外の (unmeasured)）は none・typo・lg-empty の行、フックの時間切れの文言を片方だけ書き換えるは全部の行で N10 が赤。
+# 空振り検出: tests/l4-declarations-selftest の合成 root への変異で 1 件ずつ実測した（2026-11-10 macOS / Bash 3.2.57。無変異の合成 root と、plugin.json の version を 1.1.0 にした写しは rc 0・✗ 0 件。selftest の所要は macOS で約 30〜45 秒）: 名簿の不在・0 行（見出しとコメントだけ）・0 バイト・列の数の違い・空の欄は N0 で rc 1、owner の実体の不在・legacy 列に旧名を書き戻す・remove_after に版を書く・legacy_value_rule に廃止した eq1 を書く・retired-stop を kind=ack の行に書く・副作用系の鍵の retired-stop を外す・副作用の無い鍵に retired-stop を書くは N1、名簿から 1 行消す・hook の鍵の文字列を変える・鍵を変数で渡すは N2、retired-stop の鍵の呼び出しから 'retired-stop' を外す・それ以外の鍵に足す・第 2 引数に旧名のリテラルを書く・第 3 引数（nonempty）を足す・第 2 引数を変数で渡す・.claude/hooks/ の呼び出しで retired-stop でない鍵に 'retired-stop' を足すは N3、PUBLIC-SURFACE 4-3 から 1 行消す・4-3 の節が無いは N4、README の鍵の表から 1 行消す・oss/ff-dev-toolkit/ があるのに README が無い・公開同期の配置の root の README.md から鍵を 1 行消すは N5（陽性の対照は公開同期の配置で root の README.md を読む）、名簿に無い ACK の名前は N6、hooks/・tests/lib/（行末にコメントを持つ行）・.claude/hooks/ の非コメント行に旧名の形を書き戻す・走査先の hooks/ が無い（走査の空振り）・走査先に読めないファイルがある（grep の rc 2）は N7（陽性の対照は hook のコメント行の旧名の形）、stop-block-contract / isolate_hook_env の unset を 1 つ消す・印を消す・印の間で名前をコメントへ移す・旧名の列挙を消す・旧名の列挙をコメントにするは N9、読み込み行から [ -r ] を外す・変数経由で 2 行に分けて読む・引用の無い path で読む・決まった形の後ろへ確かめない読み込みを繋ぐ・決まった形を行末のコメントに書くだけ・読み込み行を全部消す（1 件も無い）は N13、共通関数へコマンド置換を足すは U2、値の文法の許す文字の検査を外す・空の要素（,,）の検査を外す・covers を外す・旧名の検出を値 1 のときだけへ倒す・第 2 引数なしでも旧名で止める・末尾の _GUARD を外さない・注記を置かない・source 時の注記の初期化を外す・旧名から導いた鍵と呼び出しの鍵の照合を外す・注記の代入を鍵の照合より前へ動かす・空の値の変数も旧名として数える・retired-stop で止めた回に旧名を記録しない・呼び出しごとに旧名の記録を空へ戻さないは U1、新しい鍵を読まない stub・打ち間違いでも素通しする stub・ガードが旧名で素通しする stub・副作用系の stub が旧名で止まらない・名簿の鍵に fixture が無い・名簿に無い鍵の fixture・fx_owners の違い・owner を起動しない fixture・判定が常に素通しの fixture は N10、通知から停止文の 1 行を外す・通知を systemMessage だけに出す・副作用系の文を外す・通知の fixture が無い・値 0 のガードの旧名でもガードを止める置き換えを勧める・副作用系の鍵を動かすなら旧名を外すだけでよいを添えない・旧名だけの回に更新通知と L4 宣言の文を並べないは N12、停止文の共通形が 次の一手 へ注記を添えない・注記が FF_DEV_TOOLKIT_SKIP=<鍵> を名指さないは N14 が赤（表の外を狙う変異は表の fixture を外した写しで測る）。鍵 decision-tree の fixture は selftest の合成 root に載らないので、実物の写しへの変異で実測した（2026-12-23 WSL の Ubuntu 24.04 / Bash 5.2.21。ルータだけを眠らせて打ち切らせた回と、フックの date だけを眠らせてルータを起動させなかった回は、どちらも rc 0・✗ 0 件）: 宣言を読む行を外すは new・lg0-plain・lg1-guard の行、新しい鍵だけを読まないは new の行（どちらも打ち切らせた回と重ねても同じ）、ルータの実体が無い（時間切れ以外の (unmeasured)）は none・typo・lg-empty の行、フックの時間切れの文言を片方だけ書き換えるは全部の行で N10 が赤。gh の代役が止まった回の行（slow・slow-new）も、実物の写しへの変異で実測した（2026-12-25 macOS / Bash 3.2.57。Issue `#3408`）: 3 本の fixture を時間切れを見分けない形へ戻すは issue-assign・merge-closing・merge-wrapper の slow、merge-closing のフックの宣言を読む行を外すは new と slow-new、merge-closing のフックか merge-wrapper の判定の部品の時間切れの文言を書き換えるはその鍵の全部の行、gh の代役を使う fixture を 1 件だけ、またはすべて拾わないは「止まった回の行が無い」、slow の回が gh の照会の前に別の理由で止まるは「時間切れ以外の理由で止めた」で N10 が赤。
 # run-all-required: yes — 名簿と実装・公開文書の一致を見るのはこの suite だけで、skip 経路は持たないが、将来 skip 経路が生えても黙って消えてはならない
 #
 # 使い方: verify.sh [--root <リポジトリ root>]
@@ -44,7 +44,9 @@
 #      legacy_value_rule が `-` の鍵は 2 つの形 =1 のどちらでも止める（旧名では素通ししない）、retired-stop の鍵は
 #      _GUARD なし =0 と _GUARD 付き =1 で素通し（副作用を止める）・空の値では止める。名簿の鍵に fixture が無い・
 #      名簿に無い鍵の fixture がある・fx_owners が名簿の owner 列と違う・owner を fx_owners の外で使っていない・
-#      判定が STOP / PASS で始まらないは赤
+#      判定が STOP / PASS で始まらないは赤。gh の代役（bin/gh）を使う fixture は、代役が応答せず上限で打ち切られる回も
+#      起動する: 宣言なし（slow）=「素通し」と読まない / FF_DEV_TOOLKIT_SKIP=<鍵>（slow-new）=素通し。gh に上限を
+#      掛けない owner の fixture だけ fx_gh_unbounded='<理由>' で外す。該当が 1 件も無いのに代役を使う fixture があるは赤
 #   N12 SessionStart の L4 宣言の通知（fixtures/notice/update-check.sh。systemMessage と additionalContext の両方を見る）:
 #      mixed = 副作用系の鍵 auto-update の旧名=0・ガードの鍵 exit-code の旧名=1・FF_DEV_TOOLKIT_SKIP=update-check,<名簿に
 #        無い鍵>: 2 種類の文（安全のため止めている / 読まなくなった）・置き換え・旧名・未知の鍵・停止文の 3 行があり、
@@ -615,8 +617,8 @@ fi
 # 表の行が足す宣言だけ（利用者の環境の宣言を表に混ぜない）。
 FX_DIR="$PLUGIN/tests/l4-declarations/fixtures"
 FX_LIB="$FX_DIR/lib.sh"
-# 鍵ごとの worker（その鍵の行を順に起動する）を並べる本数の上限。今の表は 28 本（skip 24・通知 3・注記 1）で
-# 1 回に収まり、所要は最も重い worker で決まる
+# 鍵ごとの worker（その鍵の行を順に起動する）を並べる本数の上限。本数は名簿の skip の鍵の数 +
+# 4（通知 3・注記 1）
 B_PAR=32
 B_DIR="$WORK/b"
 mkdir -p "$B_DIR/skip" "$B_DIR/notice" "$B_DIR/note" "$B_DIR/res"
@@ -666,11 +668,18 @@ b_bg() { # <結果のファイル> <関数> [<引数> …] — 並べて走ら�
 b_jobs=0
 
 # N10: kind=skip の鍵ごとに 宣言なし / 新しい鍵 / 打ち間違い と、旧名の行（legacy_value_rule ごとに 2 行か 3 行）
+b_slow_gh() { # <fixture> — gh の代役を使い、owner が gh に上限を掛ける fixture なら 0
+  grep -qF '/bin/gh"' "$1" && ! grep -q "^fx_gh_unbounded='..*'\$" "$1"
+}
 b_skip_worker() { # <名簿の行の番号>
-  local k="${R_KEY[$1]}" rule="${R_RULE[$1]}" m want decl got
-  for m in none new typo lg-plain lg-guard lg0-plain lg1-guard lg-empty; do
-    decl="" want=STOP
+  local k="${R_KEY[$1]}" rule="${R_RULE[$1]}" m want decl got prog
+  for m in none new typo lg-plain lg-guard lg0-plain lg1-guard lg-empty slow slow-new; do
+    decl="" want=STOP prog='fx_run; fx_judge'
     case "$m" in
+      slow | slow-new)
+        b_slow_gh "$FX_DIR/skip/${k}.sh" || continue
+        prog='fx_stall_gh || exit 0; fx_run; fx_judge'
+        [ "$m" = slow ] || { decl="FF_DEV_TOOLKIT_SKIP=${k}"; want=PASS; } ;;
       none) : ;;
       new) decl="FF_DEV_TOOLKIT_SKIP=${k}" want=PASS ;;
       typo) decl="FF_DEV_TOOLKIT_SKIP=${k}-guard" ;;
@@ -680,11 +689,16 @@ b_skip_worker() { # <名簿の行の番号>
       lg1-guard) [ "$rule" = retired-stop ] || continue; decl="$(retired_name "$k" guard)=1" want=PASS ;;
       lg-empty) [ "$rule" = retired-stop ] || continue; decl="$(retired_name "$k")=" ;;
     esac
-    got="$(b_launch "$FX_DIR/skip/${k}.sh" "$B_DIR/skip/${k}.${m}" 'fx_run; fx_judge' ${decl:+"$decl"})"
+    got="$(b_launch "$FX_DIR/skip/${k}.sh" "$B_DIR/skip/${k}.${m}" "$prog" ${decl:+"$decl"})"
+    # 時間切れを見分ける fixture の slow は、別の理由の STOP（gh の照会まで進んでいない回）を合格にしない
+    case "$m:$got" in
+      'slow:STOP 時間切れ'*) : ;;
+      slow:STOP*) ! grep -q 'fx_judge_deny_or_late ' "$FX_DIR/skip/${k}.sh" || got="ERROR 時間切れ以外の理由で止めた（${got}）" ;;
+    esac
     if [ "${got%% *}" = "$want" ]; then printf 'ok\t%s\t%s\n' "$k" "$m"; else printf 'ng\t%s\t%s\t%s\n' "$k" "$m" "期待 ${want}・実際 ${got}"; fi
   done
 }
-b10_bad="" b10_expect=0
+b10_bad="" b10_expect=0 b10_slow=""
 for k in $SKIP_KEYS; do
   i="$(b_row "$k" skip)"
   c="$(b_contract "$FX_DIR/skip/${k}.sh" "${R_OWNER[$i]}")"
@@ -692,12 +706,20 @@ for k in $SKIP_KEYS; do
   if in_set "${k}-guard" "$ALL_KEYS"; then b10_bad="$b10_bad / ${k}: 打ち間違いの鍵 ${k}-guard が名簿にある（表の打ち間違いを組み直す）"; continue; fi
   # 行の数: 宣言なし・新しい鍵・打ち間違いの 3 行 + 旧名の行（retired-stop は 3 行、それ以外は 2 行）
   if [ "${R_RULE[$i]}" = retired-stop ]; then b10_expect=$((b10_expect + 6)); else b10_expect=$((b10_expect + 5)); fi
+  # gh の代役が止まった回の 2 行
+  if b_slow_gh "$FX_DIR/skip/${k}.sh"; then b10_expect=$((b10_expect + 2)); b10_slow="$b10_slow $k"; fi
   b_bg "$B_DIR/res/skip.${k}" b_skip_worker "$i"
 done
 for f in "$FX_DIR"/skip/*.sh; do
   [ -f "$f" ] || continue
   k="${f##*/}" k="${k%.sh}"
   in_set "$k" "$SKIP_KEYS" || b10_bad="$b10_bad / 名簿の kind=skip に無い鍵の fixture: ${f#"$ROOT"/}"
+  # gh の代役を使うのに、止まった回の行も、行を足さない理由（fx_gh_unbounded）も無い fixture
+  if grep -qF '/bin/gh' "$f" && ! b_slow_gh "$f" && ! grep -q "^fx_gh_unbounded='..*'\$" "$f"; then
+    b10_bad="$b10_bad / gh の代役を使う fixture（${k}）に、止まった回の行が無い（代役の書き込み先を \"\$fx_wk/bin/gh\" と書く）"
+  elif [ -z "$b10_slow" ] && grep -qF '/bin/gh' "$f"; then
+    b10_bad="$b10_bad / gh の代役を使う fixture（${k}）があるのに、止まった回の行が 1 件も無い"
+  fi
 done
 
 # N12: SessionStart の L4 宣言の通知（3 行。旧名は鍵から組む）
@@ -825,7 +847,7 @@ b_collect $b10_files
 b_launches=$((b_launches + B_OK))
 [ "$B_OK" -eq "$b10_expect" ] || b10_bad="$b10_bad / 期待どおりの行が ${B_OK} 件（表の行は ${b10_expect} 件）"
 b10_bad="$b10_bad$B_NG"
-if [ -z "$b10_bad" ]; then ok "N10: 振る舞いの表（kind=skip の $(printf '%s\n' $SKIP_KEYS | grep -c .) 鍵 × 宣言なし=止める / 新しい鍵=素通し / 打ち間違い=止める / 旧名=止める（retired-stop の鍵は旧名=素通し・空の値=止める）。計 ${B_OK} 回）"; else bad "N10: 振る舞いの表の違反${b10_bad}"; fi
+if [ -z "$b10_bad" ]; then ok "N10: 振る舞いの表（kind=skip の $(printf '%s\n' $SKIP_KEYS | grep -c .) 鍵 × 宣言なし=止める / 新しい鍵=素通し / 打ち間違い=止める / 旧名=止める（retired-stop の鍵は旧名=素通し・空の値=止める）${b10_slow:+ / gh の代役が止まった回を素通しと読まない（$(printf '%s\n' $b10_slow | grep -c .) 鍵）}。計 ${B_OK} 回）"; else bad "N10: 振る舞いの表の違反${b10_bad}"; fi
 if [ -z "$b12_bad" ]; then
   b12_files=""
   for row in $B12_ROWS; do b12_files="$b12_files $B_DIR/res/notice.${row}"; done

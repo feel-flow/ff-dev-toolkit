@@ -32,6 +32,7 @@
 #
 # 空振り検出: settings.json・4 本すべての起動コマンド定義・jq のどれかが無い checkout は ○ skip（run-all-required: no で許容）、定義の一部・hook 実体・marker の欠落は名指しの赤、stdin を読み切らずに抜けた読み手は残りバイト数で赤（ケース 3c / 7b / 11b。読み手の速さに依らない）。
 # 変異検出: 起動コマンド 4 本から drain を外すと 3c の 8 件、そのうえ git を 0.3 秒遅くしても同じ 8 件、session-start の hook 2 本から外すと 7b / 11b の 4 件、sync-drift の drain をルート解決の早期 exit より下へ動かすと 11b の 1 件が赤（2026-10-22 実測。4 本すべての定義を消した写しは ○ skip）。
+# 変異検出: guard-commit-identity.sh の理由文が `-c` で渡した値にも設定ファイルのパスを示す形（直す前）では、「理由文」の最初に置いた 6 件のうち 4 件が赤（2026-12-25 macOS 実測。Issue `#3408`）。理由文から出どころを読めない回も赤。
 #
 # run-all-required: no — SSOT リポジトリ専用の検査で、.claude/settings.json を持たない配布先 checkout での skip は正当な適用外
 
@@ -962,6 +963,47 @@ commit -m x'
   # 同じ行に繋いだ素の git だけを止める
   gi_case allow "knowledge の書き込み口（finish.sh knowledge-commit commit）は lib 側の停止に任せて通す" 'FF_DEV_TOOLKIT_ROOT="$R" bash "$R/scripts/finish.sh" knowledge-commit commit'
   gi_case deny  "書き込み口の後ろに繋いだ素の git push は止める" 'bash "$R/scripts/finish.sh" knowledge-commit commit && git push origin develop'
+  # 理由文の出どころ（Issue `#3408`）: `-c` で渡した値を設定ファイルの値として案内しない。直し方も出どころに合わせる
+  gi_reason() { # $1: 期待 / $2: ラベル / $3: コマンド / $4: cwd。期待 = name の出どころ:email の出どころ（cmd = コマンドの -c / file = 設定ファイル）
+    local out line got="" unset_line fix
+    out="$(jq -nc --arg c "$3" --arg w "$4" '{tool_name:"Bash",tool_input:{command:$c},cwd:$w}' \
+      | env -u FF_DEV_TOOLKIT_SKIP -u GIT_DIR -u GIT_WORK_TREE GIT_CEILING_DIRECTORIES="$TMP" bash "$GI_HOOK" 2>/dev/null \
+      | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null)" || out=""
+    line="$(printf '%s\n' "$out" | sed -n 's/.*user\.name=[^（]*（\([^）]*\)） \/ user\.email=[^（]*（\([^）]*\)）.*/\1|\2/p' | head -n 1)"
+    for fix in "${line%%|*}" "${line#*|}"; do
+      case "$fix" in
+        *'コマンドの -c'*) got="$got:cmd" ;;
+        file:*) got="$got:file" ;;
+        *) got="$got:?" ;;
+      esac
+    done
+    got="${got#:}"
+    if [ "$got" != "$1" ]; then bad "guard-commit-identity: ${2} — 出どころの期待 ${1} / 実測 ${got}（${line}）"; return; fi
+    # 設定ファイルの合成値を消す案内と「書き手は未特定」は、設定ファイルに合成値がある回にだけ当てはまる
+    if [ "${5:-}" = no-unset ]; then unset_line=0; else unset_line=1; fi
+    case "$unset_line:$out" in
+      1:*'config --local --unset user.name'*'書き手は未特定'*) : ;;
+      1:*) bad "guard-commit-identity: ${2} — 設定ファイルの値を消す案内が無い"; return ;;
+      0:*'--unset'* | 0:*'書き手は未特定'*) bad "guard-commit-identity: ${2} — -c だけが原因なのに設定ファイルの値を消す案内がある"; return ;;
+    esac
+    # $6: 直し方の 1) に出るはずの文言（渡した回だけ見る）
+    case "$out" in
+      *"${6:-}"*) : ;;
+      *) bad "guard-commit-identity: ${2} — 直し方に「${6}」が無い"; return ;;
+    esac
+    ok "guard-commit-identity: ${2}（出どころ ${1}）"
+  }
+  gi_n="$(git -C "$GI_FX" config --get user.name)" gi_e="$(git -C "$GI_FX" config --get user.email)"
+  gi_reason file:file "理由文: 素の commit は設定ファイルを出どころに示す" 'git commit -m x' "$GI_FX"
+  gi_reason cmd:cmd   "理由文: name と email を -c で渡した回はコマンドの -c を示す" "git -c user.name='$gi_n' -c user.email='$gi_e' commit -m x" "$GI_OK" no-unset '設定ファイルの identity は合成値ではない'
+  gi_reason cmd:cmd   "理由文: 設定ファイルも -c も合成値の回は、両方を直させる" "git -c user.name='$gi_n' -c user.email='$gi_e' commit -m x" "$GI_FX" "" 'の合成値も外す'
+  mkdir -p "$TMP/gi-none" && git init -q "$TMP/gi-none" || bad "guard-commit-identity: 名義の無い fixture の初期化に失敗"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    gi_reason cmd:cmd "理由文: 設定ファイルに名義が無い回は、-c を外すだけの案内にしない" "git -c user.name='$gi_n' -c user.email='$gi_e' commit -m x" "$TMP/gi-none" no-unset '外すだけでは commit できない'
+  gi_reason file:cmd  "理由文: 合成 email だけを -c で渡した回は email だけがコマンドの -c" "git -c user.email='$gi_e' commit -m x" "$GI_OK" no-unset
+  gi_reason cmd:file  "理由文: 合成 name だけを -c で渡した回は name だけがコマンドの -c" "git -c user.name='$gi_n' commit -m x" "$GI_OK" no-unset
+  gi_reason cmd:file  "理由文: 実在の name を -c で渡しても設定ファイルの合成 email で止まる回は、消す案内を残す" 'git -c user.name=A commit -m x' "$GI_FX"
+  gi_reason file:file "理由文: 前の区間の -c は後ろの素の commit の出どころにしない" 'git -c user.name=A -c user.email=a@b.c commit -m x; git commit -m y' "$GI_FX"
 fi
 
 echo

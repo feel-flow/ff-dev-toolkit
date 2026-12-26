@@ -18,4 +18,7 @@ EOF
 fx_run() {
   PATH="$fx_wk/bin:$PATH" fx_hook hooks/guard-issue-assign.sh
 }
-fx_judge() { fx_judge_deny; }
+fx_judge() {
+  # 代役の gh は失敗しないので、この通知が出るのは上限（1 回 4 秒）で打ち切られた回だけ
+  fx_judge_deny_or_late tests/lib/issue-assign-scan.sh 'GitHub Issue の担当者照会を完了できないため'
+}

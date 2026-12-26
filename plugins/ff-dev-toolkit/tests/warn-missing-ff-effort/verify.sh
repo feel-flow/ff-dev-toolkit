@@ -76,14 +76,16 @@ REAL_JQ="$(command -v jq)"
 REAL_BASH="$(command -v bash)"
 REAL_CAT="$(command -v cat)"
 REAL_AWK="$(command -v awk)"
+REAL_PERL="$(command -v perl)"
 ln -s "$REAL_JQ" "$BIN/jq"
-# gh が無い PATH は bash・jq・awk（heredoc 除去）・cat（偽の gh が本文を出す）だけで組む。
+# gh が無い PATH は bash・jq・awk（heredoc 除去）・cat（偽の gh が本文を出す）・perl（照会の時間の上限）だけで組む。
 # /usr/bin を足すと、そこに gh を置く環境（apt の gh・GitHub Actions の runner）で gh が見えてしまう。
 for d in "$NOGH" "$MINGH"; do
   ln -s "$REAL_JQ" "$d/jq"
   ln -s "$REAL_BASH" "$d/bash"
   ln -s "$REAL_CAT" "$d/cat"
   ln -s "$REAL_AWK" "$d/awk"
+  ln -s "$REAL_PERL" "$d/perl"
 done
 cat > "$BIN/gh" <<'EOF'
 #!/bin/bash

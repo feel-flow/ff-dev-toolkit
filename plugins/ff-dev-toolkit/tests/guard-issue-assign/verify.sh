@@ -309,13 +309,9 @@ export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://github.
 note_expected empty-login "git switch -c 'feature/${h}9-new'"
 export STUB_GH_USER_OUT='tester'
 
-if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
-  export STUB_GH_SLEEP=5
-  note_expected slow-gh "git switch -c 'feature/${h}12-new'"
-  unset STUB_GH_SLEEP
-else
-  printf '  ○ skip: slow-gh（timeout / gtimeout 不在のため時間切れ境界は未検証）\n'
-fi
+export STUB_GH_SLEEP=5
+note_expected slow-gh "git switch -c 'feature/${h}12-new'"
+unset STUB_GH_SLEEP
 
 note_expected unclosed-quote "git switch -c 'feature/${h}9-new"
 note_expected unresolvable-cd "cd \"\$UNKNOWN_DIR\" && git switch -c 'feature/${h}9-new'"
@@ -324,7 +320,7 @@ note_expected unresolvable-cd "cd \"\$UNKNOWN_DIR\" && git switch -c 'feature/${
 mkdir -p "$tmp/missing-lib/hooks" "$tmp/missing-lib/tests/lib" "$tmp/missing-lib/scripts/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/missing-lib/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$tmp/missing-lib/tests/lib/"
-cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/missing-lib/scripts/lib/"
+cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/bounded-run.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/missing-lib/scripts/lib/"
 note_expected missing-helper "git switch -c 'feature/${h}9-new'" "$tmp/missing-lib/hooks/guard-issue-assign.sh"
 
 # ---- 6. Antigravity bidirectional shim E2E ----------------------------------------------
@@ -443,32 +439,28 @@ PASS=$((PASS + 1))
 printf 'ok note asdd-error\n'
 
 # 3 リポ並列照会（1 slow タイムアウト + 1 未アサイン + 1 アサイン済み -> 10 秒未満で deny）
-if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
-  repo_s="$tmp/repo_s"
-  repo_u="$tmp/repo_u"
-  repo_ok="$tmp/repo_ok"
-  mkdir -p "$repo_s" "$repo_u" "$repo_ok"
-  printf '5\n' > "$repo_s/.stub-sleep"
-  printf '%s\n' '{"state":"OPEN","assignees":[],"url":"https://github.com/o/s/issues/13"}' > "$repo_s/.stub-issue-13"
-  printf '%s\n' '{"state":"OPEN","assignees":[],"url":"https://github.com/o/u/issues/11"}' > "$repo_u/.stub-issue-11"
-  printf '%s\n' '{"state":"OPEN","assignees":[{"login":"tester"}],"url":"https://github.com/o/ok/issues/12"}' > "$repo_ok/.stub-issue-12"
-  t_start="$(date +%s)"
-  deny_expected parallel-3-repos "git -C '$repo_s' switch -c 'feature/${h}13-s'; git -C '$repo_u' switch -c 'feature/${h}11-u'; git -C '$repo_ok' switch -c 'feature/${h}12-ok'"
-  t_end="$(date +%s)"
-  p3_elapsed=$((t_end - t_start))
-  [ "$p3_elapsed" -lt 10 ] || { echo "parallel 3-repo query took ${p3_elapsed}s (>=10s)" >&2; exit 1; }
-  p3_reason="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  case "$p3_reason" in
-    *"Issue ${h}11"*) ;;
-    *) echo "unassigned repo missing in parallel deny: $p3_reason" >&2; exit 1 ;;
-  esac
-  case "$p3_reason" in
-    *"Issue ${h}12"*) echo "assigned repo leaked into parallel deny: $p3_reason" >&2; exit 1 ;;
-  esac
-  PASS=$((PASS + 2))
-else
-  printf '  ○ skip: parallel-3-repos（timeout / gtimeout 不在のため時間切れ境界は未検証）\n'
-fi
+repo_s="$tmp/repo_s"
+repo_u="$tmp/repo_u"
+repo_ok="$tmp/repo_ok"
+mkdir -p "$repo_s" "$repo_u" "$repo_ok"
+printf '5\n' > "$repo_s/.stub-sleep"
+printf '%s\n' '{"state":"OPEN","assignees":[],"url":"https://github.com/o/s/issues/13"}' > "$repo_s/.stub-issue-13"
+printf '%s\n' '{"state":"OPEN","assignees":[],"url":"https://github.com/o/u/issues/11"}' > "$repo_u/.stub-issue-11"
+printf '%s\n' '{"state":"OPEN","assignees":[{"login":"tester"}],"url":"https://github.com/o/ok/issues/12"}' > "$repo_ok/.stub-issue-12"
+t_start="$(date +%s)"
+deny_expected parallel-3-repos "git -C '$repo_s' switch -c 'feature/${h}13-s'; git -C '$repo_u' switch -c 'feature/${h}11-u'; git -C '$repo_ok' switch -c 'feature/${h}12-ok'"
+t_end="$(date +%s)"
+p3_elapsed=$((t_end - t_start))
+[ "$p3_elapsed" -lt 10 ] || { echo "parallel 3-repo query took ${p3_elapsed}s (>=10s)" >&2; exit 1; }
+p3_reason="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$p3_reason" in
+  *"Issue ${h}11"*) ;;
+  *) echo "unassigned repo missing in parallel deny: $p3_reason" >&2; exit 1 ;;
+esac
+case "$p3_reason" in
+  *"Issue ${h}12"*) echo "assigned repo leaked into parallel deny: $p3_reason" >&2; exit 1 ;;
+esac
+PASS=$((PASS + 2))
 
 # ---- 6c. Round-2 review coverage cases -------------------------------------------------
 nl=$'\n'
@@ -508,6 +500,7 @@ deny_expected var-hook-ac3-or "false || GH_USER=\$(gh api user --jq '.login') &&
 . "$ROOT/tests/lib/review-shell-lex.sh"
 . "$ROOT/tests/lib/shell-cwd-track.sh"
 . "$ROOT/scripts/lib/branch-issue.sh"
+. "$ROOT/scripts/lib/bounded-run.sh"
 . "$ROOT/tests/lib/issue-assign-scan.sh"
 
 judge_expect() { # <allow|deny> <label> <cmd> [<cwd>]
@@ -727,7 +720,7 @@ PASS=$((PASS + 2))
 mkdir -p "$tmp/plugin/hooks" "$tmp/plugin/tests/lib" "$tmp/plugin/scripts/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/plugin/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-assign-scan.sh" "$tmp/plugin/tests/lib/"
-cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/plugin/scripts/lib/"
+cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/bounded-run.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/plugin/scripts/lib/"
 printf '\nff_issue_assign_judge() { printf "allow\\n"; return 0; }\n' >> "$tmp/plugin/tests/lib/issue-assign-scan.sh"
 deny_expected real-still "git switch -c 'feature/${h}9-new'"
 run "git switch -c 'feature/${h}9-new'" "$tmp/plugin/hooks/guard-issue-assign.sh"
@@ -743,7 +736,7 @@ printf 'ok mutation\n'
 mkdir -p "$tmp/plugin-novar/hooks" "$tmp/plugin-novar/tests/lib" "$tmp/plugin-novar/scripts/lib"
 cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/plugin-novar/hooks/"
 cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-assign-scan.sh" "$tmp/plugin-novar/tests/lib/"
-cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/plugin-novar/scripts/lib/"
+cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/bounded-run.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/plugin-novar/scripts/lib/"
 printf '\nff_ia_parse_self_var_rhs() { return 1; }\n' >> "$tmp/plugin-novar/tests/lib/issue-assign-scan.sh"
 run "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'" "$tmp/plugin-novar/hooks/guard-issue-assign.sh"
 printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null

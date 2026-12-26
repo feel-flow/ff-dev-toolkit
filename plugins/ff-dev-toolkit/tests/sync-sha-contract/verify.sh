@@ -164,7 +164,7 @@
 # run-all-depends: /.claude/skills/sync-dev-toolkit/SKILL.md
 # run-all-depends: /scripts/sync-dev-toolkit-to-public.sh /scripts/scan-unreachable-repo-refs.sh
 # run-all-depends: /scripts/release-dev-toolkit.sh /scripts/lib/release-*-functions.sh /scripts/lib/release-hook-launch.mjs
-# run-all-depends: /scripts/check-full-gate-reuse.sh /scripts/check-release-required.sh
+# run-all-depends: /scripts/check-full-gate-reuse.sh /scripts/check-release-required.sh /scripts/check-weekly-full-gate.sh
 # run-all-depends: /.claude/hooks/post-merge-dev-toolkit-sync.sh /.claude/hooks/session-start-sync-drift.sh
 # run-all-depends: scripts/lib/commit-identity-functions*.sh scripts/lib/github-input*.sh scripts/lib/abs-path*.sh scripts/lib/stop-block*.sh
 # run-all-depends: /plugins/ff-media-toolkit/scripts/lib/node-bin*.sh
@@ -253,6 +253,7 @@
 # 空振り検出: 同じ取り下げの針（Issue `#3195`）。run-all の stub が runall.red を無視する（木の赤が起きず released まで進む）と木の赤の針が赤（31 pass / 1 fail）、偽 gh が閉じた理由（state_reason）を返さないと読み戻しが rc=2 で取り下げの針が赤（47 pass / 1 fail）。いずれも rc=1。前提（受付中の Issue・承認値・固定した HEAD）を作れない回は bad を出して打ち切る。
 # 変異検出: 取り下げの照会先（Issue `#3195`。直前の 2 行は --handoff-only が 49 pass の時点の記録で、この行が 50 pass / 0 fail・全件 301 pass / 0 fail の実測、2026-12-07 WSL）。scripts/release-dev-toolkit.sh の取り下げで、公開側 clone の origin の設定値が feel-flow/ff-dev-toolkit かを確かめる行を外すと、origin が公開リポジトリでない clone の針だけが赤（49 pass / 1 fail）。同じ木で公開側のタグの確認を外すと 43 pass / 6 fail、偽 gh が閉じた理由を返さない空振りは 48 pass / 1 fail。いずれも rc=1。疑似公開 clone の origin は設定値を公開リポジトリの URL にして insteadOf で疑似 origin へ向け、向かない回は fixture の準備で打ち切る（公開リポジトリへ出ない）。
 # 空振り検出: --github-input 本実行と --update-release-issue の gh 能力確認（Issue `#3184`。--handoff-only の通常対照は 61 pass / 0 fail・rc=0、2026-12-07 macOS 実測）。stage_preflight の gh 能力確認を `--github-input` 全対象外へ戻す（M1: 59 pass / 2 fail）・`--github-input --dry-run` でも無条件に呼ぶ（M2: 60 pass / 1 fail）・`issue_require_live_gh` を省く（M3: 60 pass / 1 fail）、issue_update から gh 確認ブロックを外す（M4: 55 pass / 6 fail）・`issue_lock` の後ろへ移す（M5: 56 pass / 5 fail）・`--github-input --dry-run` でも無条件に呼ぶ（M6: 60 pass / 1 fail）・`gh` 不在 `unavailable` 確認を省く（M7: 60 pass / 1 fail）の 7 変異はいずれも rc=1（SURVIVED 0）。
+# 空振り検出: 週 1 回の通し検査の赤の確認（Issue `#3395`。release-weekly-gate-runtime.sh と順序(7) の針。2026-12-25 macOS / Bash 3.2.57、木の複製へ適用。通しのケースまでの短縮版の runtime は無変異 66 pass / 0 fail）。呼び出しを外す・dry-run だけ外すと runtime と針の両方が赤、in-flight 印の取得の後ろへ移すと針が赤（runtime は緑。止まった回は印を消すので外から見えない）、blocked / unknown で進む・WEEKLY_GATE= の行を見ずに終了コードだけで進む・URL を出さない、はどれも runtime が赤。判定が無出力で 0 を返す回は unavailable（rc=2）へ倒れることをケースで測る。
 # 変異検出: 受付更新経路の期限切れロック自動引き継ぎ・短縮期限 600 秒・同時引き継ぎ排他・担当不変・フック通知転送（Issue `#3269`。--handoff-only の通常対照は 69 pass / 0 fail・rc=0、2026-12-16 macOS / `/bin/bash` 3.2.57 実測、mutation-harness で 8 変異すべて detected・SURVIVED 0・NOT-APPLIED 0）。`scripts/lib/release-issue-functions.sh` で自動引き継ぎを外す（M1: 65 pass / 4 fail）・受付更新の期限短縮を外し 6 時間のままにする（M2: 65 pass / 4 fail）・期限判定を常に期限切れへ倒す（M3: 9 pass / 1 fail）・引き継ぎ出力を消す（M4: 65 pass / 4 fail）・同時引き継ぎの競合敗北で即停止せずリトライさせる（M5: 68 pass / 1 fail）・本実行でも自動引き継ぎを有効にする（M6: 68 pass / 1 fail）、`scripts/lib/release-hook-functions.sh` で引き継ぎ通知の転送を外す（M8: 68 pass / 1 fail）の 7 変異はいずれも rc=1。
 # 空振り検出: 同じ自動引き継ぎの検査（Issue `#3269`）。ロック件名の時刻書式照合を外して不正時刻を通す（M7: 62 pass / 7 fail、rc=1）と fail-closed の針ほかが赤。同時引き継ぎの針は 2 スロットのバリアで同一の期限切れ親 SHA からの同時 push を要求し、片方しか到達しない空振りも赤にする。
 set -euo pipefail
@@ -982,6 +983,13 @@ assert_order "$RP_GH" "$(release_exact_line_of '  acquire_in_flight')" "順序(7
   "順序(7): gh の能力確認が in-flight 印の取得より後ろ — 古い gh で印を取ってから止まる退行"
 assert_order "$RP_GH" "$(release_exact_line_of '  issue_begin')" "順序(7): gh の能力確認が release Issue の読み取りより前" \
   "順序(7): gh の能力確認が release Issue の読み取りより後ろ — 古い gh が一覧の読み取りで gh を名指しせずに止まる退行"
+# 週 1 回の通し検査の赤（ADR-106 決定 6）は、in-flight 印・検査・外向き操作（前の回が push し損ねたコミットの push を
+# 含む）より前に確かめる。呼び出しは preflight 段の 1 行だけ（止まる・進むの挙動は release-weekly-gate-runtime が測る）
+RP_WEEKLY="$(release_exact_line_of '    weekly_full_gate')"
+assert_order "$RP_GH" "$RP_WEEKLY" "順序(7): 週 1 回の通し検査の赤の確認が gh の能力確認より後にある" \
+  "順序(7): 週 1 回の通し検査の赤の確認が無いか、gh の能力確認より前にある"
+assert_order "$RP_WEEKLY" "$(release_exact_line_of '  acquire_in_flight')" "順序(7): 週 1 回の通し検査の赤の確認が in-flight 印の取得より前" \
+  "順序(7): 週 1 回の通し検査の赤の確認が無いか、in-flight 印の取得より後ろ — 赤のまま公開の処理を始める退行"
 # --update-release-issue（issue_update）は preflight を通らないため、issue_init_file の直後・issue_private / issue_lock より前で
 # gh の存在（不在は unavailable / rc=2）と能力を確かめる（dry-run かつ --github-input だけ対象外。Issue `#3184`）。関数内だけに絞って行番号を採る
 ISSUE_LIB="$(dirname "$RELEASE_SCRIPT")/lib/release-issue-functions.sh"

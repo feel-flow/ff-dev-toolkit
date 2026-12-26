@@ -24,7 +24,8 @@ fx_setup() {
 fx_run() { fx_gh_dir="$fx_wk" PATH="$fx_wk/bin:$PATH" fx_hook hooks/guard-merge-closing-keyword.sh; }
 fx_judge() {
   local fx_j fx_n
-  fx_j="$(fx_judge_deny)"
+  fx_j="$(fx_judge_deny_or_late hooks/guard-merge-closing-keyword.sh \
+    '秒の上限までに終わらなかったため検査を省略しました' 'を使い切ったため、以後のmergeは未検査です')"
   fx_n="$(fx_lines "$fx_wk/calls")"
   case "$fx_j" in
     PASS*) [ "$fx_n" -eq 0 ] || { echo "ERROR 素通しなのに gh を ${fx_n} 回呼んだ"; return 0; } ;;

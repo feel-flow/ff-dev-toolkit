@@ -11,6 +11,7 @@
 # run-all-depends: /scripts/release-dev-toolkit.sh /scripts/check-release-required.sh /scripts/check-dev-toolkit-sync-drift.sh /scripts/check-weekly-run-all-health.sh
 # run-all-depends: /scripts/sync-dev-toolkit-to-public.sh /scripts/scan-unreachable-repo-refs.sh /scripts/materialize-dev-toolkit-changelog.sh
 # run-all-depends: /scripts/lib/ scripts/lib/
+# run-all-not-depends: /scripts/check-weekly-full-gate.sh fixture に書く代役の名前（判定の検査は weekly-health-contract が持つ）
 # run-all-depends: /plugins/ff-media-toolkit/scripts/lib/node-bin*.sh tests/lib/git-fixture*.sh
 # run-all-depends: /oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml
 # run-all-not-depends: .claude-plugin/plugin.json 公開 Git root の判定にだけ読む（私有リポジトリでは toplevel が一致せず結果に効かない。検査用の plugin.json は fixture に書く）

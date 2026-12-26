@@ -332,6 +332,45 @@ else
 fi
 rm -f "$_c54_fx/repo/tests/sleep-par.sh" "$_c54_fx/par-child.pid" "$_c54_fx/par.log"
 
+# 54-K: 上限で止めた suite の回し直し中も、54-J と同じく TERM で suite ごとすぐに止まる（Issue `#3386`）。
+# trap が suite の終了まで遅れる実装でも rc は 143 なので、回し直した suite が完走した印（end）でも見る。
+cat > "$_c54_fx/repo/tests/sleep-rerun.sh" <<'SLRERUN'
+#!/usr/bin/env bash
+log="${0%.sh}.log"
+echo "$$" >> "$log"
+if [ "$(grep -c . "$log")" = 1 ]; then sleep 15; else sleep 4; fi
+echo end >> "$log"
+SLRERUN
+chmod +x "$_c54_fx/repo/tests/sleep-rerun.sh"
+_c54_log="$_c54_fx/repo/tests/sleep-rerun.log"
+rm -f "$_c54_log"
+sed 's/^SUITE_DEFAULT_SECONDS=1800$/SUITE_DEFAULT_SECONDS=6/' "$_c54_runner" > "$_c54_fx/repo/tests/run-all-short.sh"
+env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED \
+  -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_POLL_INTERVAL \
+  FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_JOBS=2 FF_GATE_RECORD_FILE="$_c54_rec" FF_RUN_ALL_WAIT_DIR="$_c54_fx/wait" \
+  FF_RUN_ALL_ELAPSED_RECORD="$_c54_fx/elapsed" \
+  C54_GRAPH="clean" C54_REAL_PS="$_c54_real_ps" PATH="$_c54_fx/bin:$PATH" \
+  bash "$_c54_fx/repo/tests/run-all-short.sh" "$_c54_fx/repo/tests/sleep-rerun.sh" \
+  "$_c54_fx/repo/tests/other-probe/verify.sh" > /dev/null 2>&1 &
+_c54_par_pid=$!
+_c54_w=0
+_c54_cpid=""
+while [ "$_c54_w" -lt 150 ] && [ -z "$_c54_cpid" ]; do
+  sleep 0.1
+  _c54_cpid="$(sed -n 2p "$_c54_log" 2>/dev/null || true)"
+  _c54_w=$((_c54_w + 1))
+done
+kill -TERM "$_c54_par_pid" 2>/dev/null || true
+if wait "$_c54_par_pid" 2>/dev/null; then _c54_par_rc=0; else _c54_par_rc=$?; fi
+if [ -n "$_c54_cpid" ] && [ "$_c54_par_rc" -eq 143 ] && ! kill -0 "$_c54_cpid" 2>/dev/null \
+  && ! grep -q '^end$' "$_c54_log"; then
+  ok "54-K: 回し直し中の TERM でも、suite（PID ${_c54_cpid}）の終了を待たずに止まる"
+else
+  bad "54-K: 回し直し中の TERM ですぐに止まらない（rc=${_c54_par_rc}、記録: $(tr '\n' ' ' < "$_c54_log" 2>/dev/null)）"
+  if [ -n "$_c54_cpid" ]; then kill -KILL "$_c54_cpid" 2>/dev/null || true; fi
+fi
+rm -f "$_c54_fx/repo/tests/sleep-rerun.sh" "$_c54_log" "$_c54_fx/repo/tests/run-all-short.sh"
+
 awk '
   /^  ff_startup_stop_if_concurrent$/ { print "  :"; next }
   { print }

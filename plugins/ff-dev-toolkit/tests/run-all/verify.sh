@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# 空振り検出: case 62（Issue `#3388`、cases/security-notice.sh）は対照 66/0。知らせの呼び出しを消す・名指しの回でも出す・gh の子だけを止めて孫を残す・上限を掛けない・fork の PR を除かない・PR を読めない回に既定ブランチとの差分で黙る・ローカルのパスの remote でも問い合わせる・読めない回を黙る・古い記録を「ありません」と出す・記録が最新でも出す・知らせたら止める・detached の回で探さない・比較元を同じ名前のタグで代える・PR を探す前に既定ブランチとの差分で抜ける・記録を判定できない回を黙る・PR が 2 件でも先頭だけで決める・代替レビューの記録を認めない・push していないコミットがある回で探さない・コマンド置換で待つ、の 19 変異がすべて赤（2026-12-25 macOS / bash 3.2 実測）。一時リポジトリを用意できない回と、上限秒の差し替え箇所が 1 か所でない回も赤。
+# 空振り検出: case 63（Issue `#3389`、cases/early-fail.sh）は対照 24/0、case 61 は追加分を含めて 87/0。赤を知らせる行を出さない変異で 63-B の 4 件と 61-K の 2 件、緑でも出す 3 件、本文を出す時点まで遅らせる 2 件、登録順の先頭だけを wait する元の条件へ戻す 1 件（同時実行数が suite 数以上の回）、最初の赤で残りを起動しない 4 件、log= の先を違える 2 件、名簿を並べ替えに使わない 2 件、名簿の中を前回の秒の順にする 2 件、鮮度検査より先に起動する 1 件、選ばれていない検査を足す 3 件、名簿に未登録の名前を載せる 1 件、鮮度検査の名前を載せる 10 件、名簿を空にする 2 件が赤。1 回目の 124 でも出す変異は 61-B・61-J の 2 件、回し直しで決まった赤で出さない変異は 61-K の 1 件、case 30 の正規化から early-fail: を外す変異は case 30 の 2 件と 63-B の 2 件が赤。登録行をコメントアウトした写しでは 63-0 が赤。GIT_DIR か GIT_INDEX_FILE を使い捨てのリポジトリへ向けた回は 24 件とも合格し、そのリポジトリの HEAD・index・refs・config は変わらない（読み込み時に git-fixture.sh がそれらを消す。その読み込みを外した写しでは赤になり、準備の git が自分で消すので外側は変わらない）（2026-12-25 macOS / bash 3.2）。
+# 空振り検出: case 61 の回し直し（Issue `#3386`）は対照 79/0。回し直しを呼ばない変異（並列 20 件・逐次 23 件）、2 回目の超過も保留する 9 件、上限以外の赤も回し直す 6 件、1 回目の経過秒 3 件・CPU 時間 2 件・途中のマーカー 2 件を数える、1 回目の終了コードを消さない 7 件、ほかの終了を待たない 7 件、並行に回し直す 1 件、全 suite を起動し直す 12 件、上限を掛けない 13 件、標準入力を閉じない 2 件、記録を書いた後に回し直す・記録を常に上書きする・常に据え置く 各 1 件、1 回目も失敗に数える 12 件、サマリーに残さない 6 件、該当が無い回も行を出す 4 件が赤。並列でも逐次経路で回し直す変異（TERM が suite の終了まで効かない）は case 54-K の 1 件が赤（2026-12-24 macOS / bash 3.2）。
 # 空振り検出: case 61-I は外側だけを打ち切る。内側の監視親に停止を伝えない版では内側の親・子・孫の 3 件が赤（2026-12-17 macOS）。
 # 空振り検出: case 61 は親・子・孫の PID が未記録なら赤。監視親が直接の子だけを止める変異では逐次・並列とも子と孫が残り 61-F が 4 件赤（対照 25 件 pass、2026-12-17 macOS）。
 # 空振り検出: case 39-J（Issue `#3211`、未追跡ファイルの除外 FF_GATE_RECORD_IGNORE_UNTRACKED、cases/startup-guards.sh）は対照 1216/0。起動ガードが記録器へ問い合わせない変異で 10 件（39-J1 の実行・件数・パス・記録、39-J2 の一覧）、終了時の再評価が除外を見ない変異で 1 件（39-J1 の「走行中に汚れた」）、clean な木でパターンを検査しない変異で 3 件（39-J4）が赤（2026-12-08 macOS / bash 3.2 / git 2.49 実測、各変異の bash 構文 rc 0）。
@@ -683,6 +686,10 @@ expect_rc() {
 # 全件モードの用途の注意（run-all.sh。Issue `#3004`）の行頭。fast-mode.sh（case 18・26）と
 # changed-selection.sh（47-N）が出る回・出ない回を縛る。
 FULL_NOTICE_HEAD='ℹ️  FF_RUN_ALL_FULL=1 の全件実行はリリース・公開同期の前に回すものです'
+# 多くの case が一時リポジトリへ init・commit する。GIT_DIR などが export された環境（git hook の中など）
+# では呼び出し元のリポジトリへ書くので、読み込みと同時にそれらを消す。
+# shellcheck source=../lib/git-fixture.sh
+. "$TESTS_DIR/lib/git-fixture.sh"
 # shellcheck source=../lib/suite-cases.sh
 . "$TESTS_DIR/lib/suite-cases.sh"
 suite_cases_source "$SCRIPT_DIR/cases" accounting.sh
@@ -699,6 +706,8 @@ suite_cases_source "$SCRIPT_DIR/cases" elapsed-and-selection.sh
 suite_cases_source "$SCRIPT_DIR/cases" execution-contracts.sh
 suite_cases_source "$SCRIPT_DIR/cases" malloc-env-isolation.sh
 suite_cases_source "$SCRIPT_DIR/cases" suite-timeout.sh
+suite_cases_source "$SCRIPT_DIR/cases" security-notice.sh
+suite_cases_source "$SCRIPT_DIR/cases" early-fail.sh
 # 残りの cases は上のファイルから同じ関数で読む（case 47・53・56・58）。
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
 

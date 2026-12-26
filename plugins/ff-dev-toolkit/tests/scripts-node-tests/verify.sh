@@ -3,9 +3,9 @@
 # 空振り検出: 写しの木（当時の 3 本を 1 件ずつの合成テストに置き換えた root）で測った（2026-11-09 macOS / Bash 3.2.57 / Node 26.13.0）: 1 本を消す・名前だけ変える（.spec.mjs）・ディレクトリに置き換えるはいずれも N1 で rc 1、node を PATH から外すと N0 で rc 1、test() を 0 件にする・0 バイトにする・集計前に process.exit(0) するはいずれも node 自体は tests=1 / rc 0 を返すが N4 で rc 1（N4 を無効化した写しでは同じ 0 件ファイルが rc 0 の緑に倒れる）、失敗 1 件は N2・N3、skip 1 件と失敗する todo 1 件は N3、構文エラーは N2・N4、reporter を tap に変えた写しは集計行が読めず 3 本とも N3 で rc 1。対照（合成 3 本）と FORCE_COLOR=1 を渡した回は rc 0。ff-ad-checker の契約テストを消す・空にする・1 件失敗させた回も、それぞれ N1・N4・N2 と N3 で rc 1（2026-12-24 macOS 実測）。
 #
 # 背景: 3 本（ff-work-toolkit の配布物・ff-privacy-check の SSOT と公開同期の契約・
-# ff-privacy-check / ff-work-toolkit のリリーススクリプト）は、開発元の手動起動ワークフロー
-# （.github/workflows/weekly-run-all.yml）の独立 step でだけ動いていた。定期実行は ADR-086 で
-# やめたので、run-all の suite へ移し、全件ゲート（公開同期の gate 段は毎回全件）で回す。
+# ff-privacy-check / ff-work-toolkit のリリーススクリプト）は、以前は開発元のワークフロー
+# （.github/workflows/weekly-run-all.yml）の独立 step でだけ動いていた。今は run-all の suite なので、
+# 全件ゲート（公開同期の gate 段は毎回全件）と、同じワークフローの週 1 回の通しの両方で回る。
 # ff-ad-checker（社内向け。公開同期の対象外）の契約テストは、Issue `#3329` で加えた。
 #
 # 検査（1 本ずつ別の node プロセスで、`node --test --test-reporter=spec` を開発元の root から起動する）:

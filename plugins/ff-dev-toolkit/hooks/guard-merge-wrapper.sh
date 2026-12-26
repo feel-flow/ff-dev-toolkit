@@ -167,6 +167,7 @@ fi
 root_dir="${BASH_SOURCE[0]%/*}/.."
 for helper in \
   "$root_dir/scripts/lib/wsl-notice.sh" \
+  "$root_dir/scripts/lib/bounded-run.sh" \
   "$root_dir/tests/lib/review-shell-lex.sh" \
   "$root_dir/tests/lib/shell-cwd-track.sh" \
   "$root_dir/tests/lib/merge-wrapper-scan.sh"; do
@@ -175,7 +176,7 @@ for helper in \
     note "判定ヘルパを読めないため、マージラッパー宣言を照会せずに通しました。"
   fi
 done
-for fn in ff_host_is_msys ff_lex_code ff_lex_segments ff_lex_tokens ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_cwd_var ff_merge_wrapper_judge; do
+for fn in ff_host_is_msys ff_run_bounded ff_lex_code ff_lex_segments ff_lex_tokens ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_cwd_var ff_merge_wrapper_judge; do
   [ "$(type -t "$fn")" = function ] || note "判定関数が無いため、マージラッパー宣言を照会せずに通しました。"
 done
 

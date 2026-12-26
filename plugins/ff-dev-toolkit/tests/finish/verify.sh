@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 赤の検査だけを回し直した記録の報告（Issue `#3394`、D1r / D3r）。finish-precheck.sh の FRESH_REPORT への検査名の追記を no-op にする単独変異で、一致の D1r と変更ベースの D3r だけが赤（鮮度の節だけを切り出して実測。2026-12-25 macOS / bash 3.2）。
 # 空振り検出: 行単位のルータへ渡せないパスの判定不能（Issue `#3300`、security-record-cases.sh の R12e / R12f / 対照 R12g）。対照は 711/0。scripts/lib/finish-precheck-security-record.sh の ff_security_diff から CR の判定を外すと R12e だけ、LF の判定を外すと R12f だけが赤（いずれも 710/1）、CR の判定を Git for Windows の bash が置換の本文で CR を落とした形（`*"$cr"*` → `**`）に変えると R12g を含む赤 301 行（C1 / C4 ほか git の差分を読む全ケース）。CR・LF のパスは mktree と commit-tree でコミットだけを作るので作業ツリーへ書き出さない（2026-12-20 WSL Ubuntu の bash で実測）。
 # 空振り検出: R6c は差分取得不能でも理由だけの行がある場合を blocked、R7 は API 0 件でも Git の対象パスを検出。R10 は比較元欠落・旧 HEAD・矛盾が両入口で rc 1、マージコマンドなしと実測。
 # 空振り検出: Refs だけの PR の既定の件名・本文の組み立て（Issue `#3225`、F1 / F1b / F3 / F6a〜F6g、T10 / RE6 は抵触の無いコミット件名で明示要求の先着停止を保つ、対照 685/0）。finish-precheck.sh の単独変異 8 種は、組み立て全体を if false に外す 680/5（F1 / F1b / F6b / F6e / F6f）、Closes 群が空の条件を外す 683/2（U1n / F6c）、conflict-commit の条件を外す 682/3（T10 / F6a / RE6）、Refs 行の絞り込みを外す 684/1（F6e）、squash の条件を外す 684/1（F6d）、散文の closing keyword の条件を外す 684/1（F6g）、PR タイトル空・Refs 行 0 件の除外を外す 684/1（F6f。空タイトルで既定値へ倒れ rc 0）、既定値の 2b 抵触の停止理由を明示時と同じ文へ戻す 684/1（F6b）で全件赤（SURVIVED 0、2026-12-14 Linux 実測、GNU bash 5.2.37 / gawk 5.2.1、全変異の bash 構文 rc 0）。針が当たらない入力（PR タイトルが空）は F6f で既定値を組み立てず MERGE_MESSAGE_GATE=required で止まることを実測した。
@@ -1608,6 +1609,17 @@ else
   bad "D1b: 大きな PR 本文の fixture を作れていない（${pr_bytes:-0} バイト。この検査は何も測っていない）"
 fi
 cp "$TMP/pr-saved.json" "$TMP/pr.json"
+# D1r: 赤の検査だけを回し直して合格にした記録（Issue `#3394`）は、通しの合格と同じ rc 0 で、検査の名前を報告に残す
+record fail
+record partial --suites "alpha beta" --rerun-suites beta
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && has_line "$OUT" "FRESH_STATUS=0" && has_line "$OUT" "PRECHECK=ready" \
+  && has_text "$OUT" "FRESH_REPORT=✅ 一致（tests/run-all.sh / モード fast" \
+  && has_text "$OUT" "） — 1 回だけ回し直して合格: beta"; then
+  ok "D1r: 赤だけを回し直した合格は一致として通し、回し直した検査の名前を鮮度の報告に出す"
+else
+  bad "D1r: 赤だけを回し直した合格の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
+fi
 # D1i / D1j: 汚れの判定から未追跡ファイルを除外した記録（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211` の AC4）。
 # 一致（rc 0）でも判定不能（rc 2）でも、除外したパターンとパスを FRESH_REPORT に載せる。
 record_ign() { # <status> [extra args]
@@ -1720,6 +1732,15 @@ if has_line "$OUT" "RERUN_REASON=導入先の判定で差分を覆っている�
   ok "D3b2: 印を受理した理由の除外は「実行基盤の契約面の変更時」に限る（文書契約面を除外に含めない）"
 else
   bad "D3b2: 印を受理した理由の文言が違う: ${OUT}"
+fi
+# D3r: 変更ベースの回で赤だけを回し直した合格も、1 回で通った回と同じ rc 0 で、検査の名前を報告に残す
+record partial --mode changed --suites "alpha beta" --covers-diff "$BASE_OID" --rerun-suites beta
+run_finish "$WORK" precheck 7
+if [ "$RC" -eq 0 ] && has_line "$OUT" "FRESH_STATUS=2" && has_line "$OUT" "RERUN_FULL_GATE=no" && has_line "$OUT" "PRECHECK=ready" \
+  && has_text "$OUT" " — 1 回だけ回し直して合格: beta"; then
+  ok "D3r: 変更ベースの回し直しも回し直さずに通し、回し直した検査の名前を鮮度の報告に出す"
+else
+  bad "D3r: 変更ベースの回し直しの扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 record partial --suites alpha --covers-diff "$HEAD_OID"
 run_finish "$WORK" precheck 7

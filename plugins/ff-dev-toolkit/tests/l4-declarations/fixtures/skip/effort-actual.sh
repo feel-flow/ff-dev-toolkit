@@ -23,4 +23,4 @@ fx_setup() {
   fx_bash_input 'gh pr merge 42 --squash' "$fx_wk" > "$fx_wk/in.json"
 }
 fx_run() { fx_stub_dir="$fx_wk/stub" PATH="$fx_wk/bin:$PATH" fx_hook hooks/guard-effort-actual.sh; }
-fx_judge() { fx_judge_deny; }
+fx_judge() { fx_judge_deny_or_late hooks/guard-effort-actual.sh 'gh の応答が時間の上限（1 回 '; }

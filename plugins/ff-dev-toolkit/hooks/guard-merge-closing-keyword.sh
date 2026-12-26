@@ -4,7 +4,8 @@
 # comments, and the same words inside one argument stay allowed. Queue, delayed auto merge, fetch failure, and missing
 # tools still pass with a reason.
 # gh's server preview is a snapshot, not an atomic guarantee of the future message.
-# Perl is optional: without it bounded gh calls cannot run, so inspection is reported skipped.
+# gh runs through scripts/lib/bounded-run.sh (perl, else timeout / gtimeout). With none of them gh is not started,
+# and inspection is reported skipped.
 # Each gh call has 1 second (the shared 5-second window never cuts the four 1-second calls); at most 4 calls leave time for bounded
 # parsing in the 10-second child. On MSYS / Cygwin (Windows Git Bash) gh alone takes about 0.9 s and the
 # whole hook about 8.5 s, so a call gets 3 seconds, all calls share 8 seconds, and run-bash-hooks.sh
@@ -281,12 +282,12 @@ if [ "${#cmd}" -gt $((MC_COMMAND_KIB * 1024)) ]; then
 fi
 case "$cmd" in *$'\001'*) mc_note '内部区切りを含むshell値のため検査を省略しました。'; mc_finish ;; esac
 plugin_root="${BASH_SOURCE[0]%/*}/.."
-for helper in "$plugin_root/tests/lib/review-shell-lex.sh" "$plugin_root/scripts/lib/merge-message.sh" "$plugin_root/scripts/lib/abs-path.sh"; do
+for helper in "$plugin_root/tests/lib/review-shell-lex.sh" "$plugin_root/scripts/lib/merge-message.sh" "$plugin_root/scripts/lib/abs-path.sh" "$plugin_root/scripts/lib/bounded-run.sh"; do
   if [ ! -r "$helper" ] || [ ! -s "$helper" ] || ! . "$helper"; then
     mc_note '判定helperを読めないため検査を省略しました。'; mc_finish
   fi
 done
-for fn in ff_lex_code ff_lex_tokens ff_lex_segments ff_merge_issue_sets ff_merge_quote ff_merge_emit ff_merge_surface ff_path_is_absolute; do
+for fn in ff_lex_code ff_lex_tokens ff_lex_segments ff_merge_issue_sets ff_merge_quote ff_merge_emit ff_merge_surface ff_path_is_absolute ff_run_bounded; do
   [ "$(type -t "$fn")" = function ] || { mc_note '判定helperの関数が無いため検査を省略しました。'; mc_finish; }
 done
 # Variable-returning wrapper (MC_LITERAL). A word made only of [A-Za-z0-9_./:=@%+,-] has no quoting,
@@ -349,10 +350,16 @@ mc_gh() { # response stays in a variable; a failed/partial response is never ins
   if [ "$left" -lt 1 ]; then mc_note "gh照会の時間枠（最初の照会から${MC_GH_BUDGET}秒）を使い切ったため、以後のmergeは未検査です。"; return 2; fi
   [ "$left" -ge "$alarm" ] || alarm="$left"
   MC_GH_CALLS=$((MC_GH_CALLS + 1))
-  MC_RESPONSE="$(CDPATH='' cd -- "$cwd" 2>/dev/null && perl -e 'alarm shift @ARGV; exec @ARGV; exit 127' "$alarm" gh "$@" 2>/dev/null)"
+  MC_RESPONSE="$(CDPATH='' cd -- "$cwd" 2>/dev/null && ff_run_bounded "$alarm" gh "$@" 2>/dev/null)"
   local rc=$?
-  [ "$rc" -ne 142 ] || MC_GH_CUT=$((MC_GH_CUT + alarm))
-  if [ "$rc" -ne 0 ]; then mc_note "gh照会が失敗/${alarm}秒上限となったため検査を省略しました（rc=${rc}）。"; return 2; fi
+  if [ "$rc" -eq 142 ]; then
+    MC_GH_CUT=$((MC_GH_CUT + alarm))
+    mc_note "gh照会が${alarm}秒の上限までに終わらなかったため検査を省略しました（rc=142）。"; return 2
+  fi
+  if [ "$rc" -eq 127 ]; then
+    mc_note '時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため検査を省略しました。'; return 2
+  fi
+  [ "$rc" -eq 0 ] || { mc_note "gh照会が失敗したため検査を省略しました（rc=${rc}）。"; return 2; }
   [ -n "$MC_RESPONSE" ] || { mc_note 'gh応答が空のため検査を省略しました。'; return 2; }
   [ "${#MC_RESPONSE}" -le 65536 ] || { mc_note 'gh応答が64KiB上限を超えるため未検査です。finish.sh precheckで確認してください。'; return 2; }
 }
@@ -747,7 +754,7 @@ mc_inspect() {
     body="$(cat "$body_file"; rc=$?; printf X; exit "$rc")" || { mc_note 'body-file読取失敗のため検査を省略しました。'; return; }
     body="${body%X}"; have_body=1
   fi
-  for dep in gh perl; do command -v "$dep" >/dev/null 2>&1 || { mc_note "$dep が無いため検査を省略しました。"; return; }; done
+  command -v gh >/dev/null 2>&1 || { mc_note 'gh が無いため検査を省略しました。'; return; }
   local args=(pr view)
   [ -z "$selector" ] || args[${#args[@]}]="$selector"
   [ -z "$repo_arg" ] || args+=(--repo "$repo_arg")

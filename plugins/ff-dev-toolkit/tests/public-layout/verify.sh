@@ -32,7 +32,7 @@
 # 公開 suite セット 1 周は全件ゲートとほぼ同じ規模（macOS 実測で単体約 19 分・全件ゲート内の並列実行で約 36 分）なので、
 # run-all の既定・全件モードのどちらでも回さない（全件ゲートが倍になる）。明示起動するのは公開同期の
 # 直前 1 回だけ — scripts/release-dev-toolkit.sh の gate 段が run-all の緑の後に呼ぶ。
-# CI（GITHUB_ACTIONS=true）でも skip する — SSOT 側 CI（手動起動だけの weekly-run-all.yml。ADR-086）の run-all step は
+# CI（GITHUB_ACTIONS=true）でも skip する — SSOT 側 CI（weekly-run-all.yml）の run-all step は
 # 上限 90 分で、全件（手動実行の job 全体で約 38 分。2026-11-04 実測）に本 suite を足すと予算を圧迫する。Linux（GNU coreutils）固有の差は、公開側の
 # 週次 CI が引き続き拾う（本 suite は macOS の開発ツリーで回る限り、その型は検出できない）。
 #
@@ -65,7 +65,7 @@ if [[ "${FF_RUN_PUBLIC_LAYOUT:-}" != "1" && -z "${FF_PUBLIC_LAYOUT_SUITES:-}" ]]
   exit 0
 fi
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
-  echo "○ skip: CI では回しません（本 suite の検査は1件も実行されていません。手動起動の run-all step の上限 90 分に対し、全件 + 本 suite は予算を圧迫するため。公開単体の検査は公開側の週次 CI が担う）"
+  echo "○ skip: CI では回しません（本 suite の検査は1件も実行されていません。SSOT 側 CI の run-all step の上限 90 分に対し、全件 + 本 suite は予算を圧迫するため。公開単体の検査は公開側の週次 CI が担う）"
   exit 0
 fi
 
@@ -150,7 +150,7 @@ if [[ -n "${FF_PUBLIC_LAYOUT_SUITES:-}" ]]; then
   done
   echo "public-layout: 合成配置で ${#suites[@]} suite を回します（FF_PUBLIC_LAYOUT_SUITES）"
   public_rc=0
-  env -u FF_RUN_ALL_FULL -u FF_RUN_ALL_FAST -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_DIR -u FF_RUN_ALL_WAIT_POLL_INTERVAL FF_DEV_TOOLKIT_STATE_DIR="$WORK/state" bash tests/run-all.sh "${suites[@]}" || public_rc=$?
+  env -u FF_RUN_ALL_FULL -u FF_RUN_ALL_FAST -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_DIR -u FF_RUN_ALL_WAIT_POLL_INTERVAL -u FF_RUN_ALL_RERUN_RED FF_DEV_TOOLKIT_STATE_DIR="$WORK/state" bash tests/run-all.sh "${suites[@]}" || public_rc=$?
   if [[ "$public_rc" -eq 2 ]]; then
     echo "✗ 判定不能: public-layout: 並走中の全件ゲート（またはプロセス一覧取得不能）により合成配置の run-all.sh が rc=2 で停止しました" >&2
     exit 2
@@ -179,7 +179,7 @@ else
   # （GITHUB_ACTIONS は設定しない — 中の suite が CI 用の挙動へ切り替わるため）
   : > "$WORK/step-summary.md"
   public_rc=0
-  env -u FF_RUN_ALL_FULL -u FF_RUN_ALL_FAST -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_DIR -u FF_RUN_ALL_WAIT_POLL_INTERVAL RUNNER_TEMP="$WORK" \
+  env -u FF_RUN_ALL_FULL -u FF_RUN_ALL_FAST -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_DIR -u FF_RUN_ALL_WAIT_POLL_INTERVAL -u FF_RUN_ALL_RERUN_RED RUNNER_TEMP="$WORK" \
     GITHUB_STEP_SUMMARY="$WORK/step-summary.md" \
     FF_PUBLIC_LAYOUT_ALLOWED_SKIP_SUITES="$ff_public_layout_resident_allowed" \
     bash -eo pipefail "$WORK/run-public.sh" || public_rc=$?

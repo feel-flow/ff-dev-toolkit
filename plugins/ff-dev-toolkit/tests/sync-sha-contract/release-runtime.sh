@@ -34,6 +34,7 @@ for need in "$REPO_ROOT/scripts/lib/release-in-flight-functions.sh" "$REPO_ROOT/
   "$REPO_ROOT/scripts/lib/release-partial-write-functions.sh" "$REPO_ROOT/scripts/lib/release-prepare-functions.sh" \
   "$REPO_ROOT/scripts/lib/release-publish-functions.sh" \
   "$SCRIPT_DIR/release-gate-mode-runtime.sh" "$SCRIPT_DIR/../lib/shared-changelog-judge.sh" \
+  "$SCRIPT_DIR/release-weekly-gate-runtime.sh" "$REPO_ROOT/scripts/check-weekly-full-gate.sh" \
   "$REPO_ROOT/plugins/ff-dev-toolkit/scripts/lib/commit-identity-functions.sh" \
   "$REPO_ROOT/plugins/ff-dev-toolkit/scripts/lib/stop-block.sh"; do
   [[ -f "$need" ]] || { echo "✗ オーケストレータの依存 lib がありません: $need" >&2; exit 1; }
@@ -103,6 +104,8 @@ write_stub() { # $1=path（中身は stdin）
 . "$SCRIPT_DIR/release-environment-runtime.sh"
 # shellcheck source=release-gate-mode-runtime.sh
 . "$SCRIPT_DIR/release-gate-mode-runtime.sh"
+# shellcheck source=release-weekly-gate-runtime.sh
+. "$SCRIPT_DIR/release-weekly-gate-runtime.sh"
 
 # gh: Release 一覧・作成・最新・公開時刻と、同期提案 hook の PR 照会だけを受ける。想定外は大声で落ちる。
 # preflight の能力確認（gh api --help / gh --version。Issue `#3177`）も受ける。既定の help の行は実 gh 2.106.1 の
@@ -133,6 +136,17 @@ if [[ "$*" == "api --help" ]]; then
   exit 0
 fi
 if [[ "$*" == --version ]]; then printf '%s\n' 'gh version 2.45.0 (fixture)'; exit 0; fi
+# 週 1 回の通し検査の判定（実物）の照会。release-weekly-gate-runtime.sh が台帳を置いた間だけ答える
+if [[ "$1 $2" == "api --hostname" && -d "$RELEASE_RT_STATE/weekly" ]]; then
+  for route in "$@"; do :; done
+  case "$route" in
+    */actions/workflows/weekly-run-all.yml/runs\?event=schedule*) cat "$RELEASE_RT_STATE/weekly/runs.json"; exit ;;
+    */issues\?state=open*) cat "$RELEASE_RT_STATE/weekly/issues-open.json"; exit ;;
+    */issues\?state=all*) cat "$RELEASE_RT_STATE/weekly/issues-all.json"; exit ;;
+    repos/*/*/*) ;;
+    repos/*/*) printf '%s\n' '{"default_branch":"develop"}'; exit ;;
+  esac
+fi
 case "$1 $2" in
   "api --paginate") cat "$RELEASE_RT_STATE/releases" 2>/dev/null; exit 0 ;;
   "release create")
@@ -236,6 +250,14 @@ echo called >>"$RELEASE_RT_STATE/health.log"
 if [[ -f "$RELEASE_RT_STATE/health.bad" ]]; then printf '%s\n' "HEALTH=failed" "CRON=alive" "EVIDENCE=failed"; exit 1; fi
 printf '%s\n' "HEALTH=healthy" "CRON=alive" "EVIDENCE=satisfied"
 STUB
+  # 週 1 回の通し検査の赤の判定。既定は進む。weekly-gate.real の間は、そこに書いた実物へ渡す
+  write_stub "$r/scripts/check-weekly-full-gate.sh" <<'STUB'
+#!/usr/bin/env bash
+echo called >>"$RELEASE_RT_STATE/weekly-gate.log"
+[[ ! -f "$RELEASE_RT_STATE/weekly-gate.silent" ]] || exit 0
+[[ ! -f "$RELEASE_RT_STATE/weekly-gate.real" ]] || exec bash "$(cat "$RELEASE_RT_STATE/weekly-gate.real")"
+printf '%s\n' "WEEKLY_GATE=clear"
+STUB
   write_stub "$r/scripts/sync-dev-toolkit-to-public.sh" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == --list-targets ]]; then printf '%s\n' plugins/ff-dev-toolkit oss/ff-dev-toolkit; exit 0; fi
@@ -266,6 +288,7 @@ STUB
   write_stub "$r/plugins/ff-dev-toolkit/tests/run-all.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'full=%s fast=%s changed=%s nested=%s argc=%s\n' "${FF_RUN_ALL_FULL-<unset>}" "${FF_RUN_ALL_FAST-<unset>}" "${FF_RUN_ALL_CHANGED-<unset>}" "${FF_RUN_ALL_NESTED-<unset>}" "$#" >>"$RELEASE_RT_STATE/runall-env.log"
+[[ -z "${FF_RUN_ALL_RERUN_RED+x}" ]] || echo 'rerun-red leaked' >>"$RELEASE_RT_STATE/runall-env.log"
 # 実runnerと同じく、入れ子の既定一覧は止め、明示suiteの再検査は許す。
 if [[ "${FF_RUN_ALL_NESTED:-0}" != 0 && $# -eq 0 ]]; then echo 'nested default list rejected'; exit 1; fi
 # モード漏れの再現。明示suiteとfull/fastの明示が無い回だけ変更ベースの部分実行になる。
@@ -669,6 +692,10 @@ if [[ "$(git -C "$SSOT" rev-parse HEAD)" == "$head_before" && -z "$(git -C "$SSO
 else
   bad "dry-run が何かを書き換えた"; dump
 fi
+
+RELEASE_WEEKLY_GATE_REACHED=0
+release_weekly_gate_cases
+[[ "$RELEASE_WEEKLY_GATE_REACHED" -eq 1 ]] || bad '週 1 回の通し検査のケースが最後まで届いていない'
 
 echo "-- release: 本実行（準備 → 同期 → タグ → Release → footer → 収束） --"
 # ファイル内容は公開可能でも、非公開 SSOT の自由文の件名は別の入力。

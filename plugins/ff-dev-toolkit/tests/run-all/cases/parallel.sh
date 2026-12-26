@@ -12,17 +12,18 @@ echo "== case 30: 並列実行が逐次と同じ結果・同じ並びを出し�
 # 並列化で変わってよいのは所要時間だけで、実行対象・集計・出力の並びは変わらない（Issue `#595`）。
 # 混在 fixture（fail / pass / skip / not-executable / missing）を同じ一覧で 2 回走らせ、逐次と並列の
 # 出力を丸ごと突き合わせる。個別のアサートを並べる代わりに全文比較にするのは、**後から suite の
-# 種別が増えても書き忘れが差分として出る**ため。比較では並列告知・計測行・起動時負荷診断・空行を除く。
-_norm_run_out() { printf '%s\n' "$1" | grep -v '^🧵 ' | grep -v '^elapsed-sec:' | grep -v '^slowest:' | grep -v '^⚠️  起動時の負荷:' | grep -v '^startup-load:' | grep -vxF '⚠️  負荷の高い状態または別ゲートの並走中に開始しました。赤の suite は単体で再実行して切り分けてください。' | grep -v '^[[:space:]]*$' || true; }
+# 種別が増えても書き忘れが差分として出る**ため。比較では並列告知・赤を知らせる行（early-fail:。並列の回に
+# だけ出る。case 63 が縛る）・計測行・起動時負荷診断・空行を除く。
+_norm_run_out() { printf '%s\n' "$1" | grep -v '^🧵 ' | grep -v '^early-fail: ' | grep -v '^elapsed-sec:' | grep -v '^slowest:' | grep -v '^⚠️  起動時の負荷:' | grep -v '^startup-load:' | grep -vxF '⚠️  負荷の高い状態または別ゲートの並走中に開始しました。赤の suite は単体で再実行して切り分けてください。' | grep -v '^[[:space:]]*$' || true; }
 
 # Host load and independently running gates can change between the two runs.
 # Keep unrelated warnings and all suite/summary bytes in the comparison.
 _par_norm_expected="$(printf '%s\n' 'FIXTURE-NORMALIZER-OUTPUT' '⚠️  unrelated warning must remain' 'suites: total=1 run=1 passed=0 failed=1 skipped=0 not-run=0')"
-_par_norm_diagnostic="$(printf '%s\n' '⚠️  起動時の負荷: synthetic observation' 'startup-load: load=1 cores=1 threshold=10 other-gates=synthetic' '⚠️  負荷の高い状態または別ゲートの並走中に開始しました。赤の suite は単体で再実行して切り分けてください。' "$_par_norm_expected")"
+_par_norm_diagnostic="$(printf '%s\n' 'early-fail: suite=synthetic rc=1 sec=0 log=/synthetic/0.out' '⚠️  起動時の負荷: synthetic observation' 'startup-load: load=1 cores=1 threshold=10 other-gates=synthetic' '⚠️  負荷の高い状態または別ゲートの並走中に開始しました。赤の suite は単体で再実行して切り分けてください。' "$_par_norm_expected")"
 if [ -n "$_par_norm_expected" ] && [ "$(_norm_run_out "$_par_norm_diagnostic")" = "$_par_norm_expected" ]; then
-  ok "case 30: 負荷診断3形だけを除き、別の警告・suite出力・集計を保持する"
+  ok "case 30: 赤を知らせる行と負荷診断3形だけを除き、別の警告・suite出力・集計を保持する"
 else
-  bad "case 30: 負荷診断の正規化が空振り、または他の警告・suite出力・集計を落としている"
+  bad "case 30: 赤を知らせる行か負荷診断の正規化が空振り、または他の警告・suite出力・集計を落としている"
 fi
 
 RUN_JOBS=1 run_runner "${MIXED_FIXTURES[@]}"
@@ -46,7 +47,7 @@ else
 fi
 
 if [ "$_par_seq_out" = "$_par_par_out" ]; then
-  ok "出力（告知・計測・負荷診断・空行を除く全文）が逐次実行と一致する — 集計も suite の並びも変わらない"
+  ok "出力（告知・赤を知らせる行・計測・負荷診断・空行を除く全文）が逐次実行と一致する — 集計も suite の並びも変わらない"
 else
   bad "並列実行の出力が逐次実行と一致しない"
   printf '%s\n' "-- 逐次:" >&2

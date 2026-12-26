@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # /pre-commit-check 手順 8 の固定表を staged の集合から決め、当たった suite を一覧にする（--run で直列に回す）。
-# precommit_suites_scan REPO [--run]
-#   一覧  : 0=判定済み（`precommit-suites: run N` / `precommit-suites: none`）、1=違反（SKILL 本線の容量超過）、
-#           2=未検査（判定器の失敗・一致確認の不一致・staged の一覧を取れない）
-#   --run : 0=全件 PASS または対象なし、1=赤（FAIL・容量超過）がある、2=赤は無いが実行できなかった suite か未検査がある
+# あわせて、通しの検査の終わりで初めて赤になっていた 2 つを commit の前に見る（Issue `#3411`。判定は通しの検査が
+# 使う CLI へ委ね、ここに写しを持たない）:
+#   依存の宣言  : tests/changed-select/select.sh check。どの呼び出しでも見る
+#   時間予算    : tests/time-budget/budget.sh judge。変えた suite を単独で回して測るので、--light と --run だけ
+# precommit_suites_scan REPO [--light | --run]
+#   一覧    : 0=判定済み（`precommit-suites: run N` / `precommit-suites: none`）、1=違反（SKILL 本線の容量超過・依存の
+#             宣言の食い違い）、2=未検査（判定器の失敗・一致確認の不一致・staged の一覧を取れない）
+#   --light : 一覧に時間予算の測定だけを足す（固定表の suite は回さない。軽量手順が使う）。0=違反なし、1=違反・時間予算の
+#             超過がある、2=未検査がある・軽量手順で扱えない種別がある
+#   --run   : 0=全件 PASS または対象なし、1=赤（FAIL・違反・時間予算の超過）がある、2=赤は無いが実行できなかった suite か
+#             未検査がある
 # 固定表の正本は skills/pre-commit-check/SKILL.md の「種別 → 単体で回す静的 suite（固定表）」。下の
 # precommit_suites_table はその写しで、tests/skill-frontmatter が表と双方向に照合する（表に行を足したのに
 # ここが拾わない回を赤にする）。種別ごとの条件は _precommit_kind_hit_<種別> が持つ。
@@ -20,6 +27,9 @@
 
 _PRECOMMIT_TESTS_REL='plugins/ff-dev-toolkit/tests'
 _PRECOMMIT_PUBLIC_WORKFLOW='oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml'
+# 変えた suite の時間予算を測るのは、上限（tests/time-budget/baseline.tsv の行。無ければ @default-limit）がこの秒数以下の
+# suite だけ。重い suite を commit のたびに回さない（超えるものは名前を出し、判定は通しの検査に残す）
+_PRECOMMIT_BUDGET_MAX_LIMIT=60
 
 # 種別 → suite（固定表の写し）。1 行 1 組で「種別 suite」。
 precommit_suites_table() {
@@ -283,6 +293,31 @@ _precommit_suite_changed() {
   return 1
 }
 
+# _precommit_prepare_suites REPO TMP: staged（ACDMRT）の tests/<suite>/（lib/ を除く 1 階層）を suite ごとにまとめ、
+# TMP/suites へ `<suite><TAB><状態>` を書く。状態は changed（コメント・空行以外が変わった）・comment（コメント・空行だけ）・
+# gone（index に verify.sh が無い）・error（blob を読めない）。種別 I と時間予算の対象選びが読む。0=書けた、2=候補を作れない
+_precommit_prepare_suites() {
+  local repo="$1" tmp="$2" name rc state
+  : >"$tmp/suites"
+  awk -F'\t' -v pre="${_PRECOMMIT_TESTS_REL}/" '
+    substr($2, 1, length(pre)) == pre {
+      r = substr($2, length(pre) + 1); i = index(r, "/")
+      if (i > 1) { n = substr(r, 1, i - 1); if (n != "lib") print n }
+    }
+  ' "$tmp/all" >"$tmp/suites.raw" || return 2
+  LC_ALL=C sort -u "$tmp/suites.raw" >"$tmp/suites.names" || return 2
+  while IFS= read -r name || [ -n "$name" ]; do
+    if ! git -C "$repo" cat-file -e ":${_PRECOMMIT_TESTS_REL}/${name}/verify.sh" 2>/dev/null; then
+      state=gone
+    else
+      rc=0; _precommit_suite_changed "$repo" "$tmp" "$name" || rc=$?
+      case "$rc" in 0) state=changed ;; 1) state=comment ;; *) state=error ;; esac
+    fi
+    printf '%s\t%s\n' "$name" "$state" >>"$tmp/suites"
+  done <"$tmp/suites.names"
+  return 0
+}
+
 # _precommit_excluded_suites REPO TMP: 公開 workflow の EXCLUDED_SSOT_SUITES を index の blob から読み、
 # TMP/excluded（1 行 1 名）へ。0=読めた、2=読めない・0 件・未閉の引用符・複数定義
 _precommit_excluded_suites() {
@@ -309,57 +344,209 @@ _precommit_excluded_suites() {
   return 0
 }
 
+# _precommit_layout REPO: public-layout 自身と同じ適用判定。0=開発元、1=公開 checkout（同期スクリプトも docs/ も無い）、
+# 2=docs/ があるのに同期スクリプトが無い（前提の破損）、3=index を読めない。作業ツリーではなく index で見る
+# （sparse checkout の開発元を公開 checkout と取り違えない。public-layout は一時 commit の全展開で回る）
+_precommit_layout() {
+  local docs_in_index
+  docs_in_index="$(git --literal-pathspecs -C "$1" ls-files -- docs 2>/dev/null)" || return 3
+  git -C "$1" cat-file -e ":scripts/sync-dev-toolkit-to-public.sh" 2>/dev/null && return 0
+  [ -z "$docs_in_index" ] || return 2
+  return 1
+}
+
 # _precommit_prepare_I REPO TMP: I.rc（0=対象あり、1=対象なし、2=判定不能）・I.suites・I.note・I.err を作る
 _precommit_prepare_I() {
-  local repo="$1" tmp="$2" name rc comment_only=0 docs_in_index
+  local repo="$1" tmp="$2" name state comment_only=0 layout=0
   : >"$tmp/I.suites"; : >"$tmp/I.note"; : >"$tmp/I.err"
-  # public-layout 自身と同じ適用判定: 同期スクリプトも docs/ も無い公開 checkout は適用外、
-  # docs/ があるのに同期スクリプトが無い開発元は前提の破損。作業ツリーではなく index で見る
-  # （sparse checkout の開発元を公開 checkout と取り違えない。public-layout は一時 commit の全展開で回る）
-  if ! docs_in_index="$(git --literal-pathspecs -C "$repo" ls-files -- docs 2>/dev/null)"; then
-    echo 'precommit-suites 未検査: index の docs/ を読めません（種別 I を判定できません）' >"$tmp/I.err"
+  _precommit_layout "$repo" || layout=$?
+  case "$layout" in
+    0) ;;
+    1) echo 'public-layout: none（公開 checkout では適用外）' >"$tmp/I.note"; echo 1 >"$tmp/I.rc"; return 0 ;;
+    2) echo 'precommit-suites 未検査: docs/ があるのに同期スクリプト scripts/sync-dev-toolkit-to-public.sh がありません（種別 I を判定できません）' >"$tmp/I.err"
+       echo 2 >"$tmp/I.rc"; return 0 ;;
+    *) echo 'precommit-suites 未検査: index の docs/ を読めません（種別 I を判定できません）' >"$tmp/I.err"
+       echo 2 >"$tmp/I.rc"; return 0 ;;
+  esac
+  if [ "$(cat "$tmp/suites.rc" 2>/dev/null)" != 0 ]; then
+    echo 'precommit-suites 未検査: 変えた suite の一覧を作れません（種別 I を判定できません）' >"$tmp/I.err"
     echo 2 >"$tmp/I.rc"; return 0
   fi
-  if ! git -C "$repo" cat-file -e ":scripts/sync-dev-toolkit-to-public.sh" 2>/dev/null; then
-    if [ -n "$docs_in_index" ]; then
-      echo 'precommit-suites 未検査: docs/ があるのに同期スクリプト scripts/sync-dev-toolkit-to-public.sh がありません（種別 I を判定できません）' >"$tmp/I.err"
-      echo 2 >"$tmp/I.rc"; return 0
-    fi
-    echo 'public-layout: none（公開 checkout では適用外）' >"$tmp/I.note"
-    echo 1 >"$tmp/I.rc"; return 0
-  fi
-  awk -F'\t' -v pre="${_PRECOMMIT_TESTS_REL}/" '
-    substr($2, 1, length(pre)) == pre {
-      r = substr($2, length(pre) + 1); i = index(r, "/")
-      if (i > 1) { n = substr(r, 1, i - 1); if (n != "lib") print n }
-    }
-  ' "$tmp/all" >"$tmp/I.cand.raw" || { echo 'precommit-suites 未検査: 種別 I の候補を作れません' >"$tmp/I.err"; echo 2 >"$tmp/I.rc"; return 0; }
-  LC_ALL=C sort -u "$tmp/I.cand.raw" >"$tmp/I.cand" || { echo 'precommit-suites 未検査: 種別 I の候補を整列できません' >"$tmp/I.err"; echo 2 >"$tmp/I.rc"; return 0; }
-  if [ ! -s "$tmp/I.cand" ]; then
+  if [ ! -s "$tmp/suites" ]; then
     echo 'public-layout: none' >"$tmp/I.note"; echo 1 >"$tmp/I.rc"; return 0
   fi
   if ! _precommit_excluded_suites "$repo" "$tmp" 2>"$tmp/I.err"; then
     echo 2 >"$tmp/I.rc"; return 0
   fi
-  while IFS= read -r name || [ -n "$name" ]; do
+  while IFS="$(printf '\t')" read -r name state || [ -n "$name" ]; do
     if awk -v n="$name" '$0 == n { f = 1 } END { exit f ? 0 : 1 }' "$tmp/excluded"; then
       printf 'public-layout excluded: %s（公開 workflow の除外名簿に載っている）\n' "$name" >>"$tmp/I.note"
       continue
     fi
-    if ! git -C "$repo" cat-file -e ":${_PRECOMMIT_TESTS_REL}/${name}/verify.sh" 2>/dev/null; then
-      printf 'public-layout skipped: %s（index に verify.sh が無い）\n' "$name" >>"$tmp/I.note"
-      continue
-    fi
-    rc=0; _precommit_suite_changed "$repo" "$tmp" "$name" || rc=$?
-    case "$rc" in
-      0) printf '%s\n' "$name" >>"$tmp/I.suites"; printf 'public-layout target: %s\n' "$name" >>"$tmp/I.note" ;;
-      1) comment_only=$((comment_only + 1)) ;;
+    case "$state" in
+      gone) printf 'public-layout skipped: %s（index に verify.sh が無い）\n' "$name" >>"$tmp/I.note" ;;
+      changed) printf '%s\n' "$name" >>"$tmp/I.suites"; printf 'public-layout target: %s\n' "$name" >>"$tmp/I.note" ;;
+      comment) comment_only=$((comment_only + 1)) ;;
       *) printf 'precommit-suites 未検査: 種別 I の blob を読めません: %s\n' "$name" >"$tmp/I.err"; echo 2 >"$tmp/I.rc"; return 0 ;;
     esac
-  done <"$tmp/I.cand"
+  done <"$tmp/suites"
   [ "$comment_only" -eq 0 ] || printf 'public-layout comment-only: %s suite（コメント・空行だけの変更は対象にしない）\n' "$comment_only" >>"$tmp/I.note"
   if [ -s "$tmp/I.suites" ]; then echo 0 >"$tmp/I.rc"; else echo 1 >"$tmp/I.rc"; fi
   return 0
+}
+
+# ---- 依存の宣言（Issue `#3411`） ---------------------------------------------------
+# _precommit_depends_scan REPO TMP TREE: suite の依存の宣言（run-all-depends）と実際の参照の食い違いを、部分ゲートと同じ
+# tests/changed-select/select.sh check で見る。照合の入力は追跡下のファイル名の集合と suite のスクリプトなので、tests/ 配下に
+# 触れた回と、ファイルの追加・削除がある回（改名は --no-renames で D と A）にだけ回す。コメントに書いたファイル名も参照に
+# 数えるので、コメントだけの変更でも回す。照合するのは commit される内容で、一覧の前に index を固めた TREE の
+# tests/ を一時領域へ展開し、ファイル名も TREE から引く（check が本文を読むのは tests/ だけ。一時 index を通すので sparse checkout の
+# 展開対象外のファイルも入る。作業ツリーで照合すると、add し忘れた宣言やファイルで緑になり、書きかけの別の suite で赤になる）。
+# 公開 checkout は、開発元のルートのファイルを指す宣言が実体に当たらないので適用外。0=合う・対象なし、1=食い違い、2=照合できない
+_precommit_depends_scan() {
+  local repo="$1" tmp="$2" tree="$3" cli="${_PRECOMMIT_TESTS_REL}/changed-select/select.sh" snap="$2/index" idx="$2/dep.index" git_dir rc=0 declared
+  awk -F'\t' -v pre="${_PRECOMMIT_TESTS_REL}/" '
+    ($1 != "M" && $1 != "T") || index($2, pre) == 1 { f = 1 }
+    END { exit f ? 0 : 1 }
+  ' "$tmp/all" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) echo 'run-all-depends: none（tests/ の変更もファイルの追加・削除も無い）'; return 0 ;;
+    *) echo 'precommit-suites 未検査: 依存の宣言を照合する回かを判定できません' >&2; return 2 ;;
+  esac
+  rc=0; _precommit_layout "$repo" || rc=$?
+  if [ "$rc" -eq 1 ]; then echo 'run-all-depends: none（公開 checkout では適用外）'; return 0; fi
+  if ! git_dir="$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null)" || ! mkdir "$snap" \
+    || [ -z "$tree" ] || ! GIT_INDEX_FILE="$idx" git -C "$repo" read-tree "$tree" \
+    || ! GIT_INDEX_FILE="$idx" git --literal-pathspecs -C "$repo" ls-files -z -- "$_PRECOMMIT_TESTS_REL" >"$tmp/dep.files" \
+    || ! GIT_INDEX_FILE="$idx" git -C "$repo" checkout-index -z --stdin --prefix="$snap/" <"$tmp/dep.files"; then
+    echo 'precommit-suites 未検査: index の tests/ を展開できないので依存の宣言を照合できません' >&2; return 2
+  fi
+  if [ ! -s "$snap/$cli" ]; then
+    printf 'precommit-suites 未検査: 依存の宣言の照合 %s が index にありません/空です\n' "$cli" >&2; return 2
+  fi
+  rc=0
+  GIT_INDEX_FILE="$idx" GIT_DIR="$git_dir" GIT_WORK_TREE="$snap" bash "$snap/$cli" check --root "$snap" \
+    --tests-dir "$snap/$_PRECOMMIT_TESTS_REL" --plugin-prefix plugins/ff-dev-toolkit/ \
+    >"$tmp/dep.out" 2>"$tmp/dep.err" </dev/null || rc=$?
+  cat "$tmp/dep.out"; cat "$tmp/dep.err" >&2
+  # 要約の行が無い・宣言が 0 件・終了コードと件数が合わない回は、照合が成立していない
+  declared="$(awk -v rc="$rc" '
+    /^changed-select check: declared=[0-9]+ violations=[0-9]+$/ {
+      n++; d = $3; v = $4; sub(/^declared=/, "", d); sub(/^violations=/, "", v)
+    }
+    END { if (n == 1 && d + 0 > 0 && ((rc == 0 && v + 0 == 0) || (rc == 1 && v + 0 > 0))) print d }
+  ' "$tmp/dep.out")" || declared=''
+  if [ -z "$declared" ]; then
+    printf 'precommit-suites 未検査: 依存の宣言を照合できません（select.sh check rc=%s）\n' "$rc" >&2; return 2
+  fi
+  if [ "$rc" -eq 1 ]; then
+    echo 'run-all-depends: violation（名指しされた suite の宣言を直す。使うファイルなら run-all-depends へ足し、名前が出るだけなら run-all-not-depends へ理由つきで書く）'
+    return 1
+  fi
+  printf 'run-all-depends: ok %s\n' "$declared"
+}
+
+# ---- 時間予算（Issue `#3411`） -----------------------------------------------------
+# _precommit_prepare_budget REPO TMP: コメント・空行以外が変わった suite を、上限が _PRECOMMIT_BUDGET_MAX_LIMIT 以下の
+# 測る対象（TMP/budget.targets へ 1 行 1 名）と、測らない重い suite に分け、TMP/budget.note へ名前を書く。上限は commit
+# される内容（index の baseline.tsv）から引く。行の無い suite（新設・丸ごと skip するもの）は @default-limit で見るので
+# 重い側に入る。0=分けた、2=判定できない
+_precommit_prepare_budget() {
+  local repo="$1" tmp="$2" baseline="${_PRECOMMIT_TESTS_REL}/time-budget/baseline.tsv" comment_only
+  : >"$tmp/budget.targets"; : >"$tmp/budget.note"
+  if [ "$(cat "$tmp/suites.rc" 2>/dev/null)" != 0 ] || awk -F'\t' '$2 == "error" { f = 1 } END { exit f ? 0 : 1 }' "$tmp/suites"; then
+    echo 'precommit-suites 未検査: 変えた suite の一覧を作れません（時間予算を判定できません）' >&2; return 2
+  fi
+  awk -F'\t' '$2 == "changed" { print $1 }' "$tmp/suites" >"$tmp/budget.names" || return 2
+  comment_only="$(awk -F'\t' '$2 == "comment" { n++ } END { print n + 0 }' "$tmp/suites")" || return 2
+  [ "$comment_only" = 0 ] || printf 'time-budget comment-only: %s suite（コメント・空行だけの変更は測らない）\n' "$comment_only" >>"$tmp/budget.note"
+  if [ ! -s "$tmp/budget.names" ]; then
+    echo 'time-budget: none（コメント以外を変えた suite が無い）' >>"$tmp/budget.note"; return 0
+  fi
+  if ! _precommit_blob "$repo" ":${baseline}" "$tmp/baseline" || [ ! -s "$tmp/baseline" ]; then
+    printf 'precommit-suites 未検査: 時間予算の基線を index から読めません: %s\n' "$baseline" >&2; return 2
+  fi
+  if ! awk -F'\t' -v max="$_PRECOMMIT_BUDGET_MAX_LIMIT" -v targets="$tmp/budget.targets" '
+    NR == FNR {
+      sub(/\r$/, "")
+      if ($0 !~ /^#/ && NF == 2 && $2 ~ /^[0-9]+$/) lim[$1] = $2 + 0
+      next
+    }
+    !("@default-limit" in lim) { bad = 1; exit }
+    {
+      own = ($1 in lim); l = own ? lim[$1] : lim["@default-limit"]
+      if (l <= max) { print $1 >targets; printf "time-budget target: %s（上限 %d 秒）\n", $1, l }
+      else printf "time-budget not measured: %s（%s %d 秒が、commit 前に測る %d 秒を超える。通しの検査で判定する）\n", $1, (own ? "上限" : "上限の行が無く、既定の"), l, max
+    }
+    END { if (bad) exit 2 }
+  ' "$tmp/baseline" "$tmp/budget.names" >>"$tmp/budget.note"; then
+    printf 'precommit-suites 未検査: 時間予算の基線に @default-limit がありません: %s\n' "$baseline" >&2; return 2
+  fi
+}
+
+# _precommit_run_budget REPO TMP LOGDIR: 測る対象を 1 本ずつ単独で回し、CPU 時間を budget.sh judge へまとめて渡す。
+# 超えた suite は judge が通しの検査と同じ形（隔離した環境での単独の測り直しの最小値）で判定する。通しの直後の負荷が
+# 引くのを待つ 120 秒は、ここでは要らないので外す（予算は緩まない）。字下げした部分 skip は、どの環境でも judge と同じく
+# 測れたものとして扱う。0=上限内・対象なし、1=超過、2=測れなかった
+_precommit_run_budget() {
+  local repo="$1" tmp="$2" logdir="$3" cli="${_PRECOMMIT_TESTS_REL}/time-budget/budget.sh"
+  local name path log line dirty rc skip_rc reason result=0 measured=0 judged tests_dir
+  [ -s "$tmp/budget.targets" ] || return 0
+  if [ ! -s "$repo/$cli" ] || ! tests_dir="$(cd "$repo/${_PRECOMMIT_TESTS_REL}" 2>/dev/null && pwd -P)"; then
+    printf 'precommit-suites 未検査: 時間予算の判定 %s がありません/空です\n' "$cli" >&2; return 2
+  fi
+  # 判定も作業ツリーの版で行うので、stage していない変更があると commit される版の判定にならない
+  dirty="$(git --literal-pathspecs -C "$repo" ls-files -m -o --exclude-standard -- "$cli")" || dirty='（一覧を取れない）'
+  if [ -n "$dirty" ]; then
+    printf 'precommit-suites 未検査: 時間予算の判定 %s に stage していない変更があるので測れません\n' "$cli" >&2; return 2
+  fi
+  : >"$tmp/budget.in"
+  while IFS= read -r name || [ -n "$name" ]; do
+    path="${_PRECOMMIT_TESTS_REL}/${name}/verify.sh"; log="$logdir/budget-${name}.log"; reason=''; rc=0
+    # 回すのは作業ツリーの suite なので、stage していない変更が suite の中にあると、commit される内容の時間にならない
+    dirty="$(git --literal-pathspecs -C "$repo" ls-files -m -o --exclude-standard -- "${_PRECOMMIT_TESTS_REL}/${name}")" || dirty='（一覧を取れない）'
+    if [ -n "$dirty" ]; then
+      printf 'precommit-suites 未検査: %s の時間予算を測れません（suite の中に stage していない変更がある: %s）\n' "$name" "${dirty%%$'\n'*}" >&2
+      result=2; continue
+    fi
+    printf 'time-budget command: bash %q\n' "$path"
+    : >"$tmp/budget.times"
+    # times はパイプ・コマンド置換を挟むと別のサブシェルの値（0）になるので、suite を回したサブシェルからファイルへ書く。
+    # MallocSpaceEfficient は macOS の awk の CPU 時間を数倍にするので、run-all.sh と同じく落とす
+    (
+      cd "$repo" || exit 2
+      suite_rc=0
+      env -u MallocSpaceEfficient bash "$repo/$path" >"$log" 2>&1 </dev/null || suite_rc=$?
+      times >"$tmp/budget.times"
+      exit "$suite_rc"
+    ) || rc=$?
+    line="$(sed -n '2p' "$tmp/budget.times" 2>/dev/null)" || line=''
+    skip_rc=0; _precommit_log_has_skip "$log" 0 || skip_rc=$?
+    if [ "$rc" -ne 0 ]; then reason="rc=${rc} で失敗した"
+    elif [ "$skip_rc" -eq 0 ]; then reason='suite 全体が skip した'
+    elif [ "$skip_rc" -ne 1 ]; then reason="ログの skip を判定できない（rc=${skip_rc}）"
+    elif [ -z "$line" ]; then reason='CPU 時間を読めない'
+    fi
+    if [ -n "$reason" ]; then
+      printf 'precommit-suites 未検査: %s の時間予算を測れません（%s）\n' "$name" "$reason" >&2
+      _precommit_report_tail "$log"; result=2; continue
+    fi
+    printf '%s\t%s\tpass\n' "$name" "$line" >>"$tmp/budget.in"; measured=$((measured + 1))
+  done <"$tmp/budget.targets"
+  [ "$measured" -gt 0 ] || return "$result"
+  rc=0
+  env -u MallocSpaceEfficient -u FF_TIME_BUDGET_CALIBRATION_MS FF_TIME_BUDGET_REMEASURE_WAIT_SEC=0 \
+    bash "$repo/$cli" judge --baseline "$tmp/baseline" --tests-dir "$tests_dir" <"$tmp/budget.in" >"$tmp/budget.out" 2>&1 || rc=$?
+  cat "$tmp/budget.out"
+  judged="$(awk '/^time-budget: judged=[0-9]+ / { v = $2; sub(/^judged=/, "", v); n++ } END { if (n == 1) print v }' "$tmp/budget.out")" || judged=''
+  if [ "$judged" != "$measured" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; }; then
+    printf 'precommit-suites 未検査: 時間予算を判定できません（budget.sh judge rc=%s、測った %s 本のうち判定 %s 本）\n' "$rc" "$measured" "${judged:-0}" >&2
+    return 2
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  [ "$result" -ne 0 ] || printf 'time-budget: ok %s\n' "$measured"
+  return "$result"
 }
 
 # ---- --run --------------------------------------------------------------------
@@ -458,11 +645,20 @@ _precommit_run_public_layout() {
   return 0
 }
 
+# _precommit_check_tree REPO START_TREE MODE: 一覧を集める前に固めた tree と今の index を比べる。0=同じ、2=変わった・固められない
+_precommit_check_tree() {
+  local now
+  now="$(git -C "$1" write-tree 2>/dev/null)" || now=''
+  [ -z "$2" ] || [ "$2" != "$now" ] || return 0
+  printf 'precommit-suites 未検査: 実行中に index が変わったか tree に固められない（一覧・回した内容と commit される内容が一致しない。stage し直したら %s を回し直す）\n' "$3" >&2
+  return 2
+}
+
 # _precommit_list_summary RESULT TOTAL: 一覧の要約行。未検査・違反の回に「対象なし」「run N」だけを出さない
 _precommit_list_summary() {
   case "$1" in
     0) if [ "$2" -eq 0 ]; then echo 'precommit-suites: none（対象なし）'; else printf 'precommit-suites: run %s\n' "$2"; fi ;;
-    1) printf 'precommit-suites: violation run %s（SKILL 本線の容量超過がある。commit へ進まない）\n' "$2" ;;
+    1) printf 'precommit-suites: violation run %s（SKILL 本線の容量超過か、依存の宣言の食い違いがある。commit へ進まない）\n' "$2" ;;
     *) printf 'precommit-suites: undetermined run %s（判定できなかった種別・判定器・一致確認がある。対象なし・違反なしとは書かない）\n' "$2" ;;
   esac
 }
@@ -470,9 +666,9 @@ _precommit_list_summary() {
 # ---- 入口 -----------------------------------------------------------------------
 precommit_suites_scan() {
   local repo="${1:-.}" mode="${2:-}" tmp kind suite last_kind='' hit_rc result=0 total=0 failed=0 notrun=0
-  local kinds path rc verdict logdir='' wsl_lib pl_suites start_tree='' end_tree=''
-  local is_selftest=0 skip_msys=0 skip_rc=0 skip_err_rc=0 wt_rc=0 has_selftest=0
-  case "$mode" in '' | --run) ;; *) printf 'precommit-suites: 不明な引数: %s（--run だけを受ける）\n' "$mode" >&2; return 2 ;; esac
+  local kinds path rc verdict logdir='' wsl_lib pl_suites start_tree='' targets
+  local is_selftest=0 skip_msys=0 skip_rc=0 skip_err_rc=0 wt_rc=0 has_selftest=0 budget_rc=0 heavy_kinds
+  case "$mode" in '' | --light | --run) ;; *) printf 'precommit-suites: 不明な引数: %s（--light か --run だけを受ける）\n' "$mode" >&2; return 2 ;; esac
   repo="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || {
     echo 'precommit-suites 未検査: リポジトリルートを取得できません' >&2; return 2;
   }
@@ -500,8 +696,15 @@ precommit_suites_scan() {
     1) result=1 ;;
     *) echo 'precommit-suites 未検査: SKILL 本線の容量を測れません' >&2; [ "$result" -eq 1 ] || result=2 ;;
   esac
+  rc=0; _precommit_prepare_suites "$repo" "$tmp" || rc=$?
+  echo "$rc" >"$tmp/suites.rc"
   _precommit_prepare_I "$repo" "$tmp"
   cat "$tmp/I.note"; cat "$tmp/I.err" >&2
+  # 依存の宣言と、時間予算を測る suite（どちらも通しの検査の終わりで赤になっていたもの）
+  rc=0; _precommit_depends_scan "$repo" "$tmp" "$start_tree" || rc=$?
+  case "$rc" in 0) ;; 1) result=1 ;; *) [ "$result" -eq 1 ] || result=2 ;; esac
+  _precommit_prepare_budget "$repo" "$tmp" || { [ "$result" -eq 1 ] || result=2; }
+  cat "$tmp/budget.note"
 
   # 固定表を上から読み、当たった種別の suite を集める（重複は種別をまとめる）
   precommit_suites_table >"$tmp/table"
@@ -544,18 +747,31 @@ precommit_suites_scan() {
   done <"$tmp/selected"
   [ -z "$pl_suites" ] || printf 'public-layout suites: %s（staged を固めた一時 commit の worktree で FF_PUBLIC_LAYOUT_SUITES に渡す。手で回すなら commit した後に回す — public-layout は HEAD を展開する）\n' "$pl_suites"
 
-  if [ "$mode" != --run ]; then
+  targets="$(awk 'END { print NR }' "$tmp/budget.targets")"
+  if [ -z "$mode" ]; then
+    [ "$targets" = 0 ] || printf 'time-budget: pending %s（まだ測っていない。--light か --run で測る）\n' "$targets"
     _precommit_list_summary "$result" "$total"
     rm -rf "$tmp"; return "$result"
   fi
 
-  # ---- --run ----
+  # ---- --light / --run ----
+  if [ "$mode" = --light ]; then
+    # 軽量手順は A・B・C・J・E だけの回に使う。それ以外の種別の suite を回さないまま緑を返さない
+    heavy_kinds="$(awk -F'\t' '
+      { n = split($1, k, ","); for (i = 1; i <= n; i++) if (k[i] !~ /^[ABCJE]$/ && !(k[i] in s)) { s[k[i]] = 1; out = out (out == "" ? "" : "・") k[i] } }
+      END { print out }' "$tmp/selected")" || heavy_kinds='（読めない）'
+    if [ -n "$heavy_kinds" ]; then
+      printf 'precommit-suites 未検査: 軽量手順で扱えない種別がある（%s）。--light ではなく --run で回す\n' "$heavy_kinds" >&2
+      rm -rf "$tmp"; [ "$result" -eq 1 ] && return 1; return 2
+    fi
+  fi
   if [ -s "$tmp/mismatch" ]; then
     echo 'precommit-suites 未検査: index と作業ツリーが食い違うので suite を回しません（手順 6）' >&2
     _precommit_list_summary "$result" "$total"
     rm -rf "$tmp"; return "$result"
   fi
-  if [ "$total" -eq 0 ]; then
+  if [ "$total" -eq 0 ] && [ "$targets" = 0 ]; then
+    _precommit_check_tree "$repo" "$start_tree" "$mode" || { [ "$result" -eq 1 ] || result=2; }
     _precommit_list_summary "$result" 0
     rm -rf "$tmp"; return "$result"
   fi
@@ -568,6 +784,8 @@ precommit_suites_scan() {
   # shellcheck source=../../scripts/lib/wsl-notice.sh
   if ( . "$wsl_lib" && ff_host_is_msys "${OSTYPE:-}" ); then PRECOMMIT_MSYS=1; fi
   logdir="$(mktemp -d)" || { echo 'precommit-suites 未検査: ログの置き場を作れません' >&2; rm -rf "$tmp"; return 2; }
+  _precommit_run_budget "$repo" "$tmp" "$logdir" || budget_rc=$?
+  if [ "$mode" = --light ]; then : >"$tmp/selected"; fi
   while IFS="$(printf '\t')" read -r kinds suite || [ -n "$suite" ]; do
     is_selftest=0; skip_msys="$PRECOMMIT_MSYS"
     case ",$kinds," in *,selftest,*) is_selftest=1; skip_msys=1; has_selftest=1 ;; esac
@@ -637,25 +855,33 @@ precommit_suites_scan() {
     _precommit_check_worktree_quiet "$repo" "$tmp" acmr || wt_rc=$?
   fi
   rm -rf "$tmp"
-  end_tree="$(git -C "$repo" write-tree 2>/dev/null)" || end_tree=''
-  if [ -z "$start_tree" ] || [ "$start_tree" != "$end_tree" ]; then
-    echo 'precommit-suites 未検査: 実行中に index が変わったか tree に固められない（一覧・回した内容と commit される内容が一致しない。stage し直したら --run を回し直す）' >&2
-    [ "$result" -eq 1 ] || result=2
-  fi
+  _precommit_check_tree "$repo" "$start_tree" "$mode" || { [ "$result" -eq 1 ] || result=2; }
   if [ "$wt_rc" -ne 0 ]; then
-    echo 'precommit-suites 未検査: 実行中に staged 対象の作業ツリーが変わった（一覧・回した内容と commit される内容が一致しない。stage し直したら --run を回し直す）' >&2
+    printf 'precommit-suites 未検査: 実行中に staged 対象の作業ツリーが変わった（一覧・回した内容と commit される内容が一致しない。stage し直したら %s を回し直す）\n' "$mode" >&2
     [ "$result" -eq 1 ] || result=2
   fi
-  if [ "$failed" -eq 0 ] && [ "$notrun" -eq 0 ]; then
+  if [ "$failed" -eq 0 ] && [ "$notrun" -eq 0 ] && [ "$budget_rc" -eq 0 ]; then
     rm -rf "$logdir"
+    if [ "$mode" = --light ]; then
+      case "$result" in
+        0) printf 'precommit-suites: light ok（依存の宣言と時間予算だけ。時間を測った suite は %s 本。固定表の %s suite は回していない）\n' "$targets" "$total" ;;
+        1) echo 'precommit-suites: light violation（SKILL 本線の容量超過か、依存の宣言の食い違いがある。commit へ進まない）' ;;
+        *) echo 'precommit-suites: light undetermined（判定できなかった種別・判定器がある。違反なしとは書かない）' ;;
+      esac
+      return "$result"
+    fi
     case "$result" in
       0) printf 'precommit-suites: ok %s\n' "$total" ;;
-      1) printf 'precommit-suites: violation（回した %s suite は PASS。SKILL 本線の容量超過がある）\n' "$total" ;;
+      1) printf 'precommit-suites: violation（回した %s suite は PASS。SKILL 本線の容量超過か、依存の宣言の食い違いがある）\n' "$total" ;;
       *) printf 'precommit-suites: undetermined（回した %s suite は PASS。判定できなかった種別・判定器がある）\n' "$total" ;;
     esac
     return "$result"
   fi
-  printf 'precommit-suites: failed %s not-run %s（全出力: %s）\n' "$failed" "$notrun" "$logdir"
+  case "$budget_rc" in
+    0) printf 'precommit-suites: failed %s not-run %s（全出力: %s）\n' "$failed" "$notrun" "$logdir" ;;
+    1) printf 'precommit-suites: failed %s not-run %s time-budget over（全出力: %s）\n' "$failed" "$notrun" "$logdir"; result=1 ;;
+    *) printf 'precommit-suites: failed %s not-run %s time-budget undetermined（全出力: %s）\n' "$failed" "$notrun" "$logdir" ;;
+  esac
   [ "$failed" -eq 0 ] || result=1
   [ "$result" -ne 0 ] || result=2
   return "$result"

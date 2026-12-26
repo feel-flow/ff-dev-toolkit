@@ -103,7 +103,8 @@
 # 設計原則:
 #   - fail-open: 全 Bash 呼び出しに割り込むため、解析不能・jq/gh 不在・抽出失敗では
 #     黙って許可（exit 0・無出力）へ倒す。GitHub MCP 経路だけは、判定を省略した理由を
-#     出して通す（無出力にしない）
+#     出して通す（無出力にしない）。gh の応答が時間の上限までに返らない回と、上限を掛けられない
+#     （手段が無い・部品を読めない）回は、どちらの経路でも理由を出して通す（Issue `#3412`）
 #   - 互換性: bash 3.2（stock macOS）互換。連想配列・readarray・=~ は使わない
 #
 # 環境変数:
@@ -841,11 +842,32 @@ LABEL_LIMIT=200
 command -v gh >/dev/null 2>&1 \
   || mcp_skip "gh が PATH に無いため、${repo_arg} への issue_write（method: create）の labels に種別 / 優先度があるかを、対象リポジトリのラベル一覧と照合せずに通しました。"
 label_list_failed="gh label list が失敗した（認証切れ・オフライン・リポジトリが見つからない）ため、${repo_arg} への issue_write（method: create）の labels を対象リポジトリのラベル一覧と照合せずに通しました。"
-if [ -n "$repo_arg" ]; then
-  repo_labels="$(gh label list --repo "$repo_arg" --limit "$LABEL_LIMIT" --json name --jq '.[].name' 2>/dev/null)" || mcp_skip "$label_list_failed"
-else
-  repo_labels="$(cd "$CWD" 2>/dev/null && gh label list --limit "$LABEL_LIMIT" --json name --jq '.[].name' 2>/dev/null)" || mcp_skip "$label_list_failed"
+# gh は応答が無いと返らない。フックの枠（10 秒）で切られると、理由を出せないうえに gh のプロセスも残るので、枠より前に
+# 自分で打ち切る（Issue `#3412`）。この 2 つの理由は、待たせたうえに検査もしていないので Bash 経路でも出して通す。
+LABEL_LIMIT_SEC=5
+late_skip() { # <理由>
+  [ "$GUARD_ROUTE" = "mcp" ] && mcp_skip "$1"
+  jq -n --arg m "ℹ️ ff-dev-toolkit guard（起票ラベル契約）: $1" \
+    '{systemMessage: $m, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $m}}' 2>/dev/null
+  exit 0
+}
+label_unchecked="${repo_arg:-現在のリポジトリ} への起票に種別 / 優先度のラベルがあるかを、ラベル一覧と照合せずに通しました。"
+# shellcheck source=../scripts/lib/bounded-run.sh
+if ! . "${BASH_SOURCE[0]%/*}/../scripts/lib/bounded-run.sh" 2>/dev/null || [ "$(type -t ff_run_bounded)" != "function" ]; then
+  late_skip "時間の上限を掛ける部品 scripts/lib/bounded-run.sh を読めないため、${label_unchecked}"
 fi
+label_rc=0
+if [ -n "$repo_arg" ]; then
+  repo_labels="$(ff_run_bounded "$LABEL_LIMIT_SEC" gh label list --repo "$repo_arg" --limit "$LABEL_LIMIT" --json name --jq '.[].name' 2>/dev/null)" || label_rc=$?
+else
+  repo_labels="$(cd "$CWD" 2>/dev/null && ff_run_bounded "$LABEL_LIMIT_SEC" gh label list --limit "$LABEL_LIMIT" --json name --jq '.[].name' 2>/dev/null)" || label_rc=$?
+fi
+case "$label_rc" in
+  0) ;;
+  142) late_skip "gh label list の応答が時間の上限（${LABEL_LIMIT_SEC} 秒）までに返らなかったため、${label_unchecked}" ;;
+  127) late_skip "時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため、${label_unchecked}" ;;
+  *) mcp_skip "$label_list_failed" ;;
+esac
 # 空の出力（1 件も無いリポジトリと絞り込み不発を区別できない）と上限到達
 # （その先にあるラベルの不在を主張できない）は「照会失敗」として扱う。
 #

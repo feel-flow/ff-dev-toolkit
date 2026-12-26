@@ -10,7 +10,7 @@ closing_merge_hook_cases() {
   # 素の 1 変数は起動のたびに env -u で落とし、旧名はここで全部落とす。
   local mc_test_decl="" _l4_v
   for _l4_v in "${!FF_DEV_TOOLKIT_SKIP_@}"; do unset "$_l4_v"; done
-  for source in "$hook" "$PLUGIN_ROOT/scripts/lib/merge-message.sh" "$PLUGIN_ROOT/tests/lib/review-shell-lex.sh"; do
+  for source in "$hook" "$PLUGIN_ROOT/scripts/lib/merge-message.sh" "$PLUGIN_ROOT/scripts/lib/bounded-run.sh" "$PLUGIN_ROOT/tests/lib/review-shell-lex.sh"; do
     if [ ! -r "$source" ] || [ ! -s "$source" ]; then bad 'merge hook: sourceが無い/読めない/空'; return; fi
   done
   tmp="$(mktemp -d)" || { bad 'merge hook: fixtureを作れない'; return; }
@@ -21,7 +21,7 @@ closing_merge_hook_cases() {
 case "${MC_TEST_MODE:-}" in
   capture) printf '%s\000' "$@" >"$MC_TEST_CAPTURE"; exit 0 ;;
   fail) exit 1 ;;
-  slow) exec perl -e 'sleep 8' ;;
+  slow) exec "$MC_TEST_STALL" 8 ;;
   delay_win) perl -e 'select(undef, undef, undef, 1.1)' ;;
   delay_linux) perl -e 'select(undef, undef, undef, 1.5)' ;;
   partial) printf '%s' '{"data":'; exit 1 ;;
@@ -49,6 +49,23 @@ else
 fi
 STUB
   chmod +x "$tmp/bin/gh"
+  # 止まらない gh の代役は、SIGALRM でも SIGTERM でも終わらない形にする（本物の gh は SIGALRM で終わらない。Issue `#3408`）
+  # shellcheck source=../lib/stall-command.sh
+  . "$PLUGIN_ROOT/tests/lib/stall-command.sh" || { bad 'merge hook: 止まらない gh の代役を読めない'; return; }
+  local MC_TEST_STALL="$tmp/stall" STALL_PIDS="$tmp/stall-pids"
+  export MC_TEST_STALL STALL_PIDS
+  ff_stall_write "$MC_TEST_STALL" || { bad 'merge hook: 止まらない gh の代役を作れない'; return; }
+  mc_test_cut() { # <ラベル> — 時間切れ（rc=142）として通知し、gh もその子も残していない
+    local gone=0
+    case "$out" in *'rc=142'*) ok "merge hook: ${1}を時間切れとして通知" ;; *) bad "merge hook: ${1}を時間切れと判定していない (out=[$out])" ;; esac
+    ff_stall_gone "$STALL_PIDS" || gone=$?
+    case "$gone" in
+      0) ok "merge hook: ${1}の後に gh もその子も残らない" ;;
+      2) bad "merge hook: ${1}で止まらない gh が起動していない" ;;
+      *) bad "merge hook: ${1}の後に gh かその子が残った" ;;
+    esac
+    : >"$STALL_PIDS"
+  }
   local MC_TEST_JQ="$(command -v jq)" MC_TEST_CAT="$(command -v cat)"
   local response="$tmp/response.json" input_file="$tmp/input.json" out="" err="" rc=0 mode=""
   jq -n --arg ref "$ref" --arg pr_ref "$pr_ref" '{data:{node:{id:"PR_fixture",number:7,url:"https://github.com/owner/repo/pull/7",title:"安全な変更",body:"Refs \($ref)",headRefOid:("a"*40),mergeStateStatus:"CLEAN",isMergeQueueEnabled:false,repository:{nameWithOwner:"owner/repo",url:"https://github.com/owner/repo"},closingIssuesReferences:{totalCount:0,nodes:[]},commits:{totalCount:1,nodes:[{commit:{oid:("b"*40),messageHeadline:"fix: \($ref) 変更",messageBody:""}}]},viewerMergeHeadlineText:"安全な変更 (\($pr_ref))",viewerMergeBodyText:"* fix: \($ref) 変更\n"}}}' >"$tmp/base.json"
@@ -494,13 +511,14 @@ fix: $ref'"
   mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note '大きな照会応答を通知'
   cp "$tmp/base.json" "$response"
   local save_path="$PATH"
-  mkdir -p "$tmp/no-perl"
-  for dep in jq awk sed bash cat; do ln -s "$(command -v "$dep")" "$tmp/no-perl/$dep"; done
-  ln -s "$tmp/bin/gh" "$tmp/no-perl/gh"
-  PATH="$tmp/no-perl"; mc_test_run 'gh pr merge 7 --squash'; PATH="$save_path"; mc_test_assert note 'Perl不在を理由付きallow'
+  mkdir -p "$tmp/no-bounder"
+  for dep in jq awk sed bash cat; do ln -s "$(command -v "$dep")" "$tmp/no-bounder/$dep"; done
+  ln -s "$tmp/bin/gh" "$tmp/no-bounder/gh"
+  PATH="$tmp/no-bounder"; mc_test_run 'gh pr merge 7 --squash'; PATH="$save_path"; mc_test_assert note '時間の上限を掛ける手段の不在を理由付きallow'
   local started=$SECONDS
   mode=slow; OSTYPE=linux-gnu mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note 'gh時間上限で10秒前に通知'; mode=""
   if [ $((SECONDS-started)) -lt 4 ]; then ok 'merge hook: slow照会も4秒未満で戻る'; else bad 'merge hook: slow照会上限が成立しない'; fi
+  mc_test_cut 'slow照会'
   # Windows Git Bash: gh alone takes about 0.9 s, so MSYS / Cygwin get 3 s per call and 8 s from the first
   # call (Issue `#2377`). Use 1.1 s on MSYS / Cygwin (above the 1 s Linux alarm with 1.9 s headroom under
   # the 3 s Windows alarm so >1 s parallel load jitter does not flake without an override hook env) and
@@ -514,6 +532,7 @@ fix: $ref'"
   started=$SECONDS
   mode=slow; OSTYPE=msys mc_test_run 'gh pr merge 7 --squash'; mc_test_assert note 'MSYSでもgh時間上限で通知'; mode=""
   if [ $((SECONDS-started)) -lt 8 ]; then ok 'merge hook: MSYSのslow照会も8秒未満で戻る'; else bad 'merge hook: MSYSのslow照会上限が成立しない'; fi
+  mc_test_cut 'MSYSのslow照会'
   # All calls share the window from the first call: four slow merges would take 12 s at 3 s each.
   # The note text is checked because the first cut-off call already yields a (different) note.
   started=$SECONDS

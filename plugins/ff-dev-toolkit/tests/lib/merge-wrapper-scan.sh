@@ -8,6 +8,7 @@
 #   - tests/lib/review-shell-lex.sh  (ff_lex_code, ff_lex_segments, ff_lex_tokens)
 #   - tests/lib/shell-cwd-track.sh   (ff_cwd_init, ff_cwd_track, ff_cwd_expand, ff_cwd_unquote, ff_cwd_var)
 #   - scripts/lib/wsl-notice.sh      (ff_host_is_msys)
+#   - scripts/lib/bounded-run.sh     (ff_run_bounded)
 #
 # 公開関数:
 #   ff_merge_wrapper_judge <command> <cwd>
@@ -481,14 +482,6 @@ ff_mw_gh_api() { # <gh api args...>
     ff_mw_add_note "gh が PATH に無いため merge wrapper 宣言を照会できませんでした。"
     return 2
   fi
-  local tmode=""
-  if command -v timeout >/dev/null 2>&1; then tmode="timeout"
-  elif command -v gtimeout >/dev/null 2>&1; then tmode="gtimeout"
-  elif command -v perl >/dev/null 2>&1; then tmode="perl"
-  else
-    ff_mw_add_note "タイムアウト強制ツール（timeout / gtimeout / perl）が無いため merge wrapper 照会を省略しました。"
-    return 2
-  fi
   [ -n "$MW_GH_STARTED" ] || MW_GH_STARTED=$SECONDS
   local elapsed=$((SECONDS - MW_GH_STARTED))
   [ "$elapsed" -ge "$MW_GH_CUT" ] || elapsed=$MW_GH_CUT
@@ -502,15 +495,12 @@ ff_mw_gh_api() { # <gh api args...>
   MW_GH_CALLS=$((MW_GH_CALLS + 1))
 
   local raw="" rc=0
-  case "$tmode" in
-    timeout | gtimeout)
-      raw="$(env -u GH_REPO -u GH_HOST GH_PROMPT_DISABLED=1 "$tmode" -k 1 "$alarm" gh "$@" </dev/null 2>/dev/null)" || rc=$?
-      ;;
-    perl)
-      raw="$(env -u GH_REPO -u GH_HOST GH_PROMPT_DISABLED=1 perl -e 'alarm shift @ARGV; exec @ARGV; exit 127' "$alarm" gh "$@" </dev/null 2>/dev/null)" || rc=$?
-      ;;
-  esac
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 142 ] || [ "$rc" -eq 143 ]; then
+  raw="$(ff_run_bounded "$alarm" env -u GH_REPO -u GH_HOST GH_PROMPT_DISABLED=1 gh "$@" </dev/null 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 127 ]; then
+    ff_mw_add_note "時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため merge wrapper 照会を省略しました。"
+    return 2
+  fi
+  if [ "$rc" -eq 142 ]; then
     MW_GH_CUT=$((MW_GH_CUT + alarm))
     ff_mw_add_note "gh 照会が ${alarm} 秒上限を超えたため merge wrapper 確認を完了できませんでした。"
     return 2

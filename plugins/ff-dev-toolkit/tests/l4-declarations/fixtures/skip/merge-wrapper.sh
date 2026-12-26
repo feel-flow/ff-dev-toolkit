@@ -22,4 +22,7 @@ EOF
 fx_run() {
   PATH="$fx_wk/bin:$PATH" FF_DEV_TOOLKIT_STATE_DIR="$fx_wk/state" fx_hook hooks/guard-merge-wrapper.sh
 }
-fx_judge() { fx_judge_deny; }
+fx_judge() {
+  fx_judge_deny_or_late tests/lib/merge-wrapper-scan.sh \
+    '秒上限を超えたため merge wrapper 確認を完了できませんでした' 'を使い切ったため merge wrapper 確認を省略しました'
+}

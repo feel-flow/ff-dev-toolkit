@@ -1175,7 +1175,7 @@ else
   fi
 
   echo "== W11: 変異検出 — run-all.sh の --tests-dir 配線を外すと W10 の跳ねが赤になる =="
-  sed 's/ --tests-dir "\$SCRIPT_DIR"//' "$RX4/run-all.sh" >"$RX4/run-all-mut.sh"
+  sed 's/--tests-dir "\$SCRIPT_DIR"//' "$RX4/run-all.sh" >"$RX4/run-all-mut.sh"
   if [[ "$(grep -c -- '--tests-dir "\$SCRIPT_DIR"' "$RX4/run-all.sh")" -ne 1 \
     || "$(grep -c -- '--tests-dir "\$SCRIPT_DIR"' "$RX4/run-all-mut.sh")" -ne 0 ]]; then
     bad "W11: 配線除去変異の差し替えが当たっていない（W11 は空振りする）"

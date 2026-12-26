@@ -102,13 +102,14 @@ for helper in \
   "$root_dir/tests/lib/review-shell-lex.sh" \
   "$root_dir/tests/lib/shell-cwd-track.sh" \
   "$root_dir/scripts/lib/branch-issue.sh" \
+  "$root_dir/scripts/lib/bounded-run.sh" \
   "$root_dir/tests/lib/issue-assign-scan.sh"; do
   # shellcheck disable=SC1090
   if [ ! -r "$helper" ] || [ ! -s "$helper" ] || ! . "$helper"; then
     note "ℹ️ ff-dev-toolkit guard（着手時の自己アサイン）: 判定ヘルパを読めないため、照会せずに通しました。"
   fi
 done
-for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_branch_issue_parse ff_issue_assign_judge; do
+for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_branch_issue_parse ff_bounded_within ff_issue_assign_judge; do
   [ "$(type -t "$fn")" = function ] || note "ℹ️ ff-dev-toolkit guard（着手時の自己アサイン）: 判定関数が無いため、照会せずに通しました。"
 done
 

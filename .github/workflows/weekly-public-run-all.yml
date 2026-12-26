@@ -82,7 +82,12 @@ jobs:
           #     変数が無い環境も fetch 側へ倒す（fail-closed）
           if [ "${GITHUB_RUN_ATTEMPT:-0}" != 1 ] \
             || ! git rev-parse --verify --quiet "refs/remotes/origin/${default_branch}^{commit}" >/dev/null; then
-            git fetch origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_branch}"
+            # checkout は履歴を 1 件しか取らない。そのままでは HEAD の親をたどれず、base を含む HEAD も
+            # 「base が先行している」と誤判定するので、履歴を全部取る。--unshallow は履歴がそろった
+            # repository では失敗するので、shallow のときだけ付ける。
+            unshallow=""
+            [ "$(git rev-parse --is-shallow-repository)" != true ] || unshallow=--unshallow
+            git fetch ${unshallow:+"$unshallow"} origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_branch}"
           fi
           git remote set-head origin "$default_branch"
           test "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD)" = "origin/${default_branch}"

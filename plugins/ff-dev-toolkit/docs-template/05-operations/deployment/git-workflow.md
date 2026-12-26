@@ -388,11 +388,11 @@ grep -n "return " src/render.ts
 **`git add` の後・`git commit` の前に staged 由来の単体チェックを通す**: 下のステップ6「セルフレビュー」の `/pr-review-toolkit:review-pr` や Codex CLI クロスレビューは commit 済みの diff を対象にするため、commit 前の staged 状態でしか見えない違反（例: 日本語コメント中の `$VAR` 直付けマルチバイト展開）を検出する経路がステップ6には無い。ここで `/pre-commit-check`（ff-dev-toolkit スキル。**AI エージェントへのスラッシュコマンドで、シェルコマンドではない点に注意**。または同等の staged 単体チェック）を実行してから commit する。対象は 3 系統ある:
 
 1. staged された `*.sh` に対する mbcs-guard / exit-code-guard の単体チェック
-2. staged ファイルの**種別**（配布 Markdown / 公開同期対象 / shell / docs 仕様文書）から**固定表**で決まる静的 suite のプリフライト。通常の局所変更は `/pre-commit-check` 手順 8 の軽量手順を優先し、staged 固有の確認と変更したシェルの構文・静的解析を行う。固定表を実行する場合、本テンプレートのソースリポジトリでは `docs-gates` / `plugin-root-contract` / `skill-references-existence` / `sync-forbidden-patterns` / `skill-count-consistency` / `run-all` / `shellcheck` / `shellcheck-part2` / `docs-version-changelog` / `docs-frontmatter-repo` を単体で回す。断片をstageした回だけ `changelog-fragments` も回す。名簿のSKILL本線は既存suiteの上限/名簿定義を読む軽量検査でindexのバイト数を測り、上限超過・判定不能ではcommitへ進まない。あわせて version claim の再生成漏れと、公開対象を変えたのに `changelog.d/` 断片が無い状態を見る
+2. staged ファイルの**種別**（配布 Markdown / 公開同期対象 / shell / docs 仕様文書）から**固定表**で決まる静的 suite のプリフライト。通常の局所変更は `/pre-commit-check` 手順 8 の軽量手順を優先し、staged 固有の確認と、変更したシェルの構文・静的解析と、依存の宣言・時間予算の確認を行う。固定表を実行する場合、本テンプレートのソースリポジトリでは `docs-gates` / `plugin-root-contract` / `skill-references-existence` / `sync-forbidden-patterns` / `skill-count-consistency` / `run-all` / `shellcheck` / `shellcheck-part2` / `docs-version-changelog` / `docs-frontmatter-repo` を単体で回す。断片をstageした回だけ `changelog-fragments` も回す。名簿のSKILL本線は既存suiteの上限/名簿定義を読む軽量検査でindexのバイト数を測り、上限超過・判定不能ではcommitへ進まない。あわせて version claim の再生成漏れと、公開対象を変えたのに `changelog.d/` 断片が無い状態を見る
 
 3. staged の `tests/<名>/verify.sh` に対する `<名>-selftest/verify.sh` の単体実行（手順 8 の判定器 `precommit_suites_scan` があわせて導出・実行する）。高速モードと同じ接尾辞・consumer の実在から導出し、名簿や `tests/lib` の依存推測は持たない。selftest 名・単体コマンド・緑/赤の結果を報告に残すまで違反なしとしない。対が無い回は対象なし、未実行・SKIP・取得失敗・内容不一致は未検査として commit へ進まない。詳細は `/pre-commit-check` の「変更 suite の対の selftest」を参照する。
 
-**プリフライトは全件ゲートを置き換えない**。公開前の全件検証を運用する場合、通常 PR の完了条件には変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）を指定し、公開前・安全境界の変更に全件検証を残す（[workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
+**プリフライトは全件ゲートを置き換えない**。公開前の全件検証を運用する場合、通常 PR の完了条件には変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）を指定し、全件検証は公開前に残す。安全境界の変更も、影響する検査を決められれば差分ゲートでよい（全件にする条件は [workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
 
 ```bash
 # AIツール（Claude Code等）で実装後、コミット
@@ -1155,9 +1155,11 @@ esac
 
 ただし**同じコミットに全件緑の記録が既にあれば、部分実行で上書きされない**（`pass@X` は `partial@X` の上位互換の証拠であり、置き換えは安全側への寄与がゼロの情報の純減になるため。差分を覆う印を付けても同じ）。同一ブランチで全件ゲートを回した後にレビュー対応で名指し suite を 1 本回した、という並びは exit 0 のままである。赤い実行と、環境起因で未確認の記録は同じコミットでも従来どおり前回の緑を無効化する。
 
+部分実行でも、**赤の検査だけを 1 回回し直して全部の合格がそろった記録**（`STATUS=partial` と、回し直した検査名の `RERUN_SUITES`。`MODE` が `fast` か `full`）は一致（exit 0）として扱う。変更ベースの回し直しは `COVERS_DIFF` で読む。ff-dev-toolkit の検査スイートでは、赤の回の最後に出るコマンドで回し直す。検査名は `FRESH_REPORT` に出るので、完了報告に残す。
+
 マージ対象 PR のブランチを checkout して照合する。記録の `BRANCH` が現在の名前付きブランチと異なる場合は、SHA が同一でも別ブランチの記録として `UNDETERMINED` / exit 2 を返す。記録側のブランチ名を含む `REASON` と現在のブランチでの再実測を勧める `ACTION` を報告する。同一ブランチの分岐は従来どおり exit 1 で止める。ブランチ情報不明時と `--measured` 明示時の扱いを含む詳細は `skills/close-issue/SKILL.md` 手順7を参照する。
 
-例外は**別 checkout の記録**（Windows の作業機で全件ゲートを WSL の clone で回した、など）として明示した記録だけで、ブランチ名では判定不能にしない。渡し方は `finish.sh precheck <PR番号> --gate-record <記録のパス>`、直接呼ぶなら `check-merge-freshness.sh --record <記録のパス> --record-from-other-checkout`。ブランチ名の代わりに、記録の `COMMIT` が PR の先端（`headRefOid`）と同じ・`STATUS=pass`・`DIRTY=no`・そのコミットが手元に実在することをすべて求め、`COMMIT` が食い違えば exit 1 で止める。読めないパスは検査不成立（exit 3）で、既定の記録へは戻らない。既定の記録先（環境変数で差し替えた記録先を含む）の記録には、従来どおりブランチ名の照合を掛ける。
+例外は**別 checkout の記録**（Windows の作業機で全件ゲートを WSL の clone で回した、など）として明示した記録だけで、ブランチ名では判定不能にしない。渡し方は `finish.sh precheck <PR番号> --gate-record <記録のパス>`、直接呼ぶなら `check-merge-freshness.sh --record <記録のパス> --record-from-other-checkout`。ブランチ名の代わりに、記録の `COMMIT` が PR の先端（`headRefOid`）と同じ・`STATUS=pass`（または上の、赤の検査だけを回し直して合格がそろった記録）・`DIRTY=no`・そのコミットが手元に実在することをすべて求め、`COMMIT` が食い違えば exit 1 で止める。読めないパスは検査不成立（exit 3）で、既定の記録へは戻らない。既定の記録先（環境変数で差し替えた記録先を含む）の記録には、従来どおりブランチ名の照合を掛ける。
 
 比較の材料には **API の値（`headRefOid`）を使う**。`git rev-parse origin/<branch>` は前回 fetch 時点のスナップショットなので、fetch を忘れた回・失敗した回に「古い先端 == 古い実測対象」で一致してしまい、いちばん守りたい経路で fail-open する。`--fetch` は関係の分類（祖先か / 未 push か / 分岐か）にだけ使う。
 

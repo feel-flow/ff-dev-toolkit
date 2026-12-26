@@ -7,7 +7,8 @@
 #   record-gate-head.sh --gate <ラベル> [--status pass|fail|partial|unverified] [--mode <文字列>]
 #                       [--suites <空白区切りの suite 名>] [--stale-only <空白区切りの suite 名>]
 #                       [--covers-diff <SHA40>] [--unverified-steps <空白区切りのステップ名>]
-#                       [--result <文字列>]
+#                       [--suite-results <空白区切りの 名前:状態>] [--run-prefix <前置>]
+#                       [--rerun-suites <空白区切りの suite 名>] [--result <文字列>]
 #                       [--expect-head <SHA40>] [--record <パス>]
 #   record-gate-head.sh --print-path
 #   record-gate-head.sh --print-dirty
@@ -39,6 +40,13 @@
 #                  と判断した PR の base（40 桁の SHA）を印として残す（`COVERS_DIFF=`。
 #                  行は値が無くても常に書く）。本スクリプトはパスを解釈しない。印が現在の
 #                  PR の base と一致するかは照合側が見る。印が無い記録は従来の部分実行のまま。
+#   --suite-results / --run-prefix
+#                  fail のときだけ受ける。赤の検査だけの回し直し（tests/run-all.sh の
+#                  FF_RUN_ALL_RERUN_RED=1。Issue `#3394`）が引き継ぐ、検査ごとの結果と実行モードの
+#                  前置（`SUITE_RESULTS=` / `RUN_PREFIX=`。値があるときだけ行を書く）。中身の意味は
+#                  ランナーが決め、本スクリプトは解釈しない。`SUITE_RESULTS` の無い赤は回し直せない
+#   --rerun-suites partial のときだけ受ける。1 回だけ回し直して合格した suite 名（`RERUN_SUITES=`。
+#                  値があるときだけ行を書く）。全部の検査の合格がそろったことの印を兼ねる
 #   --unverified-steps
 #                  unverified のとき必須。環境起因で未確認のステップ名を空白区切りで残す
 #                  （`UNVERIFIED_STEPS=`。行は値が無くても常に書く）。名前にコロンを含んでよい
@@ -117,7 +125,8 @@
 #   （「一度通ったコミット」が「いま通るコミット」に化ける）。赤い回は
 #   `--status fail` で記録を**無効化**すること。
 #
-#   **例外は 1 つだけ: 同じ `COMMIT` の `pass` を `partial` で潰さない。**
+#   **例外は、同じ `COMMIT` の全部の合格を `partial` で潰さないことだけ。** 対象は `pass` と、赤の
+#   回し直しで全部の合格がそろった `partial`（`RERUN_SUITES` があり `MODE` が fast / full）。
 #   `pass@X` は「そのツリーで既定一覧が丸ごと通った」という、`partial@X` の上位互換の
 #   証拠である。同じ X に対して名指し実行を 1 本足しただけで照合が exit 0 → exit 2 へ
 #   変わるのは、安全側への寄与がゼロの情報の純減で、REASON は「同じツリーで全件が
@@ -129,12 +138,15 @@
 #   上のとおり load-bearing で、`fail` まで「上書きしない」に含めると「一度通ったコミット」が
 #   「いま通るコミット」に化ける経路がそのまま戻る。`unverified` も同じ向きで上書きする
 #   （未確認を緑のまま残さない）。判定材料は**取り込む status が `partial` であること**
-#   だけで、既存側は「v1 として解釈できる `pass` で `COMMIT` が同じ」を全部満たすときに
-#   限って残す（解釈できない記録は残さず上書きする — 読めない記録を温存する理由が無い）。
+#   だけで、既存側は「v1 として解釈できる `pass`（か上の印の付いた `partial`）で `COMMIT` が
+#   同じ」を全部満たすときに限って残す（解釈できない記録は残さず上書きする — 読めない記録を
+#   温存する理由が無い）。変更ベースの回し直しは残さない — 新しい base で回した `COVERS_DIFF` を
+#   書けなくなるため。
 #
-#   照合側が**無出力の exit 0 で通すのは `STATUS=pass` だけ**である。`partial` と
-#   `unverified` は一致していても「判定不能」として報告され、`fail` と未知の値も
-#   同じく通らない。`RECORD_VERSION` は 1 のままにする。`unverified` は旧照合器の
+#   照合側が**無出力の exit 0 で通すのは、`STATUS=pass` と、上の印の付いた `partial` だけ**
+#   である。それ以外の `partial` と `unverified` は一致していても「判定不能」として報告され、
+#   `fail` と未知の値も同じく通らない。印を知らない旧照合器は `partial` として判定不能にする。
+#   `RECORD_VERSION` は 1 のままにする。`unverified` は旧照合器の
 #   STATUS allowlist の `*)` に落ちて判定不能になり、新しいキーは旧照合器が読み飛ばす。
 #   版を上げると、新しい記録器の記録を旧照合器が丸ごと解釈不能にするだけで、
 #   昇格不能性は STATUS の未知値で既に足りている。
@@ -183,6 +195,9 @@ SUITES=""
 STALE_ONLY=""
 COVERS_DIFF=""
 UNVERIFIED_STEPS=""
+SUITE_RESULTS=""
+RUN_PREFIX=""
+RERUN_SUITES=""
 RESULT=""
 EXPECT_HEAD=""
 RECORD_PATH=""
@@ -238,6 +253,22 @@ while [[ $# -gt 0 ]]; do
       # --suites と同じ理由で CR/LF を空白へ畳む（記録は 1 行 1 キー）。
       # コロンはステップ名の一部なので残す（test:review-cli-config）。
       UNVERIFIED_STEPS="$(printf '%s' "$2" | tr '\r\n' '  ')"
+      shift 2
+      ;;
+    # 3 つとも --suites と同じ理由で CR/LF を空白へ畳む（記録は 1 行 1 キー）
+    --suite-results)
+      [[ $# -ge 2 ]] || fail "--suite-results に値がありません"
+      SUITE_RESULTS="$(printf '%s' "$2" | tr '\r\n' '  ')"
+      shift 2
+      ;;
+    --run-prefix)
+      [[ $# -ge 2 ]] || fail "--run-prefix に値がありません"
+      RUN_PREFIX="$(printf '%s' "$2" | tr '\r\n' '  ')"
+      shift 2
+      ;;
+    --rerun-suites)
+      [[ $# -ge 2 ]] || fail "--rerun-suites に値がありません"
+      RERUN_SUITES="$(printf '%s' "$2" | tr '\r\n' '  ')"
       shift 2
       ;;
     --result) [[ $# -ge 2 ]] || fail "--result に値がありません"; RESULT="$2"; shift 2 ;;
@@ -446,6 +477,10 @@ fi
 # 読まない値が「検証済み」の隣に並ぶ
 [[ -z "$STALE_ONLY" || "$STATUS" == "fail" ]] \
   || fail "--stale-only は --status fail のときだけ指定できます（受領: status=${STATUS}）"
+[[ -z "${SUITE_RESULTS}${RUN_PREFIX}" || "$STATUS" == "fail" ]] \
+  || fail "--suite-results / --run-prefix は --status fail のときだけ指定できます（受領: status=${STATUS}）"
+[[ -z "$RERUN_SUITES" || "$STATUS" == "partial" ]] \
+  || fail "--rerun-suites は --status partial のときだけ指定できます（受領: status=${STATUS}）"
 
 is_sha40() {
   case "$1" in
@@ -494,8 +529,8 @@ fi
 # 情報損失にしかならない。
 #
 # **`fail` には掛けない。** 条件は「取り込む status が partial」で、既存側は v1 として
-# 解釈できる `pass` かつ `COMMIT` が同じときだけ残す。読めない記録・別コミットの記録・
-# `partial` / `fail` の記録は従来どおり上書きする。
+# 解釈できる `pass`（か、赤の回し直しで全部の合格がそろった印の付いた `partial`）かつ `COMMIT` が
+# 同じときだけ残す。読めない記録・別コミットの記録・ほかの `partial` / `fail` の記録は上書きする。
 #
 # 判定は `git status` の実行より**前**に置く。書かないと決まった回に木の状態を調べる
 # 必要はなく、汚れた木での名指し実行が（書かないにもかかわらず）exit 2 で落ちるのも
@@ -506,7 +541,13 @@ if [[ "$STATUS" == "partial" && -f "$TARGET" ]]; then
   PREV_VERSION="$(sed -n 's/^RECORD_VERSION=//p' "$TARGET" 2>/dev/null | head -n 1)"
   PREV_STATUS="$(sed -n 's/^STATUS=//p' "$TARGET" 2>/dev/null | head -n 1)"
   PREV_COMMIT="$(sed -n 's/^COMMIT=//p' "$TARGET" 2>/dev/null | head -n 1)"
-  if [[ "$PREV_VERSION" == "$RECORD_VERSION" && "$PREV_STATUS" == "pass" && "$PREV_COMMIT" == "$COMMIT" ]]; then
+  PREV_FULL="$PREV_STATUS"
+  if [[ "$PREV_STATUS" == "partial" && -z "$RERUN_SUITES" && -n "$(sed -n 's/^RERUN_SUITES=//p' "$TARGET" 2>/dev/null | head -n 1)" ]]; then
+    case "$(sed -n 's/^MODE=//p' "$TARGET" 2>/dev/null | head -n 1)" in
+      fast | full) PREV_FULL="pass" ;;
+    esac
+  fi
+  if [[ "$PREV_VERSION" == "$RECORD_VERSION" && "$PREV_FULL" == "pass" && "$PREV_COMMIT" == "$COMMIT" ]]; then
     # 成功時は無出力の契約を守る（記録の内容は既に正しい。呼び出し側に足す情報が無い）
     exit 0
   fi
@@ -533,9 +574,13 @@ RECORDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # 鮮度赤だけという分類は「COMMIT の clean なツリーを測った結果」でなければ意味を持たない。
 # 汚れた木・走行中に HEAD が動いた回の赤い記録は無効化としては書くが、分類は空にする —
-# 残すと照合側が別のツリーの赤を根拠に「名指しで回し直せば足りる」と案内する
+# 残すと照合側が別のツリーの赤を根拠に「名指しで回し直せば足りる」と案内する。
+# 検査ごとの結果と回し直しの印も同じ（別のツリーの合格を引き継がせない）
 if [[ "$DIRTY" != "no" || ( -n "$EXPECT_HEAD" && "$EXPECT_HEAD" != "$COMMIT" ) ]]; then
   STALE_ONLY=""
+  SUITE_RESULTS=""
+  RUN_PREFIX=""
+  RERUN_SUITES=""
 fi
 
 TARGET_DIR="$(dirname "$TARGET")"
@@ -559,6 +604,9 @@ TMP="${TARGET}.tmp.$$"
   printf 'STALE_ONLY_FAILED=%s\n' "$STALE_ONLY"
   printf 'COVERS_DIFF=%s\n' "$COVERS_DIFF"
   printf 'UNVERIFIED_STEPS=%s\n' "$UNVERIFIED_STEPS"
+  [[ -z "$SUITE_RESULTS" ]] || printf 'SUITE_RESULTS=%s\n' "$SUITE_RESULTS"
+  [[ -z "$RUN_PREFIX" ]] || printf 'RUN_PREFIX=%s\n' "$RUN_PREFIX"
+  [[ -z "$RERUN_SUITES" ]] || printf 'RERUN_SUITES=%s\n' "$RERUN_SUITES"
   printf 'RESULT=%s\n' "$RESULT"
   printf 'RECORDED_AT=%s\n' "$RECORDED_AT"
 } > "$TMP" 2>/dev/null || { rm -f "$TMP" 2>/dev/null || true; fail "記録を書き込めません: ${TARGET}"; }

@@ -18,7 +18,8 @@
 #   --record-from-other-checkout
 #                  --record の記録は別の checkout（WSL の clone など）で測ったものだと宣言する。
 #                  記録の BRANCH と現在のブランチの照合だけを外し、一致は「COMMIT == --remote-head・
-#                  STATUS=pass・DIRTY=no・そのコミットが手元に実在」のときだけ。記録が読めなければ
+#                  STATUS=pass（か、赤の回し直しで合格がそろった記録）・DIRTY=no・そのコミットが
+#                  手元に実在」のときだけ。記録が読めなければ
 #                  検査不成立（exit 3）。--record を伴わない宣言・--measured / --print-record との併用も検査不成立
 #   --fetch        関係の分類前に `git fetch <remote>` を行う（リモートのコミットが
 #                  手元に無いと ancestor / divergent を区別できないため）
@@ -34,7 +35,7 @@
 #                  一致時の無出力を崩さずに、報告へ実測の素性を載せるための入口
 # --- usage:end ---
 #
-# 記録の **MODE は判定に使わない**（高速モードの記録でも一致なら exit 0）。全件実行が
+# 記録の **MODE で合否を分けない**（高速モードの記録でも一致なら exit 0）。全件実行が
 # 要るのは公開同期の定期実行点（毎回全件。ADR-086）であって、マージのたびではない。ここで
 # モードを合否に混ぜると、この検査が実行モードの方針を二重に持つことになる。代わりに
 # `--print-record` でモードを報告へ回し、「93/93」と過大に述べない材料にする。
@@ -48,6 +49,11 @@
 # allowlist の `*)` に落ちるので、知らない版に食わせても判定不能にしかならない。
 # **「MODE で判定すれば単純」と後から畳まないこと。** 単純になるのと引き換えに、
 # この検査が塞いでいる false green の入口が 2 つ開く。
+#
+# MODE を見るのは 1 か所だけ。赤の検査だけを回し直して全部の合格がそろった記録（`STATUS=partial` と
+# `RERUN_SUITES`。Issue `#3394`）は、`MODE` が `fast` か `full` のときだけ pass と同じに扱う。変更ベースの
+# 回し直しは従来どおり部分実行として `COVERS_DIFF` で読む — exit 0 にすると、1 回で緑だった
+# 変更ベースより強い扱いになる。`MODE` の未知の値は部分実行のまま（fail-closed）。
 #
 # 守っている窓:
 #   ローカルで回したゲートの結果は**特定コミットに対する実測**である。実測とマージの
@@ -77,9 +83,10 @@
 #       この終了コードの役割。`--record-from-other-checkout` で明示した記録だけは
 #       「別ブランチの記録」をこの理由に数えない（それ以外の理由は同じ）
 #
-#       部分実行（`STATUS=partial`）は「リモート先端 == 実測対象」が成り立っていても
-#       判定不能へ倒す。名指しした suite しか回っていない記録を全件緑へ昇格させないため
-#       であって、その記録が信用できないという意味ではない。だから REASON は
+#       部分実行（`STATUS=partial`。赤の回し直しで全部の合格がそろった記録を除く）は
+#       「リモート先端 == 実測対象」が成り立っていても判定不能へ倒す。名指しした suite しか
+#       回っていない記録を全件緑へ昇格させないためであって、その記録が信用できないという
+#       意味ではない。だから REASON は
 #       **何を検証したのか**（`SUITES=` の中身・ゲート名・実測時刻）を名指しし、
 #       ACTION は「その範囲で差分の意味を検査できているならマージしてよい」と述べる
 #       — 毎回同じ黄色い警告を出すだけのゲートは、そのうち読まれなくなる。
@@ -117,7 +124,8 @@
 #   `--print-record` の契約:
 #     exit 0 … 既知のキー（RECORD_VERSION / STATUS / COMMIT / BRANCH / DIRTY /
 #              IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED / GATE / MODE /
-#              SUITES / RESULT / RECORDED_AT / COVERS_DIFF / UNVERIFIED_STEPS）を `KEY=値` で出力する。
+#              SUITES / RESULT / RECORDED_AT / COVERS_DIFF / UNVERIFIED_STEPS / RERUN_SUITES）を
+#              `KEY=値` で出力する。RERUN_SUITES は、1 回だけ回し直して合格した suite 名。
 #              IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED は、汚れの
 #              判定から外した未追跡ファイルのパターン・件数・パス（record-gate-head.sh の
 #              FF_GATE_RECORD_IGNORE_UNTRACKED）で、照合には使わない
@@ -326,6 +334,7 @@ RECORD_SUITES=""
 RECORD_MODE=""
 RECORD_COVERS_DIFF=""
 RECORD_UNVERIFIED_STEPS=""
+RECORD_RERUN_SUITES=""
 
 SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
@@ -404,7 +413,7 @@ if [[ "$PRINT_RECORD" -eq 1 ]]; then
   # IGNORE_UNTRACKED_PATTERNS / IGNORED_UNTRACKED_COUNT / IGNORED_UNTRACKED は、汚れの判定から
   # 外した未追跡ファイル（FF_GATE_RECORD_IGNORE_UNTRACKED。Issue `#3211`）。照合には使わず、
   # 報告に「何を外して DIRTY=no にしたか」を載せる材料として写す。
-  RECORD_BODY="$(LC_ALL=C awk '/^(RECORD_VERSION|STATUS|COMMIT|BRANCH|DIRTY|IGNORE_UNTRACKED_PATTERNS|IGNORED_UNTRACKED_COUNT|IGNORED_UNTRACKED|GATE|MODE|SUITES|RESULT|RECORDED_AT|COVERS_DIFF|UNVERIFIED_STEPS)=/ { print }' "$RECORD_PATH")"
+  RECORD_BODY="$(LC_ALL=C awk '/^(RECORD_VERSION|STATUS|COMMIT|BRANCH|DIRTY|IGNORE_UNTRACKED_PATTERNS|IGNORED_UNTRACKED_COUNT|IGNORED_UNTRACKED|GATE|MODE|SUITES|RESULT|RECORDED_AT|COVERS_DIFF|UNVERIFIED_STEPS|RERUN_SUITES)=/ { print }' "$RECORD_PATH")"
   if [[ -z "$RECORD_BODY" ]]; then
     printf 'FRESHNESS=UNDETERMINED\n'
     printf 'REASON=%s\n' "記録に既知のキーがありません: ${RECORD_PATH}"
@@ -482,12 +491,13 @@ if [[ -z "$MEASURED" ]]; then
   RECORD_BRANCH="$(sed -n 's/^BRANCH=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   RECORD_GATE="$(sed -n 's/^GATE=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   RECORD_AT="$(sed -n 's/^RECORDED_AT=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
-  # 部分実行の報告材料。**判定には使わない**（MODE を判定に混ぜない契約はヘッダ参照）。
+  # 部分実行の報告材料。MODE を判定に使うのは、赤の回し直しの記録だけ（ヘッダ参照）。
   RECORD_SUITES="$(sed -n 's/^SUITES=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   RECORD_MODE="$(sed -n 's/^MODE=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   # 行が無い旧記録は空。空と「印が無い」は同じ（被覆にも未確認の名指しにもしない）。
   RECORD_COVERS_DIFF="$(sed -n 's/^COVERS_DIFF=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   RECORD_UNVERIFIED_STEPS="$(sed -n 's/^UNVERIFIED_STEPS=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
+  RECORD_RERUN_SUITES="$(sed -n 's/^RERUN_SUITES=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
   # 赤が鮮度分類の suite だけで説明できた回の suite 名（run-all が書く。旧記録には行が無い）。
   # 案内の材料であって判定の根拠ではない — 一致・不一致の判定には使わない。
   RECORD_STALE_ONLY="$(sed -n 's/^STALE_ONLY_FAILED=//p' "$RECORD_PATH" 2>/dev/null | head -n 1)"
@@ -615,6 +625,15 @@ if [[ "$MEASURED" == "$REMOTE_HEAD" ]]; then
     undetermined "環境起因で未確認: ${RECORD_UNVERIFIED_STEPS:-（ステップ名の記録なし）}" \
                  "環境を直す（例: toolkit の更新）か、未確認のステップを PR 本文に記録して判断する"
   fi
+
+  # >>> ff-rerun-red-complete（tests/merge-freshness がこの範囲を抜いた複製で、旧版の照合器が
+  # 判定不能のままにすることを実測する。Issue `#3394`）
+  # 赤の検査だけの回し直しで、選ばれた検査の合格がそろった記録。汚れ・コミット・ブランチの照合は pass と
+  # 同じものを上で通している。
+  if [[ "$RECORD_PARTIAL" -eq 1 && -n "$RECORD_RERUN_SUITES" ]]; then
+    case "$RECORD_MODE" in fast | full) RECORD_PARTIAL=0 ;; esac
+  fi
+  # <<< ff-rerun-red-complete
 
   if [[ "$RECORD_PARTIAL" -eq 1 ]]; then
     # 印の一致は全件緑へ昇格させない。REASON は従来の「記録は部分実行です」を残したまま、

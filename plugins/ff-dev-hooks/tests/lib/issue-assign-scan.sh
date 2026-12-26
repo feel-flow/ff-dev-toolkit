@@ -3,7 +3,8 @@
 # ブランチ作成時に未アサインの open Issue を静的に見つける共有ヘルパ。
 # PreToolUse の hooks/guard-issue-assign.sh が停止文だけを持ち、判定はここ。
 # 字句解析は tests/lib/review-shell-lex.sh、同じ呼び出しの作業ディレクトリの追跡は
-# tests/lib/shell-cwd-track.sh、ブランチ名の Issue 番号抽出は scripts/lib/branch-issue.sh。
+# tests/lib/shell-cwd-track.sh、ブランチ名の Issue 番号抽出は scripts/lib/branch-issue.sh、
+# 照会の時間の上限は scripts/lib/bounded-run.sh。
 #
 # ff_issue_assign_judge <コマンド> <cwd>
 #   stdout の 1 行目:
@@ -2027,27 +2028,17 @@ EOF
   return 0
 }
 
-ff_ia_timeout_cmd() {
-  if command -v timeout >/dev/null 2>&1; then
-    printf 'timeout'
-  elif command -v gtimeout >/dev/null 2>&1; then
-    printf 'gtimeout'
-  fi
-}
-
-ff_ia_run_gh_capture() { # <qdir> <out_file> <err_file> <timeout_cmd> <gh args...>
-  local qdir="$1" outf="$2" errf="$3" tmo="$4" rc=0
-  shift 4
+# 照会 1 回。上限は 1 回 4 秒・判定の開始（IA_STARTED）から 8 秒で、上限を過ぎた gh はその子ごと止める。
+# 上限を掛ける手段が無ければ起動しない（scripts/lib/bounded-run.sh）。どちらも照会の失敗として扱う。
+ff_ia_run_gh_capture() { # <qdir> <out_file> <err_file> <gh args...>
+  local qdir="$1" outf="$2" errf="$3" rc=0
+  shift 3
   if [ ! -d "$qdir" ]; then
     return 1
   fi
   (
     cd "$qdir" || exit 1
-    if [ -n "$tmo" ]; then
-      GH_PROMPT_DISABLED=1 "$tmo" 4 "$@"
-    else
-      GH_PROMPT_DISABLED=1 "$@"
-    fi
+    GH_PROMPT_DISABLED=1 ff_bounded_within "$IA_STARTED" 8 4 "$@"
   ) >"$outf" 2>"$errf" || rc=$?
   return "$rc"
 }
@@ -2152,7 +2143,7 @@ ff_ia_pa_exempts() { # <snap> <login> <owner_repo> <url_host>
 }
 
 ff_ia_query_dir() { # <qdir> <out_dir>
-  local qdir="$1" out_dir="$2" q tmo user_pid="" user_rc=0 default_login="" default_failed=0
+  local qdir="$1" out_dir="$2" q user_pid="" user_rc=0 default_login="" default_failed=0
   local uniq_nums="" idx=0 n f
   q="$out_dir"
   mkdir -p "$q" || return 1
@@ -2176,13 +2167,12 @@ ${n}
     idx=$((idx + 1))
   done
   [ -n "$uniq_nums" ] || return 0
-  tmo="$(ff_ia_timeout_cmd)"
-  ff_ia_run_gh_capture "$qdir" "$q/user" "$q/user.err" "$tmo" gh api user --jq .login &
+  ff_ia_run_gh_capture "$qdir" "$q/user" "$q/user.err" gh api user --jq .login &
   user_pid=$!
   local issue_pids="" issue_nums=""
   while IFS= read -r n; do
     [ -n "$n" ] || continue
-    ff_ia_run_gh_capture "$qdir" "$q/issue_${n}" "$q/issue_${n}.err" "$tmo" gh issue view "$n" --json state,assignees,url &
+    ff_ia_run_gh_capture "$qdir" "$q/issue_${n}" "$q/issue_${n}.err" gh issue view "$n" --json state,assignees,url &
     issue_pids="${issue_pids} $!"
     issue_nums="${issue_nums} ${n}"
   done <<EOF
@@ -2248,7 +2238,7 @@ EOF
         host_idx=$((host_idx + 1))
         host_file="$q/host_user_${host_idx}"
         hrc=0
-        ff_ia_run_gh_capture "$qdir" "$host_file" "${host_file}.err" "$tmo" gh api --hostname "$IA_URL_HOST" user --jq .login || hrc=$?
+        ff_ia_run_gh_capture "$qdir" "$host_file" "${host_file}.err" gh api --hostname "$IA_URL_HOST" user --jq .login || hrc=$?
         if [ "$hrc" -eq 0 ] && [ -s "$host_file" ]; then
           host_login="$(ff_ia_sanitize "$(head -n 1 "$host_file")")"
           host_login="${host_login#"${host_login%%[![:space:]]*}"}"
@@ -2297,14 +2287,15 @@ EOF
 }
 
 ff_issue_assign_judge() {
+  IA_STARTED=$SECONDS
   local cmd="$1" cwd="$2" code="" lex_rc=0 segs="" rest piece seg_rc=0 fn conn
   case "$cmd" in
     *switch*|*checkout*|*worktree*) ;;
     *) printf 'allow\n'; return 0 ;;
   esac
-  for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_branch_issue_parse; do
+  for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_branch_issue_parse ff_bounded_within; do
     if [ "$(type -t "$fn")" != function ]; then
-      printf 'note\n字句解析・作業ディレクトリ追跡・ブランチ解析の関数が無いため、着手時の自己アサイン確認を省略しました\n'
+      printf 'note\n字句解析・作業ディレクトリ追跡・ブランチ解析・時間の上限の関数が無いため、着手時の自己アサイン確認を省略しました\n'
       return 0
     fi
   done

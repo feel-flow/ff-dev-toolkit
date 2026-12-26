@@ -595,6 +595,7 @@ antigravity-hooks-sync/verify.sh
 antigravity-plugins-sync/verify.sh
 changelog-fragments/cases/attribution.sh
 changelog-fragments/cases/footer.sh
+changelog-fragments/cases/identity.sh
 changelog-fragments/cases/parallel-branches.sh
 changelog-public-tags-selftest/verify.sh
 check-agents-md/verify.sh
@@ -615,6 +616,7 @@ guard-default-branch-commit/verify.sh
 guard-exit-code/git-write-chain.sh
 guard-gate-in-flight/verify.sh
 guard-issue-collision/verify.sh
+guard-merge-wrapper/hook-gh-stall-cases.sh
 guard-merge-wrapper/verify.sh
 guard-review-in-flight/cases/lock-and-lanes.sh
 guard-review-in-flight/lane-private-cases.sh
@@ -656,6 +658,7 @@ multi-agent-timeout/verify.sh
 mutation-harness/verify.sh
 precommit-exec-bit/verify.sh
 precommit-selftest-pairs/verify.sh
+precommit-suites/verify.sh
 release-required-selftest/verify.sh
 review-ac-context/verify.sh
 review-capture-fail-loud/verify.sh
@@ -664,6 +667,7 @@ review-wrapper-shim/base-ref-diff-guard-cases.sh
 review-wrapper-shim/codex-absent-real-orchestrator-cases.sh
 review-wrapper-shim/recovery-mode-cases.sh
 reviewer-pair/verify.sh
+run-all-rerun-red/verify.sh
 run-all-startup-load/verify.sh
 security-review-gate/verify.sh
 shared-version-convergence/cases/adr-collision.sh

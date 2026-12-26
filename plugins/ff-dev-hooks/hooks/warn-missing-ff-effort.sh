@@ -17,7 +17,8 @@
 #      `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/` 配下へ束縛記録を追記する。
 #
 # 引用の外の && || ; | と改行だけをコマンドの区切りにする。閉じない引用はそこで切らない。
-# - ff-effort の注意: 本文に `<!-- ff-effort:begin -->` が無い Issue だけ追加文脈へ返す（ブロックがある、gh 不在、取得不能時は ff-effort 注意を出さない）。
+# - ff-effort の注意: 本文に `<!-- ff-effort:begin -->` が無い Issue だけ追加文脈へ返す（ブロックがある、gh 不在、
+#   取得不能時、時間の上限で照会を打ち切ったときは ff-effort 注意を出さない）。
 # - 知見検索とセッション ACE 案内: ブランチ名から Issue 番号（scripts/lib/branch-issue.sh）を読めたときは、
 #   ff-effort ブロックの有無や gh の有無に関わらず、対象リポジトリごとに 1 回 `/knowledge-lookup` 案内と
 #   同一セッションで記録した確定 ACE 知見 ID（ある場合のみ）を `hookSpecificOutput.additionalContext` へ返す。
@@ -31,6 +32,8 @@
 # 読めないときは `#` の案内だけを出さない。新しい環境変数は置かない。
 # bash 3.2（stock macOS）互換。連想配列は使わない。
 
+# 照会の時間の上限の起点。フックの枠は起動から数えるので、照会より前の処理も含める
+hook_started=$SECONDS
 input=""
 IFS= read -r -d '' input || true
 
@@ -506,8 +509,11 @@ done <<EOF
 $hint_pairs
 EOF
 
+# gh は応答が無いと返らない。フックの枠（10 秒）で切られると、後ろの知見検索の案内まで失われ、gh のプロセスも残る。
+# 1 回 4 秒・フックの起動から 8 秒で自分から打ち切り、以後の Issue は照会しない（Issue `#3412`）。
 missing_list=""
-if command -v gh >/dev/null 2>&1; then
+# shellcheck source=../scripts/lib/bounded-run.sh
+if command -v gh >/dev/null 2>&1 && . "${BASH_SOURCE[0]%/*}/../scripts/lib/bounded-run.sh" 2>/dev/null; then
   while IFS= read -r record; do
     [ -n "$record" ] || continue
     repo="${record%%$'\t'*}"
@@ -523,8 +529,12 @@ if command -v gh >/dev/null 2>&1; then
     esac
     body=""
     view_rc=0
-    body="$(cd "$repo" && GH_PROMPT_DISABLED=1 gh issue view "$issue" --json body --jq .body 2>/dev/null)" || view_rc=$?
-    [ "$view_rc" -eq 0 ] || continue
+    body="$(cd "$repo" && GH_PROMPT_DISABLED=1 ff_bounded_within "$hook_started" 8 4 gh issue view "$issue" --json body --jq .body 2>/dev/null </dev/null)" || view_rc=$?
+    case "$view_rc" in
+      0) ;;
+      127 | 142) break ;;
+      *) continue ;;
+    esac
     case "$body" in
       *'<!-- ff-effort:begin -->'*) continue ;;
     esac

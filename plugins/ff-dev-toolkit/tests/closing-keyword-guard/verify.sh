@@ -42,10 +42,12 @@
 #
 # 変異検出: close-issue SKILL.md 手順 3 から「根拠は AC の指す対象を測っているか」の行を消すと、手順 3 の節を見る 4 針（上位視点・対象一致の 1 行・測れない = 未達・原因未確定の報告）が赤（2026-09-27 実測）。
 # 変異検出: guard-merge-closing-keyword.sh の --body-file の判定を `/` 始まりだけへ戻すと、merge hook の「MSYSではC:/のbody-fileを絶対パスとして読む」が赤（368/1。2026-10-26 WSL 実測。Issue `#2367`）。
+# 変異検出: gh の時間の上限を、perl の alarm の後に exec する形へ戻すと、merge hook の slow照会の 2 件と MSYS の slow照会の 2 件が赤（2026-12-25 macOS 実測。Issue `#3408`）。代役の gh は
+#   SIGALRM で終わらない形にしてある（本物の gh と同じ。SIGALRM で終わる代役では、この変異が緑のまま通る）。代役が起動していない回も赤。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/check-closing-keywords.sh hooks/guard-merge-closing-keyword.sh hooks/asdd-hook-gate.sh scripts/lib/l4-declarations.tsv
-# run-all-depends: scripts/lib/merge-message.sh scripts/lib/finish-precheck.* tests/lib/section-scope.sh tests/lib/review-shell-lex.*
+# run-all-depends: scripts/lib/merge-message.sh scripts/lib/bounded-run.* tests/lib/stall-command.sh scripts/lib/finish-precheck.* tests/lib/section-scope.sh tests/lib/review-shell-lex.*
 # run-all-depends: skills/close-issue/SKILL.md skills/close-issue/references/merge-gate.md skills/close-issue/references/ac-judgement.md
 # run-all-depends: skills/close-issue/references/report.md skills/close-issue/references/prless-close.md
 # run-all-depends: docs-template/05-operations/deployment/git-workflow.md docs-template/05-operations/deployment/workflow-principles.md

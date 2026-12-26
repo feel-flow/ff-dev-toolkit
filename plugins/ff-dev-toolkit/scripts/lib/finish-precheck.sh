@@ -1003,6 +1003,10 @@ cmd_precheck() {
     assert_bundled_shebang_lf "${FRESHNESS}"
     FRESH_RECORD="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${FRESHNESS}" --print-record ${print_record_args[@]+"${print_record_args[@]}"} 2>/dev/null || true)"
   fi
+  # 赤の検査だけを回し直して合格にした回は、その名前をどちらの報告にも残す（ADR-106 規則 A。Issue `#3394`）
+  local fresh_rerun=""
+  fresh_rerun="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^RERUN_SUITES=//p' | head -n 1)"
+  [[ -z "$fresh_rerun" ]] || FRESH_REPORT="${FRESH_REPORT} — 1 回だけ回し直して合格: ${fresh_rerun}"
   fresh_ignored_count="$(printf '%s\n' "${FRESH_RECORD}" | sed -n 's/^IGNORED_UNTRACKED_COUNT=//p' | head -n 1)"
   case "$fresh_ignored_count" in
     ''|0|*[!0-9]*) ;;

@@ -2,7 +2,8 @@
 #
 # 同じ Issue のブランチ作成と PR 作成を静的に見つける共有ヘルパ。
 # PreToolUse の hooks/guard-issue-collision.sh が停止文だけを持ち、判定はここ。
-# 字句解析は tests/lib/review-shell-lex.sh、同じ呼び出しの作業ディレクトリの追跡は tests/lib/shell-cwd-track.sh。
+# 字句解析は tests/lib/review-shell-lex.sh、同じ呼び出しの作業ディレクトリの追跡は tests/lib/shell-cwd-track.sh、
+# 照会の時間の上限は scripts/lib/bounded-run.sh（どれも呼び出し側が先に source する）。
 #
 # ff_issue_collision_judge <コマンド> <cwd>
 #   stdout の 1 行目:
@@ -880,20 +881,6 @@ ff_ic_parse_local_author_file() { # <file> → _IC_AUTHOR へ格納。非空な�
   [ -n "$_IC_AUTHOR" ]
 }
 
-# 期限強制コマンド（timeout / gtimeout / perl alarm）経由で外部コマンドを実行する。
-# 期限強制の手段が無い環境では未制限の待機を起こさず rc 1 で打ち切る（確定済み deny の 10 秒枠を守る）。
-ff_ic_run_bounded() { # <secs> <cmd...>
-  local secs="$1"
-  shift
-  if [ -n "${IC_TMO-}" ]; then
-    "$IC_TMO" "$secs" "$@"
-  elif [ -n "${IC_PERL-}" ]; then
-    "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$secs" "$@"
-  else
-    return 1
-  fi
-}
-
 # origin URL から GitHub / GHES のホスト名と owner/repo を抽出する。
 ff_ic_parse_origin_url() { # <url> → _IC_ORIGIN_HOST / _IC_ORIGIN_SLUG へ格納。解析できたら rc 0
   local u="${1-}" scheme="" rest="" authority="" host="" path="" owner="" repo_name=""
@@ -976,21 +963,13 @@ ff_ic_origin_target() { # <qdir>
 }
 
 # ローカル git log -1（partial clone 遅延取得・置換 ref・対話入力を封じた単発照会）
-ff_ic_branch_author_local() { # <qdir> <sha> [<tmo>] [<secs>] [<outf>]
-  local qdir="$1" sha="$2" tmo="${3-}" secs="${4:-2}" outf="${5:-$IC_QTMP/loc_single.out}"
+ff_ic_branch_author_local() { # <qdir> <sha> <secs> <outf>
+  local qdir="$1" sha="$2" secs="$3" outf="$4"
   ff_ic_is_hex_sha "$sha" || return 1
   [ -d "$qdir" ] || return 1
-  if [ -n "$tmo" ]; then
-    GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GIT_SSH_COMMAND=/usr/bin/false \
-      "$tmo" "$secs" git -C "$qdir" --no-replace-objects -c log.showSignature=false -c credential.interactive=never \
-      log -1 --format='%an%n%ae' "$sha" -- </dev/null >"$outf" 2>/dev/null || return 1
-  elif [ -n "${IC_PERL-}" ]; then
-    GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GIT_SSH_COMMAND=/usr/bin/false \
-      "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$secs" git -C "$qdir" --no-replace-objects -c log.showSignature=false -c credential.interactive=never \
-      log -1 --format='%an%n%ae' "$sha" -- </dev/null >"$outf" 2>/dev/null || return 1
-  else
-    return 1
-  fi
+  GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GIT_SSH_COMMAND=/usr/bin/false \
+    ff_run_bounded "$secs" git -C "$qdir" --no-replace-objects -c log.showSignature=false -c credential.interactive=never \
+    log -1 --format='%an%n%ae' "$sha" -- </dev/null >"$outf" 2>/dev/null || return 1
   ff_ic_parse_local_author_file "$outf" || return 1
   printf '%s' "$_IC_AUTHOR"
   return 0
@@ -1041,11 +1020,11 @@ ff_ic_worktree_status() { # <porcelain_file> <branch_short>
 
 # 衝突したリモートブランチ（IC_BR_HITS: <short>\t<sha>\t<qdir>\t<grp_pr_ok>）ごとに、最後のコミット作成者と
 # worktree checkout 有無を調べ、`branch <short>\t<author>\t<worktree>` を stdout へ出す。
-# run-bash-hooks.sh の子時間枠（10 秒）を確実に守るため、期限強制手段（timeout/gtimeout/perl）があり、
-# 残り時間予算（最大 7 秒起点）内にある場合のみ worktree list と git log を第 1 段並列・
-# 未取得 SHA の gh api 補完を第 2 段並列で実行する。
+# run-bash-hooks.sh の子時間枠（10 秒）を確実に守るため、残り時間予算（最大 7 秒起点）内にある場合のみ
+# worktree list と git log を第 1 段並列・未取得 SHA の gh api 補完を第 2 段並列で実行する。
+# 時間の上限を掛ける手段が無い環境では ff_run_bounded がどれも起動せず、作成者も worktree も「不明」になる。
 ff_ic_emit_branches() {
-  local line short sha qdir pr_ok tmo="${IC_TMO-}" wt_count=0 wi wt_file="" found_wt
+  local line short sha qdir pr_ok wt_count=0 wi wt_file="" found_wt
   local idx=0 n_br=0 gh_jobs=0 loc_jobs=0 raw_au name email login rest_au pid rem meta_tmo gh_tmo orig_rc
   local wt_dirs=() wt_files=() wt_pids=()
   local br_short=() br_sha=() br_dir=() br_pr_ok=() br_wt_idx=() br_loc_pid=() br_author=() br_wt=() br_gh_pid=()
@@ -1085,9 +1064,9 @@ ff_ic_emit_branches() {
 $IC_BR_HITS
 EOF
   [ "$n_br" -gt 0 ] || return 0
-  # 第 1 段（並列）: 期限強制手段があり残り予算（7 秒上限 - 経過秒）がある場合のみ worktree list とローカル git log を並列起動
+  # 第 1 段（並列）: 残り予算（7 秒上限 - 経過秒）がある場合のみ worktree list とローカル git log を並列起動
   rem=$((7 - (SECONDS - ${IC_START_SEC:-$SECONDS})))
-  if [ "$rem" -gt 0 ] && { [ -n "$tmo" ] || [ -n "${IC_PERL-}" ]; }; then
+  if [ "$rem" -gt 0 ]; then
     meta_tmo="$rem"
     [ "$meta_tmo" -gt 2 ] && meta_tmo=2
     idx=0
@@ -1110,7 +1089,7 @@ EOF
         if [ -d "$qdir" ]; then
           (
             export GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GIT_SSH_COMMAND=/usr/bin/false
-            ff_ic_run_bounded "$meta_tmo" git -C "$qdir" --no-replace-objects -c credential.interactive=never worktree list --porcelain </dev/null
+            ff_run_bounded "$meta_tmo" git -C "$qdir" --no-replace-objects -c credential.interactive=never worktree list --porcelain </dev/null
           ) >"$wt_file" 2>/dev/null &
           wt_pids[wt_count]=$!
           wt_files[wt_count]="$wt_file"
@@ -1121,7 +1100,7 @@ EOF
       br_wt_idx[idx]="$found_wt"
       if [ "$loc_jobs" -lt 6 ] && [ -d "$qdir" ] && ff_ic_is_hex_sha "${br_sha[idx]}"; then
         (
-          ff_ic_branch_author_local "$qdir" "${br_sha[idx]}" "$tmo" "$meta_tmo" "$IC_QTMP/loc_${idx}.raw"
+          ff_ic_branch_author_local "$qdir" "${br_sha[idx]}" "$meta_tmo" "$IC_QTMP/loc_${idx}.raw"
         ) >"$IC_QTMP/loc_${idx}.author" 2>/dev/null &
         br_loc_pid[idx]=$!
         loc_jobs=$((loc_jobs + 1))
@@ -1169,9 +1148,9 @@ EOF
             orig_rc=0
             ff_ic_origin_target "$qdir" || orig_rc=$?
             if [ "$orig_rc" -eq 0 ]; then
-              ff_ic_run_bounded "$gh_tmo" gh api --hostname "$_IC_ORIGIN_HOST" "repos/${_IC_ORIGIN_SLUG}/commits/${br_sha[idx]}" </dev/null
+              ff_run_bounded "$gh_tmo" gh api --hostname "$_IC_ORIGIN_HOST" "repos/${_IC_ORIGIN_SLUG}/commits/${br_sha[idx]}" </dev/null
             elif [ "$orig_rc" -eq 1 ]; then
-              ff_ic_run_bounded "$gh_tmo" gh api "repos/{owner}/{repo}/commits/${br_sha[idx]}" </dev/null
+              ff_run_bounded "$gh_tmo" gh api "repos/{owner}/{repo}/commits/${br_sha[idx]}" </dev/null
             else
               exit 1
             fi
@@ -1496,7 +1475,7 @@ ff_ic_rewrite_cmd() { # <cmd> <spec_file>
 # 衝突を IC_HITS（<種類 名前>\t<番号> の行）へ足す。失敗・打ち切り・照会の省略は IC_* の印へ置く。
 ff_ic_query_group() { # <組> <番号の一覧（1 行 1 件）>
   local grp="$1" nums="$2" kind dir head="" repo="" rest qdir q self="" self_known=1 br_skip=0
-  local search="" n sha ref short ls_rc=0 gh_rc=0 grp_pr_ok=0 pid_ls="" pid_gh="" len=0 num closed pr_hit=0 tmo
+  local search="" n sha ref short ls_rc=0 gh_rc=0 grp_pr_ok=0 pid_ls="" pid_gh="" len=0 num closed pr_hit=0
   local gh_empty=0 gh_l1="" gh_lx="" gh_extra=0 gh_first=""
   IC_QN=$((IC_QN + 1))
   q="$IC_QTMP/q$IC_QN"
@@ -1539,16 +1518,9 @@ ff_ic_query_group() { # <組> <番号の一覧（1 行 1 件）>
   done <<EOF
 $nums
 EOF
-  tmo="${IC_TMO-}"
   # 2 本の照会を並行に走らせる（どちらも 4 秒で打ち切る。認証の対話入力は待たない）
   if [ "$br_skip" -eq 0 ]; then
-    (
-      if [ -n "$tmo" ]; then
-        GIT_TERMINAL_PROMPT=0 "$tmo" 4 git -C "$qdir" ls-remote --heads origin
-      else
-        GIT_TERMINAL_PROMPT=0 git -C "$qdir" ls-remote --heads origin
-      fi
-    ) >"$q/ls" 2>"$q/ls.err" &
+    GIT_TERMINAL_PROMPT=0 ff_run_bounded 4 git -C "$qdir" ls-remote --heads origin >"$q/ls" 2>"$q/ls.err" &
     pid_ls=$!
   fi
   if [ -d "$qdir" ]; then
@@ -1556,7 +1528,7 @@ EOF
       cd "$qdir" || exit 1
       set -- gh pr list --state open --limit 50 --json number,title,body,headRefName --search "$search"
       [ -n "$repo" ] && set -- "$@" --repo "$repo"
-      if [ -n "$tmo" ]; then "$tmo" 4 "$@"; else "$@"; fi
+      ff_run_bounded 4 "$@"
     ) >"$q/gh" 2>"$q/gh.err" &
     pid_gh=$!
   fi
@@ -2073,9 +2045,7 @@ ff_ic_query_reopen() { # <qdir> <target> <explicit_repo>
     set -- gh pr view --json number,state,closedAt,title,body,headRefName,closingIssuesReferences,comments,url
     [ -n "$explicit_repo" ] && set -- "$@" --repo "$explicit_repo"
     set -- "$@" -- "$target"
-    if [ -n "${IC_TMO-}" ]; then "$IC_TMO" "$tmo_sec" "$@"
-    elif [ -n "${IC_PERL-}" ]; then "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$tmo_sec" "$@"
-    else "$@"; fi
+    ff_run_bounded "$tmo_sec" "$@"
   ) >"$q/view.json" 2>"$q/view.err" || view_rc=$?
 
   if [ "$view_rc" -ne 0 ] || ! jq -e 'type == "object"' "$q/view.json" >/dev/null 2>&1; then
@@ -2188,9 +2158,7 @@ EOF
         export GH_PROMPT_DISABLED=1
         set -- gh pr list --state open --limit 100 --json number,title,body,headRefName,closingIssuesReferences
         [ -n "$list_repo" ] && set -- "$@" --repo "$list_repo"
-        if [ -n "${IC_TMO-}" ]; then "$IC_TMO" "$tmo_sec" "$@"
-        elif [ -n "${IC_PERL-}" ]; then "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$tmo_sec" "$@"
-        else "$@"; fi
+        ff_run_bounded "$tmo_sec" "$@"
       ) >"$q/list.json" 2>"$q/list.err" || list_rc=$?
 
       if [ "$list_rc" -ne 0 ]; then
@@ -2434,15 +2402,6 @@ ff_issue_collision_judge() {
     ff_ic_emit_skip '照会の作業領域を作れません'
     return 0
   }
-  IC_TMO=""
-  IC_PERL=""
-  if command -v timeout >/dev/null 2>&1; then
-    IC_TMO="timeout"
-  elif command -v gtimeout >/dev/null 2>&1; then
-    IC_TMO="gtimeout"
-  elif command -v perl >/dev/null 2>&1; then
-    IC_PERL="perl"
-  fi
   # 照会する場所（組）ごとに 1 回ずつ照会する（単一組の最多ケースは awk を起動しない）
   if [ -n "$IC_NUMS" ]; then
     pairs_body="${IC_PAIRS%$'\n'}"

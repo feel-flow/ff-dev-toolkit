@@ -563,7 +563,7 @@ if [ "$(type -t ff_wait_bounds_reason 2>/dev/null)" = function ]; then
           "待ちを回数の上限付きのループへ書き換えて再実行する（意図した待ちなら直前の文として FF_UNBOUNDED_WAIT_ACK=1; を置く）" ;;
       *)
         deny "$wait_reason" wait-bounds tests/lib/wait-bounds.sh "上限付きの待ちに使うコマンドがこの環境に無い" \
-          "理由文の書き換え案（perl -e 'alarm …'）へ直して再実行する（意図した形ならコマンドの先頭へ FF_TIMEOUT_ACK=1 を付ける）" ;;
+          "理由文の書き換え案（perl が上限の秒で子ごと止める 1 行）へ直して再実行する（意図した形ならコマンドの先頭へ FF_TIMEOUT_ACK=1 を付ける）" ;;
     esac
   fi
 fi

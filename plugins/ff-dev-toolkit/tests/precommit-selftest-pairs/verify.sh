@@ -223,6 +223,8 @@ cp "$LIB" "$R/plugins/ff-dev-toolkit/tests/lib/precommit-selftest-pairs.sh"
 printf 'skill_byte_scan() { echo "skill-byte: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/skill-byte-guard.sh"
 printf 'git_fixture_consumer_scan() { echo "git-fixture-isolation: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/precommit-git-fixture.sh"
 printf 'skip_line_precommit_scan() { echo "skip-line-contract: none"; }\n' >"$R/plugins/ff-dev-toolkit/tests/lib/precommit-skip-line.sh"
+mkdir -p "$R/plugins/ff-dev-toolkit/tests/time-budget"
+printf '@calibration-ms\t147\n@default-limit\t180\n' >"$R/plugins/ff-dev-toolkit/tests/time-budget/baseline.tsv"
 for s in sync-forbidden-patterns skill-count-consistency run-all repository-test-contracts shellcheck; do
   mkdir -p "$R/plugins/ff-dev-toolkit/tests/$s"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$R/plugins/ff-dev-toolkit/tests/$s/verify.sh"

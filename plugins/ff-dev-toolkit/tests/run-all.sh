@@ -99,8 +99,7 @@
 # （tests/*/verify.sh・tests/lib/*.sh）を変更した回を既定のまま通すと、ゲートの検出力の退行は
 # 全件実行まで検出されない。**既定反転により、このトレードオフは毎回取られることになる。**
 # その全件実行は開発元リポジトリの公開同期の定期実行点（scripts/release-dev-toolkit.sh の gate 段。
-# 配布物には含まれない）が毎回担う（ADR-086。開発元の週次 CI の定期実行はやめ、手動起動の口だけを
-# 残した）。`tests/` 等の変更時に高速モードを拒否する
+# 配布物には含まれない）が毎回担う（ADR-086）。`tests/` 等の変更時に高速モードを拒否する
 # 安全弁は置かない — 条件分岐を増やさず、挙動を単純に保つ（ADR-034 で再確認した）。
 #
 # 実行方式のトレードオフ: 各 suite の出力は skip マーカー判定のため command
@@ -153,6 +152,19 @@
 # FULL / FAST との同時指定は既存の矛盾警告と同じ形で 1 行警告し、除外の少ない側を採る。
 # 明示引数の実行では無視する（名指しを優先。1 行警告）。
 #
+# ── 赤の検査だけの回し直し: FF_RUN_ALL_RERUN_RED（ADR-106。Issue `#3394`）─────────
+# 既定一覧の回が赤で終わったとき、1 回目と同じ前置に `FF_RUN_ALL_RERUN_RED=1` を足すと、赤の検査だけを
+# 1 回回し直して合格にできる。赤の回の最後に、そのまま貼れるコマンドを出す。
+#   - 使うのは、同じコミット・同じブランチ・変更の無い作業ツリー・同じ前置で書いた直前の記録（gate-record の
+#     `SUITE_RESULTS`）だけ。使えない回は suite を回さず、記録も変えずに 1 で終わる
+#   - 回すのは、合格でなかった検査（赤と skip）と、リポジトリの外の状態で結果が変わる検査
+#     （EXTERNAL_STATE_SUITES）。赤だった検査は合格だけを受ける。逐次で回し、上限で止めた検査の
+#     回し直しと、予算を超えた検査の測り直しはしない
+#   - 回し直しは 1 回だけ。上限で止めて回し直した検査と、予算を測り直した検査は、もう 1 回を使っている。
+#     途中で止めた回も使ったものと数え、通しの回は回し始めに、前の回の結果を使えなくする
+#   - 全部そろえば `STATUS=partial` のまま `RERUN_SUITES` を付けて記録し、マージ前の照合が合格と読む
+#     （変更ベースの回は、これまでどおり `COVERS_DIFF` で読む）
+#
 # ── 並列実行（Issue #595）────────────────────────────────────────────────────
 # suite は既定で並列に走る。**実行対象は変わらない** — 変わるのは起動の順序と同時
 # 実行数だけで、「全 suite を必ず実行して結果を集約する」設計（Issue #146）はそのまま。
@@ -179,11 +191,15 @@
 #         関係なく最初に起動する（Issue `#3342`）。所要の順だと開始が走行の後半になり、走行中に別の
 #         PR がマージされただけで、ほかが全部通ったゲートが赤になるため。記録が無い・崩れている
 #         回も同じ。この 2 本が終わった後の前進は、この回では見つけない
+#   例外: その次に、速い検査の名簿（EARLY_LAUNCH_SUITES）を名簿に書いた順で起動する（Issue `#3389`）。
+#         この回で選ばれていない検査は足さない
 #
 #   記録: 既定一覧の実行は <git common dir>/ff-dev-toolkit/run-all-elapsed.tsv を読み書きする
 #         （`<suite 名>\t<秒>` の行）。common dir なので同じリポジトリの worktree 間で共有する —
 #         suite の所要は checkout ではなくリポジトリで決まり、新しい worktree の初回から効く。
 #         実行後に今回 pass した suite の経過秒で上書きする（赤・skip の短い秒数は載せない）。
+#         上限で止めて回し直した suite は、前回の記録より長いときだけ上書きする（1 本だけで走らせた
+#         短い秒で次の回の上限を下げない）。
 #         前回の記録が形式どおりに読めた回は、今回更新しなかった suite の行を残す
 #   上書き: FF_RUN_ALL_ELAPSED_RECORD=<パス>。明示引数の実行はこれを与えたときだけ並べ替えと
 #         記録を行う（与えなければ従来どおり登録順で、何も書かない）。上書きは単発の実行に付け、
@@ -193,13 +209,30 @@
 #   後ろへ回さない側へ倒す）。同じ秒数どうし・記録なしどうしは登録順を保つ
 #   記録が無い・読めない・1 行でも形式が崩れている回は登録順で起動し、理由を 1 行出す
 #   逐次実行は上限の計算にだけ記録を読み、並べ替えも更新もしない。入れ子は記録を使わない。
-#   逐次・並列とも Perl で suite ごとに経過時間を制限し、超過は名指しで failed に数える。
+#   逐次・並列とも Perl で suite ごとに経過時間を制限する。上限で止めた suite は、ほかの suite が
+#   すべて終わった後に 1 本ずつ 1 回だけ回し直し、その結果で数える（Issue `#3386`）。上限は前回の
+#   経過秒から決まるので、空いた回の記録が残っていると、混んだ回では止まっていない suite も超えるため。
+#   2 回目も同じ上限を超えたら、名指しで failed に数える。上限以外の赤は回し直さない
 #   記録を書けない回（read-only の環境など）は黙って何もしない。終了コードは変えない
+#
+# ── 赤が決まった時点の知らせ（early-fail:）（Issue `#3389`）─────────────────
+# 並列実行の本文は登録順にまとめて出るので、先に終わった suite の赤がログに出るのは、登録順で前に
+# ある suite がすべて終わった後になる。そこで、suite が赤で終わったことを親が見つけた時点で 1 行出す:
+#
+#   early-fail: suite=<suite 名> rc=<終了コード> sec=<経過秒。測れない回は unknown> log=<出力のファイル>
+#
+# rc は時間の上限を見る親が返す値で、suite 自身の終了コードが 1 以外の失敗も 1 になる。
+# 知らせるだけで、残りの suite・本文の並び・集計・終了コードは変えない。止めるかどうかは読む側が決める。
+# log= のファイルは、その suite の本文が登録順で出るまで読める。緑と、上限で止めた回（124）では出さない。
+# 上限で止めた suite は回し直しの結果で決まり、2 回目の超過は timeout-rerun: の行で読む。回し直しが
+# 上限以外の赤で終わった回は、ほかの赤と同じように出す。逐次実行は本文がその場で出るので出さない。
+# 未実行（not-run）などで赤になる回も出ない。
 #
 # ── 経過秒（elapsed-sec / slowest）──────────────────────────────────────────
 # 実行した suite のプロセス経過を整数秒でサマリーへ出す。数値は文書へ書かない
 # （suite の増減で腐る）。並列実行の秒は負荷を含むプロセス時間であり、孤立時間では
-# ない。未実行（missing / not executable / process gone）は載せない。時計が取れない
+# ない。未実行（missing / not executable / process gone）は載せない。上限で止めて回し直した
+# suite は、回し直しの秒だけを載せる（CPU 時間も同じ）。時計が取れない
 # 環境では両行を出さず、終了コードは変えない。出力は ff_emit_summary_head の外
 # （指紋ブロックの後）に置く — サマリー行の「出た ⟹ 指紋照合を通った」契約を
 # 計測行の増減で壊さないため。
@@ -314,6 +347,10 @@ else
   _ff_orig_changed_set=0
   _ff_orig_changed=""
 fi
+# 赤の回し直しの指定（ADR-106 規則 A）。suite が内側で起動するランナーへ漏らさないので、控えてすぐ外す。
+RERUN_RED=0
+[[ "${FF_RUN_ALL_RERUN_RED:-}" != "1" ]] || RERUN_RED=1
+unset FF_RUN_ALL_RERUN_RED
 
 # 入れ子で既定 suite 一覧を走らせると、自己テスト → 本ランナー → 自己テスト … と
 # 無限再帰する（merge-cleanup の一時 git リポジトリ生成まで巻き込んで暴走する）。
@@ -774,6 +811,8 @@ else
     "$SCRIPT_DIR/repository-test-contracts/verify.sh"
     # 起動時の負荷・独立並走・unknownを成功/失敗の実runnerで検証する。
     "$SCRIPT_DIR/run-all-startup-load/verify.sh"
+    # 赤の検査だけの回し直し（FF_RUN_ALL_RERUN_RED=1。Issue `#3394`）が、偽の合格を作らないこと。
+    "$SCRIPT_DIR/run-all-rerun-red/verify.sh"
     # 統合レポートの CRITICAL_BLOCK 判定の構造検査（Issue `#272`）と観点別段階化の
     # 契約検査（Issue `#645`）。一時 git リポジトリ + stub CLI で orchestrator を
     # ケースごとに実走する（1 ケース数秒）。実 CLI・ネットワーク・課金は伴わない。
@@ -808,6 +847,11 @@ else
     # 静的に止める（Issue `#3300`）。Git for Windows の bash はその本文を解析し直すときに CR を落とし、
     # Linux の CI の振る舞いテストでは当たらない。字句の追跡が破綻したら検査不成立の赤。skip 経路なし。
     "$SCRIPT_DIR/comsub-cr-escape/verify.sh"
+    # 危ない入力を実行する共有の部品（tests/lib/hostile-input-runner.sh。Issue `#3387`）。数秒で終わる入力だけで、
+    # 上限・回収・手元で実行しない入力・コンテナを使えない回の停止を実測する。docker か既定のイメージが無い
+    # 環境ではコンテナの分だけ、sandbox-exec が無い環境（macOS 以外）では手元の分だけを部分 skip する。イメージは
+    # 取得しない。
+    "$SCRIPT_DIR/hostile-input-runner/verify.sh"
     # Jev 判定アダプタ（scripts/jev/jev-judge.sh）と offline 評価ハーネス（jev-eval.sh）の
     # 契約。PATH 先頭の偽 curl で呼び出しの形（-K - で設定を stdin 経由・argv にキーを
     # 載せない）と HTTP ステータス種別ごとの終了コード・再試行・入力不正の不送信・
@@ -846,6 +890,9 @@ else
     # を隔離 git fixture で叩く（Issue `#1741` / OBS-206）。同じ commit 前ガード lib の回帰として
     # mbcs-guard-failclosed の直後に置く。一時領域・git が無ければ skip せず赤（1 秒前後）。
     "$SCRIPT_DIR/precommit-exec-bit/verify.sh"
+    # 同じ手順 8 の一括判定（tests/lib/precommit-suites.sh。固定表の振り分け・--run の集計・依存の宣言と時間予算）を
+    # 隔離 git fixture で叩く。一時領域・git が無ければ skip せず赤。
+    "$SCRIPT_DIR/precommit-suites/verify.sh"
     # staged suite の対を名指し・実行する commit 前検査（隔離 Git fixture）。
     "$SCRIPT_DIR/precommit-selftest-pairs/verify.sh"
     # 共通 lib tests/lib/section-scope.sh のフェンス状態機械（字下げ・チルダ・4 連・未閉じ）と
@@ -1394,12 +1441,13 @@ else
     # sync-forbidden-patterns の直後に置く。スクリプト不在の checkout・jq 不在・
     # 一時領域不可なら丸ごと ○ skip。
     "$SCRIPT_DIR/release-required-selftest/verify.sh"
-    # 公開側の週次 CI（weekly-public-run-all.yml）の健全性判定 scripts/check-weekly-run-all-health.sh の
+    # 公開側の週次 CI（weekly-public-run-all.yml）の健全性判定 scripts/check-weekly-run-all-health.sh と、
+    # 開発元の週 1 回の通しの赤で公開を止める判定 scripts/check-weekly-full-gate.sh（ADR-106）の
     # 挙動検査（ADR-045 / ADR-086）。cron 生存と成功実績の分離・既定ブランチ上の
     # workflow_dispatch 成功の受理と非受理の境界・三値の exit 契約・緩和の逃げ道が無いこと
     # （負テスト）を、PATH 差し替えのモック gh で実測する。公開同期の report 段が読む判定の
     # 検査なので、同じ公開同期の契約を見る sync-sha-contract / release-required-selftest の
-    # 並びに置く。実ネットワーク・実 CLI は伴わない（〜3 秒）。スクリプト不在の checkout・
+    # 並びに置く。実ネットワーク・実 CLI は伴わない（〜20 秒）。スクリプト不在の checkout・
     # jq 不在・一時領域不可なら丸ごと ○ skip。
     "$SCRIPT_DIR/weekly-health-contract/verify.sh"
     # 開発元の scripts/tests/ にある node テスト 3 本（ff-work-toolkit の配布物・ff-privacy-check の
@@ -1946,7 +1994,8 @@ REQUIRED_SUITES=(
   # 黙って通る。公開 checkout は root スクリプト不在で ○ skip するため、そちらでは
   # FF_RUN_ALL_ALLOW_SKIP=release-required-selftest が要る（上の 9 件の列挙参照）。
   release-required-selftest
-  # 公開側の週次 CI の健全性判定の挙動検査（ADR-086）。週次の健全性を判定する唯一の口で、
+  # 公開側の週次 CI の健全性判定（ADR-086）と、開発元の週 1 回の通しの赤で公開を止める判定
+  # （ADR-106）の挙動検査。どちらも判定する唯一の口で、
   # 判定を緩める変異（既定ブランチ外の受理・cron 異常の
   # 握り潰し・判定不能の healthy への転落）を測る手段は他に無い。公開 checkout は root
   # スクリプト不在で ○ skip するため、そちらでは
@@ -3428,6 +3477,17 @@ fi
 # 回した回に実測）。
 unset FF_RUN_ALL_CHANGED
 
+# 赤の回し直しは、1 回の通しと同じ判定（必須 skip・時間の予算・未コミットの変更）と、回数の記録の
+# 両方が要る。どちらかが働かない指定とは併用しない（Issue `#3394`）。
+if [[ "$RERUN_RED" == "1" ]]; then
+  if [[ "$USING_DEFAULT_SCRIPTS" != "1" || "${FF_RUN_ALL_SELECT_ONLY:-}" == "1" || "${FF_GATE_RECORD:-1}" == "0" \
+    || "$ALLOW_DIRTY" == "1" || "${FF_RUN_ALL_TIME_BUDGET:-}" == "off" ]]; then
+    echo "✗ FF_RUN_ALL_RERUN_RED=1 は、明示引数・FF_RUN_ALL_SELECT_ONLY=1・FF_GATE_RECORD=0・FF_RUN_ALL_ALLOW_DIRTY=1・FF_RUN_ALL_TIME_BUDGET=off と併用できない" >&2
+    ff_wait_cleanup_state
+    exit 2
+  fi
+fi
+
 # 試算モード（FF_RUN_ALL_SELECT_ONLY=1。Issue `#3006`）: 変更ベースの選択の結果だけを出して終わる。suite は
 # 回さず、記録（gate-record・経過秒・走行中の印）も書かない。tests/changed-select/simulate.sh が、過去の PR の
 # 変更一覧（FF_RUN_ALL_CHANGED_FILES_FROM）へ今の選択を当てて回す秒数を見積もるのに使う。
@@ -3526,11 +3586,38 @@ ff_scripts_include_run_all_verify() {
 
 # 鮮度検査 suite の名簿（origin/<default> の先行で `✗ 鮮度:` を出して落ちる suite）。
 # 待機明けの base 鮮度停止（ff_post_wait_check_base_freshness。Issue `#3041`）が対象判定に、
-# 並列実行の起動順（ff_launch_freshness_first。Issue `#3342`）が先頭へ動かす対象に使う。
+# 並列実行の起動順（ff_launch_priority_first。Issue `#3342`）が先頭へ動かす対象に使う。
 # 実体（tests/lib/stale-base.sh を読み込む suite 集合）との一致は tests/run-all/cases/wait-base-freshness.sh が固定する。
 FRESHNESS_SUITES=(
   "changelog-fragments"
   "shared-version-convergence"
+)
+
+# リポジトリの外の状態（origin の既定ブランチ・公開リポジトリのタグ）で、実リポジトリに対する結果が変わる
+# 検査の名簿（ADR-106 規則 C。Issue `#3394`）。コミットが同じでも前の合格を使えないので、赤の回し直しで必ず
+# 一緒に回す。入れる基準は docs/04-quality/TESTING.md。名前の実在は tests/run-all-rerun-red が固定する。
+EXTERNAL_STATE_SUITES=(
+  "changelog-fragments"
+  "shared-version-convergence"
+  "changelog-public-tags"
+  "docs-frontmatter-repo"
+  "sync-forbidden-patterns"
+  "time-budget"
+)
+
+# 並列実行で、鮮度検査の次に、残りより先に起動する速い検査の名簿（Issue `#3389`）。赤になることが多い
+# 速い検査の結果をゲートの始めのうちに出すためのもの。書いた順に起動するので、所要の短い順に並べる。
+# 変えるのは起動順だけで、選ばれていない検査は足さない。選び方の基準と根拠は docs/04-quality/TESTING.md。
+# 名前が登録一覧に実在することは tests/run-all/cases/early-fail.sh が固定する。
+EARLY_LAUNCH_SUITES=(
+  "docs-fact-drift"
+  "skill-count-consistency"
+  "comsub-cr-escape"
+  "skill-references-existence"
+  "git-fixture-isolation"
+  "skip-line-contract"
+  "sync-forbidden-patterns"
+  "changed-select"
 )
 
 ff_scripts_include_freshness_suite() {
@@ -3555,22 +3642,29 @@ ff_scripts_include_freshness_suite() {
   return 1
 }
 
+# 起動ガード・記録・必須 skip の指定の前置（末尾に空白）
+ff_run_guard_prefix() {
+  [[ "${ALLOW_TMPDIR_ROOT:-0}" != "1" ]] || printf 'FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 '
+  [[ "${ALLOW_MISSING_MCP_DEPS:-0}" != "1" ]] || printf 'FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1 '
+  [[ -z "${FF_GATE_RECORD_FILE:-}" ]] || printf 'FF_GATE_RECORD_FILE=%q ' "$FF_GATE_RECORD_FILE"
+  [[ -z "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" ]] || printf 'FF_GATE_RECORD_IGNORE_UNTRACKED=%q ' "$FF_GATE_RECORD_IGNORE_UNTRACKED"
+  [[ -z "${FF_RUN_ALL_ALLOW_SKIP:-}" ]] || printf 'FF_RUN_ALL_ALLOW_SKIP=%q ' "$FF_RUN_ALL_ALLOW_SKIP"
+}
+
+# 実行モードの前置（末尾に空白。既定の高速モードは空）
+ff_run_mode_prefix() {
+  if [[ "$CHANGED_REQUESTED" == "1" ]]; then
+    printf 'FF_RUN_ALL_CHANGED=%q ' "$_ff_orig_changed"
+  elif [[ "$FULL_EXPLICIT" == "1" ]]; then
+    printf 'FF_RUN_ALL_FULL=1 '
+  elif [[ "${FF_RUN_ALL_FAST:-}" == "0" ]]; then
+    printf 'FF_RUN_ALL_FAST=0 '
+  fi
+}
+
 ff_post_wait_build_rerun_cmd() {
   local prefix="" cmd="" a=""
-  if [[ "${ALLOW_TMPDIR_ROOT:-0}" == "1" ]]; then
-    prefix="${prefix}FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 "
-  fi
-  if [[ "${ALLOW_MISSING_MCP_DEPS:-0}" == "1" ]]; then
-    prefix="${prefix}FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1 "
-  fi
-  prefix="${prefix}FF_RUN_ALL_WAIT=1 "
-  if [[ "$CHANGED_REQUESTED" == "1" ]]; then
-    prefix="${prefix}FF_RUN_ALL_CHANGED=$(printf '%q' "$_ff_orig_changed") "
-  elif [[ "$FULL_EXPLICIT" == "1" ]]; then
-    prefix="${prefix}FF_RUN_ALL_FULL=1 "
-  elif [[ "${FF_RUN_ALL_FAST:-}" == "0" ]]; then
-    prefix="${prefix}FF_RUN_ALL_FAST=0 "
-  fi
+  prefix="$(ff_run_guard_prefix)FF_RUN_ALL_WAIT=1 $(ff_run_mode_prefix)"
   cmd="${prefix}bash $(printf '%q' "$SELF_PATH")"
   if [[ "$USING_DEFAULT_SCRIPTS" != "1" && ${#_ff_orig_args[@]} -gt 0 ]]; then
     for a in "${_ff_orig_args[@]}"; do
@@ -4030,6 +4124,7 @@ ff_startup_stop_if_concurrent() {
           if [[ "$_ff_orig_changed_set" == "1" ]]; then
             export FF_RUN_ALL_CHANGED="$_ff_orig_changed"
           fi
+          [[ "$RERUN_RED" != "1" ]] || export FF_RUN_ALL_RERUN_RED=1
           exec bash "$SELF_PATH" ${_ff_orig_args[@]+"${_ff_orig_args[@]}"} || { ff_wait_cleanup_state; exit 1; }
         fi
         FF_GATE_START_HEAD="${_post_head:-$FF_GATE_START_HEAD}"
@@ -4201,7 +4296,7 @@ fi
 
 # 全件モードの用途の注意（Issue `#3004`）。FF_RUN_ALL_FULL=1 はリリース・公開同期の前に回すもの（ADR-086 の
 # gate 段が毎回回す）。通常 PR は変更ベースの部分ゲート（ADR-094）で足りるので、明示の FULL=1 で既定一覧を
-# 回した回だけ 1 行で知らせ、実行は止めない（手動起動の Linux 全件 CI でも出るが、害はない）。gate 段は FF_RELEASE_GATE_HEAD を渡して起動するので、それが
+# 回した回だけ 1 行で知らせ、実行は止めない（GitHub Actions の全件でも出るが、害はない）。gate 段は FF_RELEASE_GATE_HEAD を渡して起動するので、それが
 # 空でない回は出さない（黙らせる目的でこの変数を設定させない — 鮮度系 suite の判定基準も変わる）。
 # FULL_EXPLICIT だけを見る: FAST=0・不正値・契約面に触れた変更ベースの自動全件は、通常 PR の正当な経路。
 if [[ "$FULL_EXPLICIT" == "1" && "$USING_DEFAULT_SCRIPTS" == "1" && -z "${FF_RELEASE_GATE_HEAD:-}" ]]; then
@@ -4210,9 +4305,9 @@ if [[ "$FULL_EXPLICIT" == "1" && "$USING_DEFAULT_SCRIPTS" == "1" && -z "${FF_REL
 fi
 
 # 全件実行であることを肯定的に 1 行で出す。「⚡ が出ていない」ことでしか全件を判別できないと、
-# 公開同期の定期実行点（毎回全件。ADR-086）や手動起動の Linux CI で全件を回したという報告が目視頼みになる。
+# 公開同期の定期実行点（毎回全件。ADR-086）や GitHub Actions で全件を回したという報告が目視頼みになる。
 # 明示引数の実行も FAST_MODE=0 だが「全件」ではないので、既定一覧に限って出す。
-if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$FAST_MODE" == "0" && "$CHANGED_MODE" != "1" ]]; then
+if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$FAST_MODE" == "0" && "$CHANGED_MODE" != "1" && "$RERUN_RED" != "1" ]]; then
   ff_stdout_write "🔎 全件実行: 登録されている ${#SCRIPTS[@]} suite をすべて実行対象にします（高速モードの除外なし）"
   if [[ -n "$CHANGED_FALLBACK_REASON" ]]; then
     ff_stdout_write "↪ 変更ベースの選択（FF_RUN_ALL_CHANGED）から全件実行へ倒しました: ${CHANGED_FALLBACK_REASON}"
@@ -4351,6 +4446,15 @@ ff_consume() { # <name> <kind: run|missing|notexec|gone> <script> <rc>。本文�
   local name="$1" kind="$2" script="$3" suite_rc="$4"
   local checks_skipped
 
+  if [[ "$TIMEOUT_RERUNNING" == "1" ]]; then
+    case "${kind}:${suite_rc}" in
+      run:0) TIMEOUT_RERUNS+=("${name}=ok") ;;
+      run:124) TIMEOUT_RERUNS+=("${name}=timeout") ;;
+      run:*) TIMEOUT_RERUNS+=("${name}=fail") ;;
+      *) TIMEOUT_RERUNS+=("${name}=not-run") ;;
+    esac
+  fi
+
   ff_stdout_write "== $name =="
 
   # 起動できない suite は「未実行」として記録し、実行は続ける（ここで exit すると
@@ -4432,7 +4536,14 @@ ff_consume() { # <name> <kind: run|missing|notexec|gone> <script> <rc>。本文�
     # 本 Issue が潰そうとしている masking と同じ種類の事故になる。
     # 左辺に改行を前置するのは、1 行目の `○ skip` も行頭マッチさせるため。
     if [[ $'\n'"$FF_SUITE_OUTPUT" == *$'\n○ skip'* ]]; then
-      SKIPPED+=("$name")
+      # RETRY_USED は、前の回の赤と、それより前の回し直しで合格した検査。通しの回では空
+      if [[ " $RETRY_USED " == *" $name "* ]]; then
+        echo "✗ 赤だった ${name} が、回し直しでは skip で終わりました（赤だった検査は合格だけを受けます）" >&2
+        FAILED+=("$name")
+        FAILED_SCRIPTS+=("$script")
+      else
+        SKIPPED+=("$name")
+      fi
     else
       PASSED+=("$name")
     fi
@@ -4513,6 +4624,7 @@ ff_seq_cpu_trailer() { # <suite の終了コード>
 # 出力の読み切りも監視区間に入れる。waitpid までは子の PID が再利用されない。
 SUITE_DEFAULT_SECONDS=1800
 SUITE_LIMITS=()
+# 終了コード 124 は上限で止めた回だけ（子の失敗は 1 にまとめるので、suite 自身の `exit 124` とは混ざらない）。
 ff_run_bounded() { # <登録添字> <表示名>
   local i="$1"
   # shellcheck disable=SC2016
@@ -4578,10 +4690,58 @@ ff_run_bounded() { # <登録添字> <表示名>
   ' "${SUITE_LIMITS[$i]:-$SUITE_DEFAULT_SECONDS}" "${SCRIPTS[$i]}" "$2"
 }
 
-# 逐次実行。一時領域を要求しない経路で、read-only 環境の退避先でもある。
-ff_run_sequential() {
-  local i script name kind suite_rc _t0 _t1 _elapsed _cpu_raw
-  for ((i = 0; i < ${#SCRIPTS[@]}; i++)); do
+# ── 上限で止めた suite の回し直し（Issue `#3386`）──────────────────────────────
+# 1 回目に上限で止めた suite の登録添字と、回し直した結果（`名前=ok|fail|timeout|not-run`）。
+TIMEOUT_DEFERRED=()
+TIMEOUT_RERUNS=()
+TIMEOUT_RERUNNING=0
+# 赤の回し直し（ff_rerun_red_prepare が入れる）。どれも空白区切りで、普通の回は空のまま。
+RERUN_TARGETS=""    # 1 回目に赤だった検査
+RERUN_CARRIED=""    # 回さずに前の合格を使う検査（名前:状態）
+RERUN_REGISTERED=0  # 1 回目に選ばれていた検査の数
+# 赤の 1 回の回し直しをもう使った検査（予算の測り直しと、前の回までの回し直し）
+RETRY_USED=""
+# 記録器へ渡した検査ごとの結果（ff_record_gate_head が入れ、赤の案内が記録と照合する）
+SENT_SUITE_RESULTS=""
+
+# 1 回目に上限で止めた suite なら、途中までの出力だけを出して保留し、0 を返す。呼び出し側は経過秒・
+# CPU 時間を記録する前に呼び、0 が返ったら集計（ff_consume）へも渡さない。途中で止めた回の値や
+# マーカー（`○ skip`・`✗ 鮮度:`）が残ると、回し直しの結果と混ざる。
+ff_defer_timeout() { # <登録添字> <表示名> <ff_run_bounded の終了コード>。本文は $FF_SUITE_OUTPUT
+  [[ "$3" -eq 124 && "$TIMEOUT_RERUNNING" == "0" && "$RERUN_RED" != "1" ]] || return 1
+  TIMEOUT_DEFERRED+=("$1")
+  ff_stdout_write "== $2 =="
+  ff_stdout_write "$FF_SUITE_OUTPUT"
+  ff_stdout_write "↻ 上限で止めたので、ほかの suite がすべて終わった後に、この suite だけを 1 回回し直して判定します"
+  ff_stdout_write
+}
+
+# ほかの suite がすべて終わった後に呼ぶ。並列のゲートでは、同じ並列経路を同時 1 本で使う。`&` と `wait`
+# で待つので、INT / TERM の trap が suite の終了を待たずに動く（逐次経路はコマンド置換で待つので遅れる）。
+ff_rerun_timeouts() {
+  [[ ${#TIMEOUT_DEFERRED[@]} -gt 0 ]] || return 0
+  TIMEOUT_RERUNNING=1
+  ff_stdout_write "↻ 上限で止めた ${#TIMEOUT_DEFERRED[@]} 件を、1 本ずつ 1 回だけ回し直します"
+  ff_stdout_write
+  # どちらの経路でも標準入力を閉じる。標準入力を読む suite が、回し直しでだけ待ち続けないようにするため。
+  if [[ -n "$SPOOL" ]]; then
+    local JOBS=1
+    ff_run_parallel </dev/null
+  else
+    ff_run_sequential "${TIMEOUT_DEFERRED[@]}" </dev/null
+  fi
+}
+
+ff_emit_timeout_reruns() {
+  [[ ${#TIMEOUT_RERUNS[@]} -gt 0 ]] || return 0
+  ff_stdout_write "timeout-rerun: ${TIMEOUT_RERUNS[*]}（上限で止め、最後に 1 本ずつ回し直した結果。timeout は 2 回目も上限を超えた suite）"
+}
+
+# 渡された登録添字の suite を、その順に 1 本ずつ実行する。一時領域を要求しない経路で、read-only
+# 環境の退避先でもある。
+ff_run_sequential() { # <登録添字>...
+  local i script name kind suite_rc _t0 _t1 _elapsed _cpu_raw _cpu_line
+  for i in "$@"; do
     script="${SCRIPTS[$i]}"
     if [[ "$USING_DEFAULT_SCRIPTS" == "1" ]]; then
       name="${script%/*}"; name="${name##*/}"
@@ -4604,15 +4764,22 @@ ff_run_sequential() {
         suite_rc=$?
       fi
       _cpu_raw="$FF_SUITE_OUTPUT"
+      _cpu_line=""
       FF_SUITE_OUTPUT="${_cpu_raw%$'\n'"$RUN_ALL_CPU_SENTINEL"*}"
       if [[ "$FF_SUITE_OUTPUT" != "$_cpu_raw" ]]; then
-        CPU_TIMES+=("${name}"$'\t'"${_cpu_raw##*$'\n'}")
+        _cpu_line="${_cpu_raw##*$'\n'}"
         # コマンド置換が落としていた末尾の改行を、区切りを足す前と同じく落とす
         while [[ "$FF_SUITE_OUTPUT" == *$'\n' ]]; do
           FF_SUITE_OUTPUT="${FF_SUITE_OUTPUT%$'\n'}"
         done
       fi
       _t1="$(ff_epoch)" || _t1=""
+      if ff_defer_timeout "$i" "$name" "$suite_rc"; then
+        continue
+      fi
+      if [[ -n "$_cpu_line" ]]; then
+        CPU_TIMES+=("${name}"$'\t'"${_cpu_line}")
+      fi
       if _elapsed="$(ff_elapsed_between "$_t0" "$_t1")"; then
         ff_record_elapsed "$name" "$_elapsed"
       fi
@@ -4766,27 +4933,49 @@ ff_plan_launch_order() {
   LAUNCH_ORDER_NOTE="前回の経過秒の長い順（記録なし ${counts##* } 件を先に、記録あり ${counts%% *} 件を秒の降順で起動）"
 }
 
-# 鮮度検査（FRESHNESS_SUITES）を、所要の記録の有無に関係なく先頭へ動かす（Issue `#3342`）。残りの並びは
-# 変えない。記録を使わない回（明示引数・入れ子）は対象外。照合は記録と同じ suite 名で行う — 起動順しか
-# 変えないので、別の場所にある同名の suite に当たっても結果は変わらない。
-ff_launch_freshness_first() {
-  local i name head_names=""
-  local -a head rest
+# 鮮度検査（FRESHNESS_SUITES。Issue `#3342`）を先頭へ、速い検査（EARLY_LAUNCH_SUITES。Issue `#3389`）を
+# その次へ、所要の記録の有無に関係なく動かす。残りの並びは変えない。記録を使わない回（明示引数・入れ子）は
+# 対象外。照合は記録と同じ suite 名で行う — 起動順しか変えないので、別の場所にある同名の suite に
+# 当たっても結果は変わらない。この回の一覧に無い名前は何もしない（足さない）。
+ff_launch_priority_first() {
+  local i name want head_names="" early_names="" early_hits=""
+  local -a head early rest
   [[ -n "$ELAPSED_RECORD" && ${#LAUNCH_ORDER[@]} -gt 0 ]] || return 0
   head=()
+  early=()
   rest=()
   for i in "${LAUNCH_ORDER[@]}"; do
     name="$(ff_suite_name "${SCRIPTS[$i]}")"
     case " ${FRESHNESS_SUITES[*]} " in
-      *" $name "*) head+=("$i"); head_names="${head_names:+$head_names }$name" ;;
+      *" $name "*) head+=("$i"); head_names="${head_names:+$head_names }$name"; continue ;;
+    esac
+    case " ${EARLY_LAUNCH_SUITES[*]-} " in
+      *" $name "*) early_hits="${early_hits}${name}=${i} " ;;
       *) rest+=("$i") ;;
     esac
   done
-  [[ ${#head[@]} -gt 0 ]] || return 0
-  LAUNCH_ORDER=("${head[@]}")
-  # bash 3.2 の set -u は空配列の展開を未定義として落とすので、残りがある回だけ足す。
+  # 名簿に書いた順に並べる（所要の長い順のままだと、数秒で終わる検査が長い検査の後ろへ回る）。
+  if [[ -n "$early_hits" ]]; then
+    for want in "${EARLY_LAUNCH_SUITES[@]}"; do
+      for i in $early_hits; do
+        [[ "${i%=*}" == "$want" ]] || continue
+        early+=("${i##*=}")
+        early_names="${early_names:+$early_names }$want"
+      done
+    done
+  fi
+  [[ $((${#head[@]} + ${#early[@]})) -gt 0 ]] || return 0
+  LAUNCH_ORDER=()
+  # bash 3.2 の set -u は空配列の展開を未定義として落とすので、中身がある組だけ足す。
+  if [[ ${#head[@]} -gt 0 ]]; then
+    LAUNCH_ORDER+=("${head[@]}")
+    LAUNCH_ORDER_NOTE="${LAUNCH_ORDER_NOTE}。鮮度検査 ${#head[@]} 件（${head_names}）を先頭で起動"
+  fi
+  if [[ ${#early[@]} -gt 0 ]]; then
+    LAUNCH_ORDER+=("${early[@]}")
+    LAUNCH_ORDER_NOTE="${LAUNCH_ORDER_NOTE}。速い検査 ${#early[@]} 件（${early_names}）を残りより先に起動"
+  fi
   if [[ ${#rest[@]} -gt 0 ]]; then LAUNCH_ORDER+=("${rest[@]}"); fi
-  LAUNCH_ORDER_NOTE="${LAUNCH_ORDER_NOTE}。鮮度検査 ${#head[@]} 件（${head_names}）を先頭で起動"
 }
 
 # 今回 pass した suite の経過秒で記録を更新する（赤・skip の短い秒数を載せると、直った次の回に
@@ -4820,7 +5009,9 @@ ff_write_elapsed_record() {
   tmp="${ELAPSED_RECORD}.tmp.$$.${RANDOM}"
   # 2>/dev/null を先に置く: 一時ファイルを作れない回（書けないディレクトリ）のシェルの
   # エラー文も捨てる（後に置くと、リダイレクトの失敗はその前の stderr へ出る）。
-  if FF_RUN_ALL_ELAPSED_NEW="$lines" awk -F '\t' '
+  # 回し直した suite の秒は 1 本だけで走らせた値で短い。前の記録を下げると次の回の上限も下がるので、
+  # 前の記録より長いときだけ採る。
+  if FF_RUN_ALL_ELAPSED_NEW="$lines" FF_RUN_ALL_ELAPSED_RERUNS=" ${TIMEOUT_RERUNS[*]-}" awk -F '\t' '
     BEGIN {
       n = split(ENVIRON["FF_RUN_ALL_ELAPSED_NEW"], a, "\n")
       for (i = 1; i <= n; i++) {
@@ -4828,7 +5019,8 @@ ff_write_elapsed_record() {
         if (kv[1] ~ /^[A-Za-z0-9._-]+$/ && kv[2] ~ /^[0-9]+$/ && !(kv[1] in cur_sec)) { cur_sec[kv[1]] = kv[2]; order[++m] = kv[1] }
       }
     }
-    !($1 in cur_sec) { print }
+    !($1 in cur_sec) { print; next }
+    index(ENVIRON["FF_RUN_ALL_ELAPSED_RERUNS"], " " $1 "=") && $2 + 0 > cur_sec[$1] + 0 { cur_sec[$1] = $2 }
     END { for (i = 1; i <= m; i++) printf "%s\t%s\n", order[i], cur_sec[order[i]] }
   ' "$prev" 2>/dev/null >"$tmp"; then
     mv -f "$tmp" "$ELAPSED_RECORD" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
@@ -4838,7 +5030,20 @@ ff_write_elapsed_record() {
   return 0
 }
 
+# 並列実行で suite が赤で終わったことを見つけた時点に、1 行で知らせる（形と出さない場合は冒頭の
+# 「赤が決まった時点の知らせ」）。結果には関わらないので、読めない・数字でない回は黙って戻る。
+ff_emit_early_fail() { # <登録添字>
+  local rc sec
+  rc="$(cat "$SPOOL/$1.rc" 2>/dev/null)" || return 0
+  case "$rc" in
+    ''|*[!0-9]*|0|124) return 0 ;;
+  esac
+  sec="$(cat "$SPOOL/$1.elapsed" 2>/dev/null)" || sec=""
+  ff_stdout_write "early-fail: suite=$(ff_suite_name "${SCRIPTS[$1]}") rc=${rc} sec=${sec:-unknown} log=$SPOOL/$1.out"
+}
+
 # 並列実行。${SPOOL}（mktemp -d 済み）を要求する。起動順は LAUNCH_ORDER、出力は登録順。
+# 回し直し（TIMEOUT_RERUNNING=1）では、保留した suite だけを起動して出力する。
 ff_run_parallel() {
   local total="${#SCRIPTS[@]}"
   local i k=0 next_print=0 running=0 suite_rc _elapsed name _cpu_line
@@ -4849,7 +5054,11 @@ ff_run_parallel() {
   # 起動できない suite はスロットを使わないので、最初から完了扱いにする（出力は登録順で
   # その位置に来たときに出す）。
   for ((i = 0; i < total; i++)); do
-    SUITE_KIND[$i]="$(ff_suite_kind "${SCRIPTS[$i]}")"
+    if [[ "$TIMEOUT_RERUNNING" == "1" && " ${TIMEOUT_DEFERRED[*]} " != *" $i "* ]]; then
+      SUITE_KIND[$i]=settled
+    else
+      SUITE_KIND[$i]="$(ff_suite_kind "${SCRIPTS[$i]}")"
+    fi
     SUITE_PID[$i]=0
     SUITE_LAUNCHED[$i]=0
     if [[ "${SUITE_KIND[$i]}" == "run" ]]; then
@@ -4906,6 +5115,7 @@ ff_run_parallel() {
       if [[ -f "$SPOOL/$i.rc" ]]; then
         SUITE_DONE[$i]=1
         running=$((running - 1))
+        ff_emit_early_fail "$i"
         continue
       fi
       # rc を残さず子が消えた実行を「未実行」へ倒す。判定は必ず
@@ -4928,6 +5138,7 @@ ff_run_parallel() {
         name="$(basename "$(dirname "${SCRIPTS[$i]}")")"
       fi
       next_print=$((next_print + 1))
+      [[ "${SUITE_KIND[$i]}" != "settled" ]] || continue
       FF_SUITE_OUTPUT=""
       suite_rc=0
       if [[ "${SUITE_KIND[$i]}" == "run" ]]; then
@@ -4935,6 +5146,11 @@ ff_run_parallel() {
         # 残りの suite が未起動で消える（ff_consume の unreadable 分岐の理由）。
         if suite_rc="$(cat "$SPOOL/$i.rc" 2>/dev/null)" \
           && FF_SUITE_OUTPUT="$(cat "$SPOOL/$i.out" 2>/dev/null)"; then
+          if ff_defer_timeout "$i" "$name" "$suite_rc"; then
+            # 1 回目の rc が残ると、回し直しが始まった時点で終わったものと読まれる。
+            rm -f "$SPOOL/$i".* 2>/dev/null || true
+            continue
+          fi
           if _elapsed="$(cat "$SPOOL/$i.elapsed" 2>/dev/null)"; then
             case "$_elapsed" in
               ''|*[!0-9]*) ;;
@@ -4961,15 +5177,18 @@ ff_run_parallel() {
       # ポーリングではなくその子を直接 wait する。登録順にしか出力できない以上
       # ここで待つのは無駄にならず、**PID 再利用で kill -0 が生き続ける形**も
       # ここで解ける（wait は自分の子でない PID には即座に返るため、戻った時点で
-      # rc が無ければ gone と確定してよい）。
+      # rc が無ければ gone と確定してよい）。ほかの suite がまだ走っている間（running > 1）は
+      # wait しない。wait の間は回収が止まり、ほかの suite の赤を先頭が終わるまで
+      # 知らせられないため（Issue `#3389`）。
       #
       # 残余リスク: 投入待ちが残っている局面（k < total）で子が rc を
       # 残さず死に、かつその PID が別プロセスへ再利用されると、スロットが空かず
-      # ポーリングが続く。この場合ランナーはサマリー行を出さないので
+      # ポーリングが続く（全件を投入し終えた後は、ほかが終わった時点で下の wait が解く。
+      # 同時に 2 本以上がこの形になった回だけが残る）。この場合ランナーはサマリー行を出さないので
       # 「サマリー行が出ていない実行は緑ではない」（docs/04-quality/TESTING.md）で
-      # fail-closed に落ちる — 偽の緑にはならない。全件を投入し終えていれば、未完了の
-      # 先頭 suite は必ず起動済みなので、その PID を待ってよい。
-      if [[ "$k" -ge "$total" ]] \
+      # fail-closed に落ちる — 偽の緑にはならない。全件を投入し終えていて走っているのが
+      # 1 本だけなら、それは未完了の先頭 suite なので、その PID を待ってよい。
+      if [[ "$k" -ge "$total" && "$running" -eq 1 ]] \
         && [[ "${SUITE_DONE[$next_print]}" == "0" ]] \
         && [[ "${SUITE_KIND[$next_print]}" == "run" ]]; then
         wait "${SUITE_PID[$next_print]}" 2>/dev/null || true
@@ -4985,12 +5204,6 @@ ff_run_parallel() {
   done
 
   wait 2>/dev/null || true
-
-  # 正常完了時だけ後片付けする（EXIT トラップを置かない理由は spool 確保側のコメント）。
-  if [[ -n "$SPOOL" ]]; then
-    rm -rf "$SPOOL"
-    SPOOL=""
-  fi
 }
 
 # ── 同時実行数と実行経路の解決（Issue #595）──────────────────────────────────
@@ -5047,11 +5260,102 @@ ff_resolve_jobs() {
   fi
 }
 
+# 赤の回し直し（FF_RUN_ALL_RERUN_RED=1。ADR-106 規則 A・C。Issue `#3394`）の準備。直前の記録が使えることを
+# 確かめ、回す検査へ SCRIPTS を絞る。使えない回は suite を回さず、記録も変えずに 1 で終わる。
+ff_rerun_red_refuse() { # <理由>
+  echo "✗ 赤の検査だけの回し直しはできない: $1" >&2
+  echo "  検査は 1 つも回していません（記録も変えていません）。通しで最初から回してください:" >&2
+  echo "    $(ff_run_guard_prefix)$(ff_run_mode_prefix)bash $(printf '%q' "$SELF_PATH")" >&2
+  ff_wait_cleanup_state
+  exit 1
+}
+
+ff_rerun_red_prepare() {
+  local recorder="$SCRIPT_DIR/../scripts/record-gate-head.sh" record="" results="" prefix="" entry name state script
+  local names=" " external=" ${EXTERNAL_STATE_SUITES[*]} "
+  local -a entries=() kept=()
+  record="$(cd "$SCRIPT_DIR" && bash "$recorder" --print-path 2>/dev/null)" || record=""
+  [[ -n "$record" && -f "$record" && -r "$record" ]] || ff_rerun_red_refuse "前の回の記録を読めない"
+  [[ "$(ff_rerun_red_field RECORD_VERSION)" == "1" ]] || ff_rerun_red_refuse "前の回の記録の版を解釈できない"
+  [[ "$(ff_rerun_red_field STATUS)" == "fail" ]] || ff_rerun_red_refuse "直前の記録が赤の回ではない"
+  [[ -n "$FF_GATE_START_HEAD" && "$(ff_rerun_red_field COMMIT)" == "$FF_GATE_START_HEAD" ]] \
+    || ff_rerun_red_refuse "前の回と今のコミットが違う"
+  [[ "$(ff_rerun_red_field BRANCH)" == "$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)" ]] \
+    || ff_rerun_red_refuse "前の回と今のブランチが違う"
+  [[ "$(ff_rerun_red_field DIRTY)" == "no" ]] || ff_rerun_red_refuse "前の回の作業ツリーに変更が残っていた"
+  results="$(ff_rerun_red_field SUITE_RESULTS)"
+  [[ -n "$results" ]] || ff_rerun_red_refuse "前の回の記録に、引き継げる検査ごとの結果が無い（回し直しは 1 回だけ）"
+  prefix="$(ff_run_mode_prefix)"
+  [[ "$(ff_rerun_red_field RUN_PREFIX)" == "${prefix% }" ]] || ff_rerun_red_refuse "前の回と実行モードの前置が違う"
+
+  IFS=' ' read -r -a entries < <(printf '%s\n' "$results") || true
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    name="${entry%%:*}"
+    state="${entry#*:}"
+    case "$state" in pass | pass-used | skip | red) ;; *) ff_rerun_red_refuse "検査ごとの結果の形が違う（${entry}）" ;; esac
+    [[ "$names" != *" $name "* ]] || ff_rerun_red_refuse "検査ごとの結果に同じ名前が 2 つある（${name}）"
+    names="${names}${name} "
+    [[ "$state" != "red" ]] || RERUN_TARGETS="${RERUN_TARGETS:+$RERUN_TARGETS }$name"
+    case "$state" in red | pass-used) RETRY_USED="$RETRY_USED $name" ;; esac
+  done
+  [[ -n "$RERUN_TARGETS" ]] || ff_rerun_red_refuse "前の回の記録に赤の検査が無い"
+  [[ ${#entries[@]} -eq ${#SCRIPTS[@]} ]] || ff_rerun_red_refuse "前の回と今回で、選ばれた検査が違う"
+  for script in "${SCRIPTS[@]}"; do
+    name="${script%/*}"; name="${name##*/}"
+    [[ "$names" == *" $name "* ]] || ff_rerun_red_refuse "前の回と今回で、選ばれた検査が違う（${name}）"
+    state=" $results "; state="${state#*" $name:"}"; state="${state%% *}"
+    if [[ "$state" == pass* && "$external" != *" $name "* ]]; then
+      RERUN_CARRIED="${RERUN_CARRIED:+$RERUN_CARRIED }$name:$state"
+    else
+      kept+=("$script")
+    fi
+  done
+
+  ff_rerun_red_spend rerun-red "赤の検査だけの回し直しを開始: ${RERUN_TARGETS}" \
+    || ff_rerun_red_refuse "回し直しを始めた記録を書けない"
+  RERUN_REGISTERED=${#SCRIPTS[@]}
+  SCRIPTS=("${kept[@]}")
+  ff_stdout_write "↻ 赤の検査だけの回し直し: 前の回の ${RERUN_REGISTERED} 件中 ${#SCRIPTS[@]} 件を回します（赤だった検査: ${RERUN_TARGETS}）"
+  ff_stdout_write
+}
+
+ff_rerun_red_field() { # <キー>。record は呼び出し元の変数
+  sed -n "s/^$1=//p" "$record" 2>/dev/null | head -n 1
+}
+
+# 検査を回し始める前に、前の回の結果を使い切る。途中で止めた回の後に残っていると、止めるまでに出た赤を
+# 捨てて、前の回の赤だけで合格にできる。
+ff_rerun_red_spend() { # <記録の MODE> <記録の RESULT>
+  ( cd "$SCRIPT_DIR" && bash "$SCRIPT_DIR/../scripts/record-gate-head.sh" --gate "tests/run-all.sh" \
+      --status fail --mode "$1" --expect-head "$FF_GATE_START_HEAD" --result "$2" )
+}
+
+# 通しの回の側。最後に記録を書かない回（ff_record_gate_head の早期 return）は、前の回の記録に触れない。
+ff_rerun_red_expire() {
+  local record=""
+  [[ "$USING_DEFAULT_SCRIPTS" == "1" && "${FF_GATE_RECORD:-1}" != "0" && ${#SCRIPTS[@]} -gt 0 ]] || return 0
+  record="$(cd "$SCRIPT_DIR" && bash "$SCRIPT_DIR/../scripts/record-gate-head.sh" --print-path 2>/dev/null)" || return 0
+  [[ -n "$(ff_rerun_red_field SUITE_RESULTS)" ]] || return 0
+  ff_rerun_red_spend started "通しの回を開始" && return 0
+  # 続けると、この回を途中で止めたときに、出た赤を捨てて前の回の結果で合格にできる
+  echo "✗ 前の赤の回の記録を無効にできない: ${record}" >&2
+  echo "  検査は 1 つも回していません。記録に書けるようにするか、記録を消してから回してください" >&2
+  ff_wait_cleanup_state
+  exit 1
+}
+
 JOBS="$(ff_resolve_jobs)"
 
 if [[ ${#SCRIPTS[@]} -gt 0 ]] && ! command -v perl >/dev/null 2>&1; then
   echo "✗ suite の経過時間の監視には Perl が必要です。perl を PATH に追加して再実行してください。" >&2
   exit 2
+fi
+
+if [[ "$RERUN_RED" == "1" ]]; then
+  ff_rerun_red_prepare
+  JOBS=1
+else
+  ff_rerun_red_expire
 fi
 
 # 並列実行は spool ディレクトリを要求する。確保できない環境では逐次へ退避する
@@ -5126,6 +5430,97 @@ if [[ -n "$GATE_MARKER_FILE" || -n "$GATE_ACTIVE_MARKER_FILE" || -n "$GATE_WAIT_
   trap 'if declare -F ff_gate_signal_cleanup >/dev/null 2>&1; then ff_gate_signal_cleanup TERM "$GATE_MARKER_FILE"; else rm -f "$GATE_MARKER_FILE" "${GATE_MARKER_FILE}.meta" 2>/dev/null || true; trap - TERM; kill -s TERM "$$" 2>/dev/null || exit 1; fi' TERM
 fi
 
+# >>> ff-security-record-notice-block
+# セキュリティ確認の記録が古いか無いときに、最初の suite が始まる前に 1 行で知らせる（Issue `#3388`）。
+# 記録の不足で止めるのはマージ前の確認（finish.sh precheck）で、ここはゲートに時間を使う前の知らせだけ。
+# 合否・終了コード・選ばれる suite は変えない。判定は finish.sh security-record に任せ、新しい判定を作らない。
+#
+# 要否は PR の比較元との差分で決まる。比較元は既定ブランチとは限らないので、先に PR を探す。PR が無い回
+# （既定ブランチの先端・公開リリースのゲートなど）と、remote がローカルのパスの一時リポジトリでは何も出さない。
+SECURITY_NOTICE_SECONDS=20
+# 子をプロセスグループごと KILL する。`alarm` を掛けて exec する形では止まらない — gh は Go 製で、
+# Go のランタイムは SIGALRM を受けても終了しない（実測: 2 秒の指定で 8 秒たっても終わらなかった）。
+ff_security_notice_bounded() { # <秒> <cmd...>
+  # shellcheck disable=SC2016
+  perl -e '
+    use strict;
+    my $limit = shift;
+    my $pid = fork;
+    defined $pid or exit 125;
+    if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
+    $SIG{$_} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 124 } for qw(ALRM INT TERM HUP);
+    alarm $limit;
+    waitpid $pid, 0;
+    exit($? & 127 ? 125 : $? >> 8);
+  ' "$@"
+}
+# 知らせることが無い回は何も出さない。<作業用ディレクトリ> の後片付けは呼び出し側が行う。
+ff_security_notice_line() { # <作業用ディレクトリ>
+  local tmp="$1" finish="" root="" url="" branch="" head_sha="" gate="" filter="" meta="" number="" base_name="" base="" state=""
+  local unverified="security-record: 未確認 — セキュリティ確認の記録が最新か分かりません。"
+  finish="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd -P)/scripts/finish.sh"
+  [[ -f "$finish" ]] || return 0
+  root="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  head_sha="$(git -C "$root" rev-parse --verify --quiet HEAD 2>/dev/null)" || return 0
+  # PR を持てない remote（未設定・ローカルのパス）には問い合わせない
+  url="$(git -C "$root" remote get-url origin 2>/dev/null)" || url=""
+  case "$url" in '' | /* | ./* | ../* | file:*) return 0 ;; esac
+  # ブランチ名で引く。detached の回（finish.sh clean-gate など）は、先端が HEAD と同じ PR を探す
+  branch="$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null)" || branch=""
+  filter='map(select(.isCrossRepository | not)) | if length > 1 then "multiple" else first | select(.) | ([.number, .baseRefName, .baseRefOid] | @tsv), .body end'
+  if [[ -n "$branch" ]]; then
+    set -- --head "$branch"
+  else
+    set -- --limit 200
+    filter="map(select(.headRefOid == \"$head_sha\")) | $filter"
+  fi
+  if ! (cd "$root" && GH_PROMPT_DISABLED=1 ff_security_notice_bounded "$SECURITY_NOTICE_SECONDS" \
+    gh pr list --state open "$@" --json number,baseRefName,baseRefOid,headRefOid,isCrossRepository,body \
+    --jq "$filter") > "$tmp/pr" 2>/dev/null < /dev/null; then
+    printf '%s\n' "${unverified}PR を読めないためです（gh が無い・未ログイン・通信の失敗・${SECURITY_NOTICE_SECONDS} 秒の上限）。ゲートは続けます"
+    return 0
+  fi
+  [[ -s "$tmp/pr" ]] || return 0
+  IFS= read -r meta < "$tmp/pr" || return 0
+  if [[ "$meta" == multiple ]]; then
+    printf '%s\n' "${unverified}このブランチの開いている PR が 2 件以上あり、どの記録を見るか決められないためです。ゲートは続けます"
+    return 0
+  fi
+  IFS=$'\t' read -r number base_name base <<< "$meta"
+  tail -n +2 "$tmp/pr" > "$tmp/body"
+  # GitHub が返す比較元のコミットが手元に無ければ、追跡しているブランチで代える（同じ名前のタグとまぎれない形で
+  # 渡す）。照合に使うのは HEAD との共通祖先なので、比較元が先へ進んだだけなら結果は変わらない。
+  git -C "$root" cat-file -e "${base}^{commit}" 2>/dev/null || base="refs/remotes/origin/${base_name}"
+  # rc 1（未完了・判定不能）でも判定行は出るので、rc は見ない
+  (cd "$root" && FF_DEV_TOOLKIT_ROOT="${finish%/scripts/finish.sh}" \
+    bash "$finish" security-record --body-file "$tmp/body" --base "$base") > "$tmp/result" 2>/dev/null || true
+  gate="$(awk 'sub(/^SECURITY_REVIEW_GATE=/, "") { v = $0 } END { print v }' "$tmp/result" 2>/dev/null)" || gate=""
+  case "$gate" in
+    not-required | off | dedicated | alternative) return 0 ;;
+    incomplete)
+      state="ありません"
+      ! grep -q '^SECURITY_RECORD_GATE=recorded$' "$tmp/result" || state="古いか、書きかけです"
+      printf '%s\n' "security-record: 要確認 — PR ${number} のセキュリティ確認は、今のコミット ${head_sha:0:7} に対する記録が${state}。このまま緑になってもマージ前の確認で止まり、確認のやり直しで直しが入ると、このゲートの結果は使えません。ゲートは続けます"
+      ;;
+    *) printf '%s\n' "${unverified}PR ${number} の記録を判定できないためです（finish.sh security-record で理由が出ます）。ゲートは続けます" ;;
+  esac
+}
+ff_security_record_notice() {
+  local tmp="" line=""
+  [[ "$USING_DEFAULT_SCRIPTS" == "1" ]] || return 0
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ff-security-notice.XXXXXX" 2>/dev/null)" || return 0
+  # コマンド置換で受けると、GitHub を待つ間は INT / TERM の trap が動かない。`&` と `wait` で待つ。
+  # partial clone で足りないものを git が取りに行くと、上限の外で通信を待つので、取りに行かせない。
+  (export GIT_NO_LAZY_FETCH=1; ff_security_notice_line "$tmp") > "$tmp/line" &
+  wait "$!" || :
+  line="$(cat "$tmp/line" 2>/dev/null)" || line=""
+  rm -rf "$tmp" 2>/dev/null || :
+  [[ -z "$line" ]] || ff_stdout_write "$line"
+}
+# <<< ff-security-record-notice-block
+
+[[ ${#SCRIPTS[@]} -eq 0 ]] || ff_security_record_notice
+
 if [[ ${#SCRIPTS[@]} -eq 0 ]]; then
   # 変更ベースの選択で交差が 0 件だった回だけがここへ来る（それ以外の 0 件は上流で止まる）。
   # 実行したのは登録照合（メタ検査）だけであることをサマリーで名乗る。
@@ -5134,17 +5529,22 @@ elif [[ -n "$SPOOL" ]]; then
   ff_stdout_write "🧵 並列実行: 同時実行数 ${JOBS}（逐次に戻すには FF_RUN_ALL_JOBS=1）"
   ff_resolve_elapsed_record
   ff_plan_launch_order
-  ff_launch_freshness_first
+  ff_launch_priority_first
   if [[ -n "$LAUNCH_ORDER_NOTE" ]]; then
     ff_stdout_write "🧵 起動順: ${LAUNCH_ORDER_NOTE}"
   fi
   ff_stdout_write
   ff_run_parallel
+  ff_rerun_timeouts
   ff_write_elapsed_record
+  # 正常完了時だけ後片付けする（EXIT トラップを置かない理由は spool 確保側のコメント）。
+  rm -rf "$SPOOL"
+  SPOOL=""
 else
   ff_resolve_elapsed_record
   ff_plan_launch_order
-  ff_run_sequential
+  ff_run_sequential "${!SCRIPTS[@]}"
+  ff_rerun_timeouts
 fi
 
 # ---- サマリー --------------------------------------------------------------
@@ -5152,11 +5552,15 @@ fi
 # 実行数が食い違ったまま success を名乗らないことが、本 Issue の masking 対策の本体。
 ff_emit_summary_head
 ff_emit_elapsed
+ff_emit_timeout_reruns
 ff_emit_startup_load
 # 変更ベースの選択（ADR-062）: 選んだ件数と根拠（suite 名 ← 変更パス ← token）を出す。
 # `suites: selected=` は部分実行であることを機械が読む行で、交差 0 件の回も 0 を明示する
 # （空集合を「全部通った」と読ませない）。全件へ倒した回は理由を出す。
-if [[ "$CHANGED_MODE" == "1" ]]; then
+# 赤の回し直しの回も部分実行なので、どのモードでも同じ行を出す（registered は 1 回目に選ばれた数）。
+if [[ "$RERUN_RED" == "1" ]]; then
+  ff_stdout_write "suites: selected=${#SCRIPTS[@]} registered=${RERUN_REGISTERED}"
+elif [[ "$CHANGED_MODE" == "1" ]]; then
   ff_stdout_write "suites: selected=${#SCRIPTS[@]} registered=${CHANGED_REGISTERED}"
   if [[ ${#SCRIPTS[@]} -eq 0 ]]; then
     ff_stdout_write "🎯 変更ベースの選択: 変更 ${CHANGED_FILE_COUNT} 件と交差する suite は 0 件 — suite は 1 つも実行しておらず、実行したのは登録照合（メタ検査）だけ（base=${CHANGED_BASE_LABEL}）"
@@ -5461,8 +5865,36 @@ ff_gate_mode() {
   fi
 }
 
+# 赤の回が、検査だけの回し直し（FF_RUN_ALL_RERUN_RED=1。Issue `#3394`）へ引き継ぐ検査ごとの結果
+# （`名前:状態` の空白区切り）。回し直しで合格にしてはいけない回は何も出さない: 必須 skip・予算・未コミットの
+# 変更のどれかを判定していない回と、赤か skip の検査が、もう 1 回の回し直しを使っている回。
+# `:-` は記録ブロックを単独で抽出して走らせる検査のため。
+ff_suite_results() {
+  local script name entry state out="${RERUN_CARRIED:-}" red used="${RETRY_USED:-} "
+  [[ "${USING_DEFAULT_SCRIPTS:-0}" == "1" && "${ALLOW_DIRTY:-0}" != "1" ]] || return 0
+  [[ "${TIME_BUDGET_JUDGED:-0}" == "1" && "${TIME_BUDGET_FAILED:-0}" != "1" ]] || return 0
+  red=" ${FAILED[*]:-} ${REQUIRED_SKIPPED[*]:-} "
+  for entry in ${NOT_RUN[@]+"${NOT_RUN[@]}"}; do red="${red}${entry%% (*} "; done
+  for entry in ${TIMEOUT_RERUNS[@]+"${TIMEOUT_RERUNS[@]}"}; do used="${used} ${entry%%=*} "; done
+  for script in ${SCRIPTS[@]+"${SCRIPTS[@]}"}; do
+    name="${script%/*}"; name="${name##*/}"
+    state=pass
+    [[ "$used" != *" $name "* ]] || state=pass-used
+    if [[ "$red" == *" $name "* ]]; then
+      [[ "$state" == "pass" ]] || return 0
+      state=red
+    elif [[ " ${SKIPPED[*]:-} " == *" $name "* ]]; then
+      # skip と書くと、使ったことが次の回へ伝わらない
+      [[ "$state" == "pass" ]] || return 0
+      state=skip
+    fi
+    out="${out:+$out }$name:$state"
+  done
+  printf '%s' "$out"
+}
+
 ff_record_gate_head() { # <pass|fail>
-  local status="$1" recorder mode suites stale_only="" covers_diff=""
+  local status="$1" recorder mode suites stale_only="" covers_diff="" suite_results="" run_prefix="" rerun_suites="" entry
   # 所要秒の記録（ff-effort のゲート分）は鮮度記録とは独立 — 鮮度記録の可否
   # （FF_GATE_RECORD=0 / 緑 0 件 / 記録器不在）に左右されないよう、その判定より先に呼ぶ
   ff_record_gate_minutes "$status" "$(ff_gate_mode)"
@@ -5484,7 +5916,9 @@ ff_record_gate_head() { # <pass|fail>
   mode="$(ff_gate_mode)"
   # 時間予算の判定を FF_RUN_ALL_TIME_BUDGET=off で外した既定一覧の回（Issue `#3005`）も、検証が
   # 欠けているので partial へ写す。`:-0` は記録ブロックを単独で抽出して走らせる検査のため
-  if [[ "$mode" != "fast" && "$mode" != "full" ]] || [[ "${TIME_BUDGET_OPTED_OUT:-0}" == "1" ]]; then
+  # 赤の回し直しも、この回に回したのは一部だけなので partial にする。全部の合格がそろったことは
+  # RERUN_SUITES で伝える（それを知らない旧版の照合器は判定不能にする）
+  if [[ "$mode" != "fast" && "$mode" != "full" ]] || [[ "${TIME_BUDGET_OPTED_OUT:-0}" == "1" || "${RERUN_RED:-0}" == "1" ]]; then
     if [[ "$status" == "pass" ]]; then
       status="partial"
       # suite 名は**実際に緑で通ったものだけ**を挙げる。skip した suite を混ぜると
@@ -5492,6 +5926,10 @@ ff_record_gate_head() { # <pass|fail>
       # `${PASSED[*]}` が set -u で unbound になるので件数で囲む（上の PASSED > 0
       # ガードを通っているが、条件の一方が動いたときに黙って壊れないようにする）。
       [[ ${#PASSED[@]} -eq 0 ]] || suites="${PASSED[*]}"
+      if [[ "${RERUN_RED:-0}" == "1" && "${TIME_BUDGET_JUDGED:-0}" == "1" ]]; then
+        rerun_suites="${RETRY_USED# }"
+        for entry in $RERUN_CARRIED; do suites="${suites} ${entry%%:*}"; done
+      fi
       # 変更ベース選択（ADR-094）で選択 suite が skip / 未実行 0 件のまま pass した回だけ、
       # 解決済みの base SHA（40 桁小文字 16 進）を COVERS_DIFF として残す（fail-closed）。
       if [[ "$mode" == "changed" && "${ALLOW_DIRTY:-0}" != "1" && "${#SKIPPED[@]}" -eq 0 && "${#NOT_RUN[@]}" -eq 0 && "${#PASSED[@]}" -gt 0 ]]; then
@@ -5502,7 +5940,12 @@ ff_record_gate_head() { # <pass|fail>
       fi
     fi
   fi
-  [[ "$status" != "fail" ]] || stale_only="$(ff_stale_only_failed)"
+  if [[ "$status" == "fail" ]]; then
+    stale_only="$(ff_stale_only_failed)"
+    suite_results="$(ff_suite_results)"
+    [[ -z "$suite_results" ]] || run_prefix="$(ff_run_mode_prefix)"
+  fi
+  SENT_SUITE_RESULTS="$suite_results"
   # 記録するのは**このランナーが在るリポジトリ**の HEAD。呼び出し元の cwd を基準に
   # すると、別のリポジトリから起動した回に無関係な HEAD を実測対象として記録する。
   ( cd "$SCRIPT_DIR" && bash "$recorder" \
@@ -5512,8 +5955,11 @@ ff_record_gate_head() { # <pass|fail>
       --suites "$suites" \
       ${covers_diff:+--covers-diff "$covers_diff"} \
       ${stale_only:+--stale-only "$stale_only"} \
+      ${suite_results:+--suite-results "$suite_results"} \
+      ${run_prefix:+--run-prefix "${run_prefix% }"} \
+      ${rerun_suites:+--rerun-suites "$rerun_suites"} \
       --expect-head "${FF_GATE_START_HEAD:-}" \
-      --result "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]} not-run=${#NOT_RUN[@]} excluded=${#FAST_EXCLUDED[@]}" ) \
+      --result "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]} not-run=${#NOT_RUN[@]} excluded=${#FAST_EXCLUDED[@]}${RERUN_CARRIED:+ carried=$((RERUN_REGISTERED - ${#SCRIPTS[@]}))}" ) \
     || echo "⚠️  ゲート実測対象を記録できませんでした（マージ前の鮮度照合は「判定不能」になります）" >&2
 }
 
@@ -5524,7 +5970,7 @@ ff_record_gate_head() { # <pass|fail>
 # (unmeasured) として 0 と区別する。開始時刻・開始ブランチが取れていない回（記録ブロックを
 # 単独で抽出して走らせる検査を含む）、記録器が無い回、時計が戻った回はここで抜ける
 # （0 秒の偽の実測を書かない）。帰属先は開始時のブランチ（走行中の checkout に引きずられない）。
-# 部分実行（changed / explicit）の緑は鮮度記録と同じく partial として書く。
+# 部分実行（changed / explicit / 赤の回し直し）の緑は鮮度記録と同じく partial として書く。
 # 入れ子の実行（suite が検証のために本ランナーを明示引数で再起動した回。FF_ENTERED_NESTED=1）は
 # 記録しない — 外側の 1 回に含まれる時間で、回数として数えると全件ゲート 1 周が 140 回の
 # 「ゲート」に化ける（実測: 1 周で explicit 141 行が積まれた）。env を隔離して再起動された回は
@@ -5539,7 +5985,7 @@ ff_record_gate_minutes() { # <pass|fail> <mode>
   case "$t0$t1" in *[!0-9]*) return 0 ;; esac
   [[ "$t1" -ge "$t0" ]] || return 0
   sec=$((t1 - t0))
-  if [[ "$status" == "pass" && "$mode" != "fast" && "$mode" != "full" ]]; then status="partial"; fi
+  if [[ "$status" == "pass" ]] && [[ "$mode" != "fast" && "$mode" != "full" || "${RERUN_RED:-0}" == "1" ]]; then status="partial"; fi
   bash "$recorder" --seconds "$sec" --status "$status" --mode "$mode" \
     --branch "$FF_GATE_START_BRANCH" --repo-dir "$SCRIPT_DIR" >/dev/null 2>&1 || return 0
 }
@@ -5584,9 +6030,11 @@ ff_gate_marker_nested() {
 # partial にする（マージ前の照合の証拠にしない。手元のゲートで予算を素通りさせない）。
 TIME_BUDGET_FAILED=0
 TIME_BUDGET_OPTED_OUT=0
+# 予算を実際に判定した回だけ 1。「失敗していない」だけでは、判定を外した回と入れ子の回を区別できない。
+TIME_BUDGET_JUDGED=0
 ff_time_budget() {
   local dir="$SCRIPT_DIR/time-budget" cli entry n p found out rc judge=1
-  local -a lines=()
+  local -a lines=() remeasure=(--tests-dir "$SCRIPT_DIR")
   cli="$dir/budget.sh"
   if [[ "$USING_DEFAULT_SCRIPTS" != "1" || "${FF_ENTERED_NESTED:-0}" != "0" || ! -f "$cli" ]] \
     || ff_gate_marker_nested; then
@@ -5647,10 +6095,18 @@ ff_time_budget() {
   # 較正値の差し込み口（fixture 用）は落としてから呼ぶ。export したままのシェルで、ゲートの
   # 判定が測っていない較正値で正規化され、予算を素通りするのを防ぐ。
   # --tests-dir を渡し、超過した suite だけを単独で測り直した最小値で判定する（Issue `#3026`）。
+  # 測り直しは赤の 1 回の回し直しに数えるので、赤の回し直しの回では渡さない（ADR-106 規則 A）。
+  [[ "$RERUN_RED" != "1" ]] || remeasure=()
   rc=0
-  out="$(env -u FF_TIME_BUDGET_CALIBRATION_MS bash "$cli" judge --baseline "$dir/baseline.tsv" --tests-dir "$SCRIPT_DIR" \
+  out="$(env -u FF_TIME_BUDGET_CALIBRATION_MS bash "$cli" judge --baseline "$dir/baseline.tsv" ${remeasure[@]+"${remeasure[@]}"} \
     < <(printf '%s\n' "${lines[@]}"))" || rc=$?
+  TIME_BUDGET_JUDGED=1
   [[ -z "$out" ]] || ff_stdout_write "$out"
+  while IFS= read -r entry; do
+    [[ "$entry" == "time-budget-remeasure: "* ]] || continue
+    entry="${entry#time-budget-remeasure: }"
+    RETRY_USED="$RETRY_USED ${entry%% *}"
+  done < <(printf '%s\n' "$out")
   if [[ "$rc" -ne 0 ]]; then
     TIME_BUDGET_FAILED=1
     # CLI が想定外の形（使い方の誤り・awk の異常終了など）で落ちても、`✗ 時間予算:` の行を必ず残す。
@@ -5659,6 +6115,24 @@ ff_time_budget() {
   fi
 }
 ff_time_budget
+
+# 赤の回の最後に、次に打つコマンドを 1 つ出す。回し直せるのは、いま書いた記録に検査ごとの結果が
+# 残っている回だけ（記録器は、作業ツリーに変更が残る回と HEAD が動いた回の結果を空にする）。
+ff_emit_rerun_red_guidance() {
+  local record=""
+  # 鮮度の赤は、同じコミットでは回し直しても赤のまま（案内は上の base の取り込み）。公開の検査の段は、
+  # 分けて回した合格をまだ受けない
+  [[ "$USING_DEFAULT_SCRIPTS" == "1" && -z "${STALE[*]:-}" && -z "${FF_RELEASE_GATE_HEAD:-}" ]] || return 0
+  if [[ -n "$SENT_SUITE_RESULTS" ]]; then
+    record="$(cd "$SCRIPT_DIR" && bash "$SCRIPT_DIR/../scripts/record-gate-head.sh" --print-path 2>/dev/null)" || record=""
+  fi
+  if [[ -z "$record" || "$(sed -n 's/^SUITE_RESULTS=//p' "$record" 2>/dev/null | head -n 1)" != "$SENT_SUITE_RESULTS" ]]; then
+    echo "↻ この回の赤は、赤の検査だけの回し直しでは合格にできません。直してコミットするか、通しで最初から回してください" >&2
+    return 0
+  fi
+  echo "↻ 同じコミットのまま、赤の検査だけを 1 回だけ回し直して合格にできます（先に検査を名指しで回すと使えなくなります）:" >&2
+  echo "    $(ff_run_guard_prefix)$(ff_run_mode_prefix)FF_RUN_ALL_RERUN_RED=1 bash $(printf '%q' "$SELF_PATH")" >&2
+}
 
 # 走行中マーカーの後片付け（置いた回だけ）。祖先判定は自分のマーカーを見ないので、
 # 自分の記録より先に消してよい — 下の 2 つの exit 経路の両方を 1 箇所で覆える
@@ -5676,6 +6150,7 @@ fi
 
 if [[ ${#FAILED[@]} -gt 0 || ${#NOT_RUN[@]} -gt 0 || ${#REQUIRED_SKIPPED[@]} -gt 0 || "$TIME_BUDGET_FAILED" == "1" ]]; then
   ff_record_gate_head fail
+  ff_emit_rerun_red_guidance
   ff_wait_cleanup_state
   # 必須 suite の skip で止まる回は、出力の最後を停止文の共通形の 3 行で終える（方針 / required-suite-skipped。
   # scripts/lib/stop-block.sh / Issue `#2712`）。上の「✗ 環境都合で…」と再現コマンドの行は残したまま、
@@ -5713,6 +6188,12 @@ fi
 # （記録が無ければ照合側が「判定不能」として報告する。黙って緑にはならない）。
 ff_record_gate_head pass
 ff_wait_cleanup_state
+
+# 赤の回し直しは部分実行なので、全体 pass を名乗らない。回し直した検査の名前を必ず残す（ADR-106 規則 A）。
+if [[ "$RERUN_RED" == "1" ]]; then
+  ff_stdout_write "1 回だけ回し直して合格: ${RETRY_USED# }（回した ${#PASSED[@]} suite は全て通過、${#SKIPPED[@]} suite は環境都合でスキップ。残り $((RERUN_REGISTERED - ${#SCRIPTS[@]})) 件は前の回の合格を使用）"
+  exit 0
+fi
 
 if [[ ${#SKIPPED[@]} -gt 0 ]]; then
   # skip だけで pass が 0 = 検証が 1 件も成立していない。文言だけ出して 0 で終わると、

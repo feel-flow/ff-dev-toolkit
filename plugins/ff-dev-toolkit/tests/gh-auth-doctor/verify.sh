@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 空振り検出: gh・powershell.exe・wsl.exe の不在、WSL 側の gh 不在・WSL の起動失敗、rc 0 の空出力・null、文字種の外のディストリ名を与えると (6)(7)(8)(10)(11)(13)(30)(34) が赤になる（各分岐を ok へ倒す変異 8 本がそれぞれその番号で赤になることを実測）。
+# 空振り検出: gh・powershell.exe・wsl.exe の不在、WSL 側の gh 不在・WSL の起動失敗、rc 0 の空出力・null、文字種の外のディストリ名を与えると (6)(7)(8)(10)(11)(13)(30)(34) が赤になる（各分岐を ok へ倒す変異 8 本がそれぞれその番号で赤になることを実測）。--scopes では、スコープの無い応答・読み取りの失敗・環境変数のトークンを与えると (51) が赤になる（各分岐を落とす変異 3 本で実測）。今の権限を読めないまま権限を足そうとすると (59) が赤になる（変異 1 本で実測）。
 #
 # gh-auth-doctor: gh の認証を文脈ごとに `gh api user` で測る診断と、device flow の再ログインの回帰テスト。
 #
@@ -73,10 +73,20 @@ done
 # 偽の gh。auth login は FAKE_GH_LOGIN、api user は FAKE_GH_MODE で振る舞いを選ぶ。
 # 呼ばれた引数と GH_PROMPT_DISABLED / GH_DEBUG を FAKE_LOG へ残す。login は自分の pid を
 # FAKE_GH_PIDFILE へ書き、待つときは exec sleep で同じ pid のまま待つ（止めたかを pid で確かめる）。
+# auth refresh は auth login と同じ振る舞い。--include の応答（権限の読み取り）は FAKE_GH_SCOPE_MODE で選び、
+# X-Oauth-Scopes の値は FAKE_GH_SCOPES。device flow が終わったあとの状態は、承認で入った権限を
+# FAKE_GH_GRANT、終了後の api の振る舞いを FAKE_GH_AFTER_MODE（権限の読み取りは FAKE_GH_AFTER_SCOPE_MODE）で
+# 渡し、$FAKE_STATE.* に残して次の呼び出しへ渡す。
 cat > "$GHBIN/gh" <<'EOF'
 #!/bin/sh
 printf 'gh %s | prompt=%s debug=%s/%s\n' "$*" "${GH_PROMPT_DISABLED-unset}" "${GH_DEBUG-unset}" "${DEBUG-unset}" >> "$FAKE_LOG"
-if [ "$1" = auth ] && [ "$2" = login ]; then
+finish_flow() { # <終了コード>
+  [ -z "${FAKE_GH_AFTER_MODE:-}" ] || printf '%s' "$FAKE_GH_AFTER_MODE" > "$FAKE_STATE.mode"
+  [ -z "${FAKE_GH_AFTER_SCOPE_MODE:-}" ] || printf '%s' "$FAKE_GH_AFTER_SCOPE_MODE" > "$FAKE_STATE.scope_mode"
+  [ "$1" -ne 0 ] || [ -z "${FAKE_GH_GRANT:-}" ] || printf '%s' "$FAKE_GH_GRANT" > "$FAKE_STATE.scopes"
+  exit "$1"
+}
+if [ "$1" = auth ] && { [ "$2" = login ] || [ "$2" = refresh ]; }; then
   [ -z "${FAKE_GH_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_GH_PIDFILE"
   case "${FAKE_GH_LOGIN:-code}" in
     code|codehang)
@@ -88,7 +98,19 @@ if [ "$1" = auth ] && [ "$2" = login ]; then
       [ "${FAKE_GH_LOGIN:-code}" = code ] || exec sleep 30
       sleep "${FAKE_GH_LOGIN_SLEEP:-0}"
       printf 'Logged in as tester\n'
-      exit 0 ;;
+      finish_flow 0 ;;
+    codefail)
+      # コードを出したあと、承認待ちの途中で通信が切れて終わる gh
+      printf '! First copy your one-time code: ABCD-1234\n'
+      printf 'debug: %s_%s\n' gho FAKESECRETTOKEN0002
+      sleep 1
+      printf 'failed to authenticate via web browser: connection reset (%s_%s)\n' gho FAKESECRETTOKEN0006 >&2
+      finish_flow 1 ;;
+    codeclip)
+      # gh 2.101.0 以降の既定で、コードをクリップボードへ入れられた回の文言
+      printf '! One-time code (ABCD-1234) copied to clipboard\n'
+      printf 'Open this URL to continue in your web browser: https://github.com/login/device\n'
+      finish_flow 0 ;;
     nocode) printf 'error connecting to github.com\n' >&2; printf 'debug: %s_%s\n' gho FAKESECRETTOKEN0001 >&2; exit 1 ;;
     hang) exec sleep 30 ;;
     codehang_noterm)
@@ -98,7 +120,29 @@ if [ "$1" = auth ] && [ "$2" = login ]; then
       exec sleep 30 ;;
   esac
 fi
-case "${FAKE_GH_MODE:-ok}" in
+mode="${FAKE_GH_MODE:-ok}"; scopes="${FAKE_GH_SCOPES-gist, repo}"; scope_mode="${FAKE_GH_SCOPE_MODE:-ok}"
+[ ! -f "$FAKE_STATE.mode" ] || read -r mode < "$FAKE_STATE.mode" || :
+[ ! -f "$FAKE_STATE.scope_mode" ] || read -r scope_mode < "$FAKE_STATE.scope_mode" || :
+[ ! -f "$FAKE_STATE.scopes" ] || read -r scopes < "$FAKE_STATE.scopes" || :
+case " $* " in
+  *' --include '*)
+    # 色付けを強いる変数があると、本物の gh はヘッダー名の前後へ制御文字を入れる
+    esc=""; [ -z "${CLICOLOR_FORCE:-}${GH_FORCE_TTY:-}" ] || esc="$(printf '\033[1;34m')"
+    case "$scope_mode" in
+      ok|noheader)
+        # 名前の似たヘッダー（読み違えると project があるように見える）を必ず混ぜる
+        printf 'HTTP/2.0 200 OK\r\nAccess-Control-Expose-Headers: X-OAuth-Scopes, X-Accepted-OAuth-Scopes\r\n'
+        printf 'X-Accepted-Oauth-Scopes: project, read:project\r\n'
+        printf 'X-Debug: %s_%s\r\n' gho FAKESECRETTOKEN0003
+        [ "$scope_mode" = noheader ] || printf '%sX-Oauth-Scopes: %s\r\n' "$esc" "$scopes"
+        # 空行のあとは本文。本文に同じ形の行があってもヘッダーとして読ませない
+        printf '\r\nX-Oauth-Scopes: project\n'
+        exit 0 ;;
+      neterr) printf 'error connecting to api.github.com (%s_%s)\n' gho FAKESECRETTOKEN0004 >&2; exit 1 ;;
+      hang) exec sleep 30 ;;
+    esac ;;
+esac
+case "$mode" in
   ok) printf 'tester\n'; exit 0 ;;
   crlf) printf 'tester\r\n'; exit 0 ;;
   okwarn) printf 'tester\n'; printf 'warning: retried after HTTP 401 from a proxy\n' >&2; exit 0 ;;
@@ -164,9 +208,10 @@ run() {
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do assigns+=("$1"); shift; done
   [ "$#" -eq 0 ] || shift
   : > "$WORK/fake.log"
+  rm -f "$WORK/state.mode" "$WORK/state.scopes" "$WORK/state.scope_mode"
   RC=0
   env -i HOME="$WORK" TMPDIR="$WORK/tmp" PATH="$path" BASH_ENV="$WORK/env-${os}.sh" \
-    FAKE_LOG="$WORK/fake.log" FAKE_GHBIN="$GHBIN" FAKE_SYS="$SYS" \
+    FAKE_LOG="$WORK/fake.log" FAKE_STATE="$WORK/state" FAKE_GHBIN="$GHBIN" FAKE_SYS="$SYS" \
     ${assigns[@]+"${assigns[@]}"} "$BASH_BIN" "$SUT" "$@" < /dev/null > "$WORK/out" 2>&1 || RC=$?
 }
 mkdir -p "$WORK/tmp"
@@ -562,7 +607,7 @@ ok "(45) 応答しない gh は --probe-timeout で打ち切って判定不能"
 : > "$WORK/fake.log"
 rm -f "$WORK/gh3.pid"
 env -i HOME="$WORK" TMPDIR="$WORK/tmp" PATH="$FULL" BASH_ENV="$WORK/env-windows.sh" \
-  FAKE_LOG="$WORK/fake.log" FAKE_GHBIN="$GHBIN" FAKE_SYS="$SYS" FAKE_GH_LOGIN=codehang FAKE_GH_PIDFILE="$WORK/gh3.pid" \
+  FAKE_LOG="$WORK/fake.log" FAKE_STATE="$WORK/state" FAKE_GHBIN="$GHBIN" FAKE_SYS="$SYS" FAKE_GH_LOGIN=codehang FAKE_GH_PIDFILE="$WORK/gh3.pid" \
   "$BASH_BIN" "$SUT" login --log "$WORK/login3.log" < /dev/null > "$WORK/out" 2>&1 &
 sut=$!
 n=0
@@ -584,6 +629,209 @@ run windows "$FULL" FAKE_GH_LOGIN=codehang_noterm FAKE_GH_PIDFILE="$WORK/gh4.pid
 [ $((SECONDS - started)) -lt 25 ] || fail "(47) TERM を無視する gh で止まらない"
 [ -s "$WORK/gh4.pid" ] && ! kill -0 "$(cat "$WORK/gh4.pid")" 2>/dev/null || fail "(47) TERM を無視する gh が生きている（KILL へ昇格していない）"
 ok "(47) TERM を無視する gh は KILL で止める"
+
+# ── 要る権限（OAuth スコープ）を渡す診断と device flow ─────────────
+# 以下のケースは、出力（stdout・stderr）にトークン様の文字列（偽の gh が混ぜる gho_…）が出ないことを毎回
+# 確かめる。--log のファイルは、作る回の (54) が見る。
+srun() { run "$@"; ! has 'gho_' || fail "出力にトークン様の文字列が出た"; }
+
+# (48) 権限を渡さない回は、出力・gh の呼び出し・終了コードが権限の検査を足す前と同じ
+srun linux "$FULL" FAKE_GH_SCOPES=
+expect_rc 0 "(48) 権限を渡さない診断"
+grep -v '^ℹ️' "$WORK/out" > "$WORK/body" || :
+printf 'gh の認証（github.com）を文脈ごとに gh api user で測りました\n文脈\t結果\t詳細\nshell\tok\ttester\n集計: ok=1 要復旧=0 判定不能=0\n' > "$WORK/expected"
+[ "$(cat "$WORK/body")" = "$(cat "$WORK/expected")" ] || fail "(48) 権限を渡さない診断の出力が変わった"
+[ "$(cut -d'|' -f1 "$WORK/fake.log")" = 'gh api --hostname github.com user --jq .login ' ] || fail "(48) 権限を渡さない診断の gh の呼び出しが変わった"
+srun linux "$FULL" FAKE_GH_MODE=401
+expect_rc 3 "(48) 権限を渡さない 401 の診断"
+sed -e '/^ℹ️/d' -e 's#bash ".*/scripts/gh-auth-doctor\.sh"#bash "SUT"#' "$WORK/out" > "$WORK/body"
+printf 'gh の認証（github.com）を文脈ごとに gh api user で測りました\n文脈\t結果\t詳細\nshell\t要復旧\tHTTP 401（Bad credentials）\n集計: ok=0 要復旧=1 判定不能=0\n復旧（shell）: このシェルで device flow を起動する — 利用者と対話しているセッションから、ホストの背景実行で bash "SUT" login --hostname github.com を起動し、表示された DEVICE_CODE を利用者へ伝えて DEVICE_URL をブラウザで開いて承認してもらう\n' > "$WORK/expected"
+[ "$(cat "$WORK/body")" = "$(cat "$WORK/expected")" ] || fail "(48) 権限を渡さない 401 の診断の出力が変わった"
+srun linux "$FULL" -- login
+expect_rc 0 "(48) 権限を渡さない login"
+! has 'SCOPES=' && ! has '権限' || fail "(48) 権限を渡さない login に権限の行が出た"
+[ "$(cut -d'|' -f1 "$WORK/fake.log")" = "$(printf 'gh auth login --hostname github.com --git-protocol https --web \ngh api --hostname github.com user --jq .login ')" ] \
+  || fail "(48) 権限を渡さない login の gh の呼び出しが変わった"
+ok "(48) 権限を渡さない診断と login は、出力・gh の呼び出し・rc が変わらない"
+
+# (49) 足りない権限だけを報告し、足すコマンドを 1 行で出して rc 4
+srun linux "$FULL" -- --scopes project
+expect_rc 4 "(49) project の不足"
+has '権限（shell）: 不足 project' && has '利用者の承認を取ってから' || fail "(49) 足りない権限か、承認を取る旨が出ない"
+grep -q '^bash ".*/scripts/gh-auth-doctor\.sh" login --hostname github\.com --scopes project$' "$WORK/out" || fail "(49) 足すコマンドが 1 行で出ない"
+row shell ok || fail "(49) 権限の不足で認証の判定まで変わった"
+srun linux "$FULL" -- diagnose --scopes repo,project --scopes 'gist, workflow' --hostname ghe.example.com
+expect_rc 4 "(49) 複数の権限"
+grep -q ' login --hostname ghe\.example\.com --scopes project,workflow$' "$WORK/out" || fail "(49) 足すコマンドが足りない権限だけになっていない"
+grep -F -q 'gh api --hostname ghe.example.com --include user --jq .login' "$WORK/fake.log" || fail "(49) 権限を --hostname のホストで測っていない"
+ok "(49) 足りない権限だけを報告し、足すコマンドを 1 行で出して rc 4"
+
+# (50) すべてある回は「不足なし」で rc 0。上位の権限は下位を含み、逆は含まない
+srun linux "$FULL" -- --scopes repo,gist
+expect_rc 0 "(50) 不足なし"
+has '権限（shell）: 不足なし（repo,gist）' && ! has 'login --hostname' || fail "(50) 不足なしの報告が無いか、足すコマンドを出した"
+for pair in 'admin:org|read:org,write:org' 'write:packages|read:packages' 'project|read:project' 'repo|repo:status,public_repo,repo_deployment,security_events' 'user|read:user,user:email,user:follow' 'admin:enterprise|manage_billing:enterprise,manage_runners:enterprise,read:enterprise' 'codespace|codespace:secrets'; do
+  srun linux "$FULL" FAKE_GH_SCOPES="gist, ${pair%%|*}, workflow" -- --scopes "${pair#*|}"
+  expect_rc 0 "(50) ${pair%%|*} が含む ${pair#*|}"
+  has '不足なし' || fail "(50) ${pair%%|*} があるのに ${pair#*|} を不足と報告した"
+done
+for pair in 'read:org|write:org' 'write:org|admin:org' 'read:project|project' 'public_repo|repo' 'repo:status|repo' 'admin:org_hook|admin:org' 'repo|delete_repo' 'repo|repo:project' 'user|user:emial' 'org|read:org'; do
+  srun linux "$FULL" FAKE_GH_SCOPES="gist, ${pair%%|*}, workflow" -- --scopes "${pair#*|}"
+  expect_rc 4 "(50) ${pair%%|*} だけのときの ${pair#*|}"
+  has "不足 ${pair#*|}" || fail "(50) ${pair%%|*} だけで ${pair#*|} を足りていると報告した"
+done
+for var in CLICOLOR_FORCE GH_FORCE_TTY; do
+  srun linux "$FULL" "$var=1" -- --scopes repo
+  expect_rc 0 "(50) ${var} がある回"
+  has '不足なし（repo）' || fail "(50) ${var} があると権限を読めない"
+done
+ok "(50) すべてある回は不足なしで rc 0。上位の権限は下位を含み、下位や名前の似た権限では足りない"
+
+# (51) 権限を読み取れない回は「不足なし」にせず、理由を出して rc 2
+unread() { # <ラベル> <理由の文言>
+  expect_rc 2 "(51) $1"
+  has '権限（shell）: 確かめられません（gist）' && has "$2" || fail "(51) $1 で、確かめられない旨か理由が出ない"
+  ! has '不足なし' && ! has '不足 gist' && ! has '--scopes gist' || fail "(51) $1 で不足の有無を言い切った"
+}
+srun linux "$FULL" FAKE_GH_SCOPE_MODE=noheader -- --scopes gist
+unread 'ヘッダーが無い（fine-grained PAT など）' 'OAuth スコープがありません'
+srun linux "$FULL" FAKE_GH_SCOPES= -- --scopes gist
+unread '値が空のヘッダー' 'OAuth スコープがありません'
+srun linux "$FULL" FAKE_GH_SCOPE_MODE=neterr -- --scopes gist
+unread '通信の失敗' 'error connecting to api.github.com'
+srun linux "$FULL" FAKE_GH_SCOPES='gist, $(id)' -- --scopes gist
+unread '権限名として読めない応答' '権限名として読めない文字があります'
+srun linux "$FULL" FAKE_GH_SCOPE_MODE=hang -- --scopes gist --probe-timeout 1
+if command -v timeout >/dev/null 2>&1 && timeout --version < /dev/null > /dev/null 2>&1; then
+  unread '応答なし' '応答がありません（1 秒で打ち切り）'
+fi
+for var in GH_TOKEN GITHUB_TOKEN; do
+  srun linux "$FULL" "$var=bogus" -- --scopes gist
+  unread "${var} のトークン" 'このシェルの GH_TOKEN / GITHUB_TOKEN のトークン'
+  ! has bogus || fail "(51) ${var} の値を出力した"
+done
+srun linux "$FULL" FAKE_GH_MODE=neterr -- --scopes gist
+unread '認証が判定不能' 'このシェルの認証が ok ではない'
+ok "(51) 権限を読み取れない回は不足なしにせず、理由を出して rc 2"
+
+# (52) このシェルの認証が切れている回は要復旧（rc 3）を優先し、復旧の案内で権限も一緒に渡す
+srun linux "$FULL" FAKE_GH_MODE=401 -- --scopes project
+expect_rc 3 "(52) 401 と権限"
+has '権限（shell）: 確かめられません（project）' && ! has '不足なし' || fail "(52) 認証が切れているのに権限の有無を言い切った"
+has 'login --hostname github.com --scopes project を起動し' || fail "(52) 復旧の案内に権限が渡らない"
+has '権限も足すので、先に利用者の承認を取る' || fail "(52) 権限も足す復旧に、承認を取る旨が出ない"
+ok "(52) 認証が切れている回は rc 3 で、復旧の案内に権限も載せる"
+
+# (53) 権限を測るのはこのシェルだけ。終了コードは 要復旧 3 > 権限の不足 4 > 判定不能 2
+srun windows "$FULL" -- --scopes project
+expect_rc 4 "(53) Windows の権限の不足"
+has '権限（bash）: 不足 project' && [ "$(grep -c -- '--include' "$WORK/fake.log")" -eq 1 ] || fail "(53) 権限をこのシェルの gh で 1 回だけ測っていない"
+srun windows "$FULL" FAKE_WSL_MODE=down -- --scopes project
+expect_rc 4 "(53) 権限の不足と判定不能の混在"
+srun windows "$FULL" FAKE_PS_MODE=401 -- --scopes project
+expect_rc 3 "(53) 権限の不足と要復旧の混在"
+has '不足 project' && has '復旧（powershell）' || fail "(53) 混在の回に片方の案内が落ちた"
+srun windows "$FULL" FAKE_WSL_MODE=down -- --scopes repo
+expect_rc 2 "(53) 不足なしと判定不能の混在"
+ok "(53) 権限はこのシェルだけを測り、rc は 3 > 4 > 2 の順で決まる"
+
+# (54) login --scopes: 今の権限も渡して gh auth refresh を起動し、承認後に権限が入ったことを読み戻す
+srun windows "$FULL" FAKE_GH_LOGIN_SLEEP=1 FAKE_GH_GRANT='gist, project, repo' -- login --scopes project --log "$WORK/refresh.log"
+expect_rc 0 "(54) login --scopes"
+has 'DEVICE_CODE=ABCD-1234' && has 'DEVICE_URL=https://github.com/login/device' || fail "(54) コードか URL が出ない"
+grep -F -q 'gh auth refresh --hostname github.com --scopes project,gist,repo | prompt=1 debug=unset/unset' "$WORK/fake.log" && ! grep -q '^gh auth login' "$WORK/fake.log" \
+  || fail "(54) 足す権限と今の権限を渡した gh auth refresh で起動していない"
+has 'READBACK=ok tester' && has 'SCOPES=ok project' && has 'LOGIN_RC=0' && ! has '消えました' || fail "(54) 権限が入ったことの読み戻しが出ない"
+! grep -q 'gho_' "$WORK/refresh.log" || fail "(54) --log のファイルでトークン様の文字列を伏せていない"
+[ -z "$(ls -A "$WORK/tmp")" ] || fail "(54) 一時領域に gh の出力が残った"
+ok "(54) login --scopes は gh auth refresh の device flow を仲介し、権限が入ったことを読み戻して rc 0"
+
+# (55) 承認待ちの途中で gh が失敗して終わる → 権限が入っていないことと、新しいコードになることを出す
+not_added() { # <ラベル>
+  has '権限は入っていません: project' || fail "(55) $1 で、権限が入っていない旨が出ない"
+  has 'DEVICE_CODE は使い回せません' && has '新しく出る DEVICE_CODE' || fail "(55) $1 で、やり直すと新しいコードになる旨が出ない"
+  ! has 'SCOPES=ok' || fail "(55) $1 で、権限が入ったと報告した"
+}
+srun linux "$FULL" FAKE_GH_LOGIN=codefail -- login --scopes project
+expect_rc 4 "(55) 途中で失敗した gh"
+has 'DEVICE_CODE=ABCD-1234' && has 'SCOPES=missing project' && has 'gh auth refresh が rc=1 で終わりました' || fail "(55) 途中で失敗した gh の読み戻しが出ない"
+not_added '途中で失敗した gh'
+has 'gh の最後の出力: failed to authenticate via web browser: connection reset (***)' || fail "(55) gh が失敗した理由が出ない"
+srun linux "$FULL" FAKE_GH_LOGIN=codefail FAKE_GH_AFTER_MODE=neterr -- login --scopes project
+expect_rc 3 "(55) 通信が切れたまま終わった gh"
+has 'READBACK=unknown' && has 'SCOPES=unknown' || fail "(55) 読み戻せない回の結果が出ない"
+not_added '通信が切れたまま終わった gh'
+has 'この回では、権限は入っていません' && has '元から持っていたかは' || fail "(55) 読み戻せない回に、元から持っていた権限まで無いと言い切った"
+srun linux "$FULL" FAKE_GH_LOGIN=codehang FAKE_GH_PIDFILE="$WORK/gh5.pid" -- login --scopes project --approve-wait 1
+expect_rc 4 "(55) 承認待ちの打ち切り"
+not_added '承認待ちの打ち切り'
+! has 'gh の最後の出力' || fail "(55) 打ち切った回に、gh が失敗した理由があるように見せた"
+[ -s "$WORK/gh5.pid" ] && ! kill -0 "$(cat "$WORK/gh5.pid")" 2>/dev/null || fail "(55) 打ち切った gh auth refresh が生きている"
+ok "(55) 途中で終わった device flow は、権限が入っていないことと新しいコードになることを出す"
+
+# (56) gh が成功しても、読み戻しで権限を確かめられなければ成功にしない
+srun linux "$FULL" -- login --scopes project
+expect_rc 4 "(56) 承認されたのに入っていない権限"
+has 'SCOPES=missing project' || fail "(56) 入っていない権限を報告しない"
+srun linux "$FULL" FAKE_GH_AFTER_SCOPE_MODE=noheader -- login --scopes project
+expect_rc 3 "(56) 読み戻せない権限"
+has 'SCOPES=unknown' && has '確かめられません' && ! has '権限は入っていません' || fail "(56) 読み戻せない権限を、入った・入っていないと言い切った"
+ok "(56) gh が成功しても、読み戻しで確かめられない権限は成功にしない"
+
+# (57) 認証が切れている回の login --scopes は、refresh ではなく login へ権限を渡す（refresh は未ログインを受け付けない）
+srun linux "$FULL" FAKE_GH_MODE=nologin FAKE_GH_AFTER_MODE=ok FAKE_GH_GRANT='gist, project, read:org, repo' -- login --scopes project,read:org
+expect_rc 0 "(57) 未ログインの login --scopes"
+grep -F -q 'gh auth login --hostname github.com --git-protocol https --web --scopes project,read:org |' "$WORK/fake.log" && ! grep -q '^gh auth refresh' "$WORK/fake.log" \
+  || fail "(57) 未ログインの回に gh auth login へ権限を渡していない"
+has 'SCOPES=ok project,read:org' || fail "(57) 権限の読み戻しが出ない"
+srun linux "$FULL" GH_TOKEN=bogus -- login --scopes project
+expect_rc 1 "(57) 環境変数のトークンがある login --scopes"
+! grep -q '^gh auth ' "$WORK/fake.log" || fail "(57) 環境変数のトークンがあるのに device flow を起動した"
+ok "(57) 未ログインの回は gh auth login へ権限を渡し、環境変数のトークンがある回は起動しない"
+
+# (58) 不正な --scopes は何も起動せず rc 1。取り違えて渡されたトークンを写さないよう、値は出さない
+for bad in 'a;b' 'project|x' '-x' 'Project' ',' ' ' $'project\nrepo' '*'; do
+  srun linux "$FULL" -- --scopes "$bad"
+  expect_rc 1 "(58) --scopes ${bad}"
+  [ ! -s "$WORK/fake.log" ] || fail "(58) --scopes ${bad} で何かを起動した"
+done
+part=0a1b2c3d4e
+for token in "$(printf '%s_%s' gho FAKESECRETTOKEN0005)" "$(printf '%s_%s' gho "$part")" "$(printf '%s_%s' ghu "$part")" "$(printf 'github_%s_%s' pat "$part")" "$part$part$part$part"; do
+  for args in '' login; do
+    srun linux "$FULL" -- $args --scopes "project,$token"
+    expect_rc 1 "(58) トークンの取り違え"
+    ! has FAKESECRET && ! has "$part" || fail "(58) 取り違えて渡されたトークンを出力へ写した"
+    [ ! -s "$WORK/fake.log" ] || fail "(58) 取り違えて渡されたトークンを gh の引数へ渡した"
+  done
+done
+ok "(58) 不正な --scopes は何も起動せずに rc 1 で、値を出力へ写さない"
+
+# (59) 今の権限を読めない回の login --scopes は起動しない（gh は警告だけで続け、今の権限が消えうる）
+for mode in noheader neterr; do
+  srun linux "$FULL" "FAKE_GH_SCOPE_MODE=$mode" -- login --scopes project
+  expect_rc 1 "(59) 今の権限を読めない回（${mode}）"
+  has '今の権限を読めないので、権限を足す device flow を起動しませんでした' || fail "(59) ${mode} で、起動しなかった理由が出ない"
+  ! grep -q '^gh auth ' "$WORK/fake.log" || fail "(59) ${mode} で今の権限を読めないのに device flow を起動した"
+done
+ok "(59) 今の権限を読めない回の login --scopes は、device flow を起動せずに rc 1"
+
+# (60) 足す権限が入っても、元からあった権限が消えた回は成功にしない
+srun linux "$FULL" FAKE_GH_SCOPES='gist, repo, workflow' FAKE_GH_GRANT='gist, project, repo' -- login --scopes project
+expect_rc 4 "(60) 元の権限が消えた回"
+has 'SCOPES=ok project' && has '元からあった権限が消えました: workflow。' && ! has '権限は入っていません' || fail "(60) 消えた権限だけを報告していない"
+srun linux "$FULL" FAKE_GH_SCOPES='gist, repo, workflow' FAKE_GH_GRANT='repo' -- login --scopes project
+expect_rc 4 "(60) 足す権限も元の権限も無い回"
+has '権限は入っていません: project' && has '元からあった権限が消えました: gist,workflow。' || fail "(60) 足す権限と消えた権限の片方しか報告しない"
+srun linux "$FULL" FAKE_GH_SCOPES='gist, read:project, repo' FAKE_GH_GRANT='gist, project, repo' -- login --scopes project
+expect_rc 0 "(60) 上位の権限へまとめられた回"
+! has '消えました' || fail "(60) 上位の権限に含まれる権限を、消えたと報告した"
+ok "(60) 元からあった権限が消えた回は、その名前を出して rc 4"
+
+# (61) クリップボードへ入れた旨の文言（先頭が大文字の One-time code）からもコードを読む
+run windows "$FULL" FAKE_GH_LOGIN=codeclip -- login
+expect_rc 0 "(61) クリップボードへ入れた回"
+has 'DEVICE_CODE=ABCD-1234' || fail "(61) コードを読み取れない"
+ok "(61) gh がコードをクリップボードへ入れた回も、コードを読み取る"
 
 echo "gh-auth-doctor: ${PASS} 件 pass"
 FF_REACHED_END=1

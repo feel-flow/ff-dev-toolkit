@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 赤の検査だけを回し直した記録（RERUN_SUITES / SUITE_RESULTS。Issue `#3394`）は、足した範囲だけを切り出した対照が 36/0。照合器の MODE の条件を外すと 4 件、名前が空でないことの条件を外すと 1 件、読み替えを消すと 2 件（別 checkout の記録の節でも 1 件）、--print-record の許可キーから外すと 1 件、記録器の据え置きを消すと 2 件、変更ベースまで据え置くと 1 件、HEAD が動いた赤でも結果を残すと 1 件、fail 以外・partial 以外でも受けると 2 件・1 件が赤（2026-12-25 macOS / bash 3.2 実測、変異の bash 構文 rc 0）。
+# 空振り検出: 「明示引数なら記録しない」の縮退（Issue `#892`）は ff_record_gate_head の中だけを見る（Issue `#3388`）。縮退の行を関数の中へ戻す・関数の名前を変える、の 2 変異はどちらも赤（2026-12-25 macOS 実測、/bin/bash 3.2）。
 # 空振り検出: 未追跡ファイルの除外（Issue `#3211`、FF_GATE_RECORD_IGNORE_UNTRACKED）は対照 396/0。記録器で除外中に追跡ファイルの変更を捨てる変異は 2 件（AC3）、残った側の status を `--untracked-files=normal` へ戻す変異は 1 件（残りを 1 ファイルずつ名指す針。汚れの有無は normal でも同じで、この針を足す前は 395/0 で素通りした）、除外した側を normal へ戻す変異は 4 件（件数 3 と TAB 区切りの一覧）が赤（2026-12-08 macOS / git 2.49 実測、各変異の bash 構文 rc 0）。
 # 空振り検出: 同じ除外のレビュー 1 巡目の追加（pathspec の解釈を変える環境変数・core.ignorecase・サブモジュール・一覧の 50 件打ち切り・記録の前の削除）は対照 414/0。記録器の問い合わせから環境変数の unset を外す変異は 5 件、追跡側を `--untracked-files=no` で取り直す変異は 2 件（サブモジュール）、外した一覧を一致の pathspec で別に問い合わせる変異は 3 件、一覧の上限を 51 にする変異は 2 件が赤（2026-12-09 macOS / git 2.49 実測、各変異の bash 構文 rc 0）。
 # 空振り検出: 同じ除外のレビュー 2 巡目の追加（問い合わせの順。全件の問い合わせの直前に一致しないファイルを作る git の差し替えで、2 回の問い合わせの間に増えた状態を再現する）は対照 418/0。問い合わせを除外後 → 全件の順へ戻す変異で 3 件が赤（間に増えたファイルを「外した」と記録して DIRTY=no へ倒れる。2026-12-09 macOS / git 2.49 実測、変異の bash 構文 rc 0）。
@@ -405,8 +407,9 @@ run_check --print-record --record "$PART_REC"
 out_has "$OUT" "STATUS=partial" "--print-record が部分実行であることを出す"
 out_has "$OUT" "SUITES=changelog-public-tags changelog-contract" "--print-record が通った suite 一覧を出す"
 
-# 部分性の判定は **STATUS だけ**で行う。MODE は allowlist を持たない自由文字列なので、
-# 判定に混ぜると「未知の MODE は全件扱い」という fail-open が入口として残る。加えて
+# 部分性の判定は **STATUS だけ**で行う（赤の回し直しの印だけは別。下の専用の節）。MODE は
+# allowlist を持たない自由文字列なので、判定に混ぜると「未知の MODE は全件扱い」という
+# fail-open が入口として残る。加えて
 # 記録器（checkout）と照合器（インストール済みプラグイン）の版が食い違うのが常態で、
 # `STATUS=pass` のまま新キーで部分性を表すと旧照合器がその行を読み飛ばして昇格させる。
 # 「MODE で判定すれば単純」と後から畳まれないよう、両方向を実測で固定する。
@@ -431,6 +434,52 @@ run_check --remote-head "$C1" --record "$BROKEN"
 [[ "$RC" -eq 2 ]] && ok "未知の STATUS は判定不能（allowlist を緩めない）" || bad "未知 STATUS で exit ${RC}（期待 2）"
 out_has "$OUT" "記録のゲート結果を解釈できません" "未知の STATUS はその旨を理由に述べる"
 action_lacks_other_checkout "$OUT" "未知の STATUS の案内に別 checkout 経路を混ぜない"
+
+# --- 赤の検査だけを回し直して、全部の合格がそろった記録（RERUN_SUITES。Issue `#3394`） ---
+# 一致にするのは MODE が fast / full の回だけ。それ以外の条件は pass の記録と同じものを通す。
+rerun_rec() { # <MODE> <DIRTY> <COMMIT> <RERUN_SUITES>
+  printf 'RECORD_VERSION=1\nSTATUS=partial\nCOMMIT=%s\nDIRTY=%s\nGATE=g\nMODE=%s\nSUITES=alpha beta\nRERUN_SUITES=%s\n' \
+    "$3" "$2" "$1" "$4" > "$BROKEN"
+}
+for _mode in fast full; do
+  rerun_rec "$_mode" no "$C1" beta
+  run_check --remote-head "$C1" --record "$BROKEN"
+  [[ "$RC" -eq 0 && -z "${OUT}${ERR}" ]] && ok "赤の回し直しで合格がそろった記録（MODE=${_mode}）は、無出力の一致" \
+    || bad "回し直しの印 × MODE=${_mode} で exit ${RC}（期待 0・無出力）: ${OUT}${ERR}"
+done
+run_check --print-record --record "$BROKEN"
+out_has "$OUT" "RERUN_SUITES=beta" "--print-record が回し直した suite 名を出す"
+# <期待する終了コード> <先端> <MODE> <DIRTY> <COMMIT> <RERUN_SUITES> <検査名>
+while IFS='|' read -r _want _head _mode _dirty _commit _suites _label; do
+  rerun_rec "$_mode" "$_dirty" "$_commit" "$_suites"
+  run_check --remote-head "$_head" --record "$BROKEN"
+  [[ "$RC" -eq "$_want" ]] && ok "回し直しの印があっても、${_label}は一致にしない（exit ${_want}）" \
+    || bad "回し直しの印 × ${_label}で exit ${RC}（期待 ${_want}）"
+done <<CASES
+2|$C1|changed|no|$C1|beta|変更ベースの回
+2|$C1|explicit|no|$C1|beta|名指しの回
+2|$C1||no|$C1|beta|MODE が空の回
+2|$C1|bogus|no|$C1|beta|MODE が未知の回
+2|$C1|full|yes|$C1|beta|変更の残った作業ツリーの回
+2|$C1|full|no|$C1||回し直した名前が空の回
+1|$C3|full|no|$C1|beta|先端が違う回
+CASES
+# 旧版の照合器は、この印を知らないので部分実行のまま扱う。マーカーの範囲を抜いた複製で確かめる
+# （導入前の版の実物でも、合格・赤のどちらの記録も exit 2 になることを 1 回確かめてある）。
+OLD_CHECK_DIR="$WORK/old-checker"
+mkdir -p "$OLD_CHECK_DIR/lib"
+LC_ALL=C awk '
+  /^  # >>> ff-rerun-red-complete/ { skip = 1; cut++ }
+  !skip { print }
+  /^  # <<< ff-rerun-red-complete/ { skip = 0 }
+  END { exit (cut == 1 && !skip) ? 0 : 1 }
+' "$CHECK" > "$OLD_CHECK_DIR/check.sh" || bad "照合器から回し直しの判定の範囲を抜けない（マーカーの変更時はこの検査を追随させる）"
+rerun_rec full no "$C1" beta
+_old_rc=0
+_old_out="$(bash "$OLD_CHECK_DIR/check.sh" --remote-head "$C1" --record "$BROKEN" 2>/dev/null)" || _old_rc=$?
+[[ "$_old_rc" -eq 2 ]] && ok "印を知らない照合器は、分けて回した合格を全件の合格と判定しない" \
+  || bad "印を知らない照合器が exit ${_old_rc}（期待 2）"
+out_has "$_old_out" "記録は部分実行です" "印を知らない照合器の理由は部分実行"
 
 # --- 差分を覆う印と、環境起因の未確認。どちらも全件緑（exit 0）へ昇格しない ---
 if [[ "$C1" == "$C3" ]]; then
@@ -642,6 +691,11 @@ other_rec partial no
 run_check --remote-head "$CX" --record "$OTHER_HAND" --record-from-other-checkout
 [[ "$RC" -eq 2 ]] && ok "別 checkout の記録でも STATUS=partial は判定不能" || bad "別 checkout × partial で exit ${RC}（期待 2）"
 out_has "$OUT" "記録は部分実行です" "partial の理由が部分実行"
+# finish.sh clean-gate で赤になり、残した worktree で回し直した回はこの経路で照合する（Issue `#3394`）
+printf 'RERUN_SUITES=alpha\n' >> "$OTHER_HAND"
+run_check --remote-head "$CX" --record "$OTHER_HAND" --record-from-other-checkout
+[[ "$RC" -eq 0 && -z "${OUT}${ERR}" ]] && ok "別 checkout の記録でも、赤の回し直しで合格がそろった記録は一致" \
+  || bad "別 checkout × 回し直しの印で exit ${RC}（期待 0・無出力）: ${OUT}${ERR}"
 other_rec fail no
 run_check --remote-head "$CX" --record "$OTHER_HAND" --record-from-other-checkout
 [[ "$RC" -eq 2 ]] && ok "別 checkout の記録でも STATUS=fail は判定不能" || bad "別 checkout × fail で exit ${RC}（期待 2）"
@@ -1031,6 +1085,40 @@ printf 'RECORD_VERSION=9\nSTATUS=pass\nCOMMIT=%s\nDIRTY=no\n' "$HEAD_B2" > "$DOW
 bash "$RECORD" --gate g --status partial --suites "delta" --record "$DOWN_REC" >/dev/null 2>&1
 contains "$DOWN_REC" "SUITES=delta" "解釈できない版の pass は据え置かない（v1 として読めるものだけを守る）"
 
+# 赤の回し直しで全部の合格がそろった記録（RERUN_SUITES・fast / full）も、名指しの partial で潰さない。
+# 変更ベースの回し直しは残さない（新しい base で回した COVERS_DIFF を書けなくなる）。
+for _mode in fast full changed; do
+  bash "$RECORD" --gate g --status fail --record "$DOWN_REC" >/dev/null 2>&1
+  bash "$RECORD" --gate g --status partial --mode "$_mode" --suites "alpha beta" --rerun-suites beta --record "$DOWN_REC" >/dev/null 2>&1
+  contains "$DOWN_REC" "RERUN_SUITES=beta" "回し直した suite 名を残す（MODE=${_mode}）"
+  bash "$RECORD" --gate g --status partial --mode explicit --suites "epsilon" --record "$DOWN_REC" >/dev/null 2>&1
+  if [[ "$_mode" == "changed" ]]; then
+    contains "$DOWN_REC" "SUITES=epsilon" "変更ベースの回し直しの記録は、後の partial で上書きする"
+  else
+    contains "$DOWN_REC" "SUITES=alpha beta" "回し直しで合格がそろった記録（MODE=${_mode}）は、名指しの partial で上書きしない"
+  fi
+done
+bash "$RECORD" --gate g --status partial --mode full --suites "alpha beta" --rerun-suites beta --record "$DOWN_REC" >/dev/null 2>&1
+bash "$RECORD" --gate g --status fail --mode explicit --record "$DOWN_REC" >/dev/null 2>&1
+contains "$DOWN_REC" "STATUS=fail" "回し直しで合格がそろった記録も、赤い回で無効化する"
+
+# 検査ごとの結果は赤の記録だけに、回し直した名前は partial だけに書く。どちらも実測対象が定まらない回では空にする。
+run_record --gate g --status fail --suite-results "alpha:pass beta:red" --run-prefix "FF_RUN_ALL_FULL=1" --record "$DOWN_REC"
+[[ "$RC" -eq 0 ]] && ok "--suite-results 付きの fail は記録できる" || bad "--suite-results 付きの fail で exit ${RC}"
+contains "$DOWN_REC" "SUITE_RESULTS=alpha:pass beta:red" "検査ごとの結果を残す"
+contains "$DOWN_REC" "RUN_PREFIX=FF_RUN_ALL_FULL=1" "実行モードの前置を残す"
+run_record --gate g --status fail --suite-results "alpha:red" --run-prefix "x" --expect-head "$ABSENT" --record "$DOWN_REC"
+if grep -qE '^(SUITE_RESULTS|RUN_PREFIX)=' "$DOWN_REC" || ! grep -qx 'STATUS=fail' "$DOWN_REC"; then
+  bad "走行中に HEAD が動いた赤に、検査ごとの結果が残っている"
+else
+  ok "走行中に HEAD が動いた赤は、検査ごとの結果を残さない"
+fi
+rm -f "$WORK/rerun-misuse"
+run_record --gate g --status pass --suite-results "alpha:pass" --record "$WORK/rerun-misuse"
+[[ "$RC" -eq 2 && ! -f "$WORK/rerun-misuse" ]] && ok "--suite-results は fail 以外では記録しない" || bad "pass への --suite-results で exit ${RC}"
+run_record --gate g --status pass --rerun-suites "alpha" --record "$WORK/rerun-misuse"
+[[ "$RC" -eq 2 && ! -f "$WORK/rerun-misuse" ]] && ok "--rerun-suites は partial 以外では記録しない" || bad "pass への --rerun-suites で exit ${RC}"
+
 # unverified は pass を上書きする（未確認を緑のまま残さない）。partial の据え置きは広げない。
 bash "$RECORD" --gate g --status pass --record "$DOWN_REC" >/dev/null 2>&1
 cp "$DOWN_REC" "$DOWN_COPY"
@@ -1161,22 +1249,29 @@ echo "== C. tests/run-all.sh の配線 =="
 contains "$RUNNER" "record-gate-head.sh" "ランナーが実測対象を記録する"
 contains "$RUNNER" '⚠️  ゲート実測対象を記録できませんでした' "記録の失敗は警告のみ（検証結果の失敗に化けない）"
 contains "$RUNNER" '⚠️  記録器が見つかりません' "記録器の不在を無言で素通りさせない"
-contains "$RUNNER" 'FF_GATE_RECORD:-1' "記録を止める逃げ道がある"
+contains "$RUNNER" '"${FF_GATE_RECORD:-1}" == "0"' "記録を止める逃げ道がある"
 contains "$RUNNER" '○ FF_GATE_RECORD=0 のためゲート実測対象を記録しません' "記録の抑止も無言にしない"
-contains "$RUNNER" 'cd "$SCRIPT_DIR" && bash "$recorder"' "記録はランナーの位置を基準に走る（呼び出し元の cwd に依存しない）"
+contains "$RUNNER" '( cd "$SCRIPT_DIR" && bash "$recorder" \' "記録はランナーの位置を基準に走る（呼び出し元の cwd に依存しない）"
 contains "$RUNNER" 'ff_record_gate_head fail' "赤い実行も記録を更新する（前回の緑を残さない）"
 contains "$RUNNER" 'ff_record_gate_head pass' "通った実行が記録を更新する"
-contains "$RUNNER" '--expect-head' "ゲート開始時の HEAD を記録側へ渡す"
+contains "$RUNNER" '--expect-head "${FF_GATE_START_HEAD:-}"' "ゲート開始時の HEAD を記録側へ渡す"
 contains "$RUNNER" '--suites "$suites"' "ランナーが通った suite 一覧を記録側へ渡す"
 contains "$RUNNER" 'status="partial"' "明示引数の緑を partial へ写像している"
 
 # 「明示引数なら記録ごと飛ばす」縮退が復活していないこと。この 1 行が戻ると、
 # 名指し実行しか走らない収束経路を通った PR には「最後の全件記録 = 別コミット」
 # だけが残り、鮮度照合が必ず赤くなる（Issue #892 の再発）。
-if LC_ALL=C awk '/^  \[\[ "\$USING_DEFAULT_SCRIPTS" == "1" \]\] \|\| return 0$/ { found = 1 } END { exit found ? 1 : 0 }' "$RUNNER"; then
+# 見るのは ff_record_gate_head の中だけ（記録と関係のない関数は、名指しの回に何もしなくてよい）。
+# 関数が見つからない回は、名前が変わって針が外れたものとして赤にする。
+if LC_ALL=C awk '
+  /^ff_record_gate_head\(\) [{]/ { inside = 1; seen = 1; next }
+  inside && /^[}]/ { inside = 0 }
+  inside && /^  \[\[ "\$USING_DEFAULT_SCRIPTS" == "1" \]\] \|\| return 0$/ { found = 1 }
+  END { exit (seen && !found) ? 0 : 1 }
+' "$RUNNER"; then
   ok "明示引数の実行を記録ごと飛ばす縮退が残っていない"
 else
-  bad "ff_record_gate_head の冒頭に「明示引数なら記録しない」の縮退が復活しています"
+  bad "ff_record_gate_head が無いか、その中に「明示引数なら記録しない」の縮退が復活しています"
 fi
 
 # 失敗した実行が記録へ到達しないことを**行順**で固定する（条件式だけでは、
