@@ -980,7 +980,12 @@ def main():
         else:
             raw_jsonl = read_regular_utf8(resolved_transcript, transcript_path)
 
-    lines = raw_jsonl.splitlines()
+    # A JSONL record ends at LF. splitlines() also breaks at U+2028, U+2029 and U+0085, which a JSON
+    # string may hold unescaped, and cuts one valid record in two (Issue `#3414`). A CR left at the end
+    # of a line is JSON whitespace, so CRLF transcripts still parse.
+    lines = raw_jsonl.split("\n")
+    if lines[-1] == "":
+        lines.pop()
     if not lines:
         # The Claude Code desktop app for Windows leaves the Agent tool's output_file empty (Issue
         # `#3293`); point there instead of leaving the parent to guess at another path.

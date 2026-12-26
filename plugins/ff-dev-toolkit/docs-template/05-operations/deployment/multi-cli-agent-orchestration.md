@@ -132,7 +132,13 @@ ff_require_toolkit_root && ff_require_consumer_root && FF_DEV_TOOLKIT_ROOT="${FF
 
 ### 出力先の認可と既存成果物
 
-既定値とproject設定の出力先はリポジトリ内に限り、暗黙のリンク、親への遡及、Git管理領域とその祖先を作成・cleanup・退避より前に拒否する。review/exploreの外部出力には操作者による明示的な `--output-dir` 選択が必要である。checkout自体の正当なリンク経路は利用できる。
+既定値とproject設定の出力先はリポジトリ内に限り、暗黙のリンク、親への遡及、Git管理領域とその祖先を作成・cleanup・退避より前に拒否する。review/exploreの外部出力には操作者による明示的な `--output-dir` 選択が必要である（例外は次の段落の切り替えだけ）。checkout自体の正当なリンク経路は利用できる。
+
+checkoutの祖先に本人以外が書ける場所があると、既定の `.review-results/` は毎回拒否される。`--output-dir` もproject設定の `output_dir` も無いreviewは、この拒否のときだけ `~/.config/ff-dev-toolkit/review/` の下に本人専用の新しいフォルダーを起動ごとに作って始め、理由と場所を表示する。symlink・追跡ファイル・所有markerの不一致など、ほかの理由だけで拒否された回は切り替えない。祖先の拒否と重なった回は切り替え、既定の場所には触らない。切り替えた回は、次のように扱う。
+
+- 結果の読み込み・`--resume`・`--archive-only` には、表示された場所を `--output-dir` で渡す。省いた `--resume` と `--archive-only` は、別の空のフォルダーで始めずに止まる
+- 前の実行の結果と未解消のCriticalは引き継がない。同じブランチで続けるときは、同じ `--output-dir` を渡す
+- 編集を止めるフックは、リポジトリの中の決まった出力先（`.review-results/` と `.review-results-precheck/`）だけを見る。リポジトリの外へ出した回（切り替えた回と、外の `--output-dir`）では止まらないので、レビューが終わるまで作業ツリーを変えない
 
 出力rootは私有の専用領域で、リポジトリと出力先の組に結び付いた所有markerを持つ。空の領域は自動初期化するが、旧形式の非空領域は採用しない。ただし組み込みの既定の出力先（`.review-results` / `.explore-results` / `.implement-results`。暗黙の既定、または `--output-dir` が symlink を経由せず組み込みの既定と同一の物理パスを指す回。既定外パスの `--output-dir` や project 設定の `output_dir` は対象外）が、境界導入前の版が作った所有markerの無い非空領域（多くは mode 755）である場合に限り、オーケストレータは中身を読まず・権限も変えずにその領域ごと退避し、新しい私有rootの内側 `.prev-<timestamp>-legacy/` へ置いてから実行する（`--archive-only` も同じ。hook は退避しない）。新しいrootを用意できなかった回は元の名前へ戻す。markerを持つ領域・リンク・他者所有・Git管理領域・追跡ファイルを含む領域・旧版の実行中の名前（`.multi-agent-run.lock` / `.review-in-flight`）を持つ領域・安全でない祖先の下の領域はこの退避の対象外で、従来どおり拒否する。拒否された既存成果物は保持し、エラーが示す次のコマンドで再実行する（markerを持ちmodeだけ広がったrootは `chmod 700`、それ以外はチェックアウト外の `--output-dir "$(mktemp -d)/output"` の指定か、旧領域のチェックアウト外への移動）。`--fresh` と `--archive-only` もこの確認を省略せず、未知のentryを含む場合は移動前に停止する。通常実行では非対象CLIや利用者のメモを削除しない。
 
@@ -625,7 +631,7 @@ kill -9 <PID> 2>/dev/null   # 残っていれば KILL
    ディレクトリへ分ける（2・4 と同じ理由）。ただし implement タスクの出力先は、
    `multi-agent.sh` がリポジトリルートの外を拒否するので、scratchpad ではなくリポジトリ
    ルート配下の固有のディレクトリにする（[Implement の書き込み境界](#implement-の書き込み境界)）。
-6. **レビューの `--output-dir` に scratchpad や共有の一時領域（`/tmp`、`%TEMP%`、`mktemp -d` の親）を使わない**。scratchpad は消えても困らない使い捨て作業ファイルの置き場であり、作り直しに時間がかかる作業ファイルは `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/tmp/` 配下の固有ディレクトリへ置く（どちらもレビュー出力とは分けて扱う）。sticky でない共有書込の祖先は起動前に拒否される。sticky な一時ルート（`/tmp` など）の直下は祖先検査を通るが、OS の掃除対象であり作業ファイルと混ざるので、レビュー出力には使わない。既存 root の復旧手順が示す `$(mktemp -d)/output` は、その sticky なルートの下なら祖先検査は通る別の案内である。通る置き場は、拒否文がその場で祖先・私有権限・非空なら所有 marker まで検査して確かめたパスだけである（既定の `.review-results/`、またはこのリポジトリの marker と一致する本人専用の `~/.config/ff-dev-toolkit/tmp/review-output`）。どれも通らなければ、拒否文は通らないパスを名指ししない。
+6. **レビューの `--output-dir` に scratchpad や共有の一時領域（`/tmp`、`%TEMP%`、`mktemp -d` の親）を使わない**。scratchpad は消えても困らない使い捨て作業ファイルの置き場であり、作り直しに時間がかかる作業ファイルは `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/tmp/` 配下の固有ディレクトリへ置く（どちらもレビュー出力とは分けて扱う）。sticky でない共有書込の祖先は起動前に拒否される。sticky な一時ルート（`/tmp` など）の直下は祖先検査を通るが、OS の掃除対象であり作業ファイルと混ざるので、レビュー出力には使わない。既存 root の復旧手順が示す `$(mktemp -d)/output` は、その sticky なルートの下なら祖先検査は通る別の案内である。通る置き場は、拒否文がその場で祖先・私有権限・非空なら所有 marker まで検査して確かめたパスだけである（このリポジトリの marker と一致する既定の `.review-results/`、または `~/.config/ff-dev-toolkit/review/` の下にその場で作った本人専用の新しいフォルダー）。どれも通らなければ、拒否文は通らないパスを名指ししない。
 
 ## 隔離 worktree の委譲先でのコマンド実行
 

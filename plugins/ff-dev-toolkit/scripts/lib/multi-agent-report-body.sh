@@ -197,6 +197,10 @@ append_plan_sections() {
         else
           echo "\`$(delegate_dir_for "$cli_name")/${perspective_name}.response.md\`, then re-runs the same command **with \`--resume\`** to have it"
           echo "adopted and this report regenerated."
+          if [[ "$OUTPUT_DIR_REDIRECTED" == true ]]; then
+            echo ""
+            echo "This run chose its own output directory, so the command has to name it: \`--output-dir $(shell_quote "$OUTPUT_DIR") --resume\`"
+          fi
         fi
         echo "Do NOT copy or transcribe from \`<task-notification>\` (it escapes \`<\`, \`>\`, \`&\` into HTML entities);"
         echo "use \`--extract-subagent-response $(delegation_extract_source_hint "$cli_name") --output-file $(delegate_dir_for "$cli_name")/${perspective_name}.response.md\` instead."

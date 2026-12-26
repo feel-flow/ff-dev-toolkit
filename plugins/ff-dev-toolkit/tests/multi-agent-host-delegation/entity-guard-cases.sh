@@ -307,6 +307,44 @@ write_jsonl("codex.jsonl", [
     {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": codex_expected}]}},
 ])
 
+# 7. Claude records holding raw U+2028 / U+2029 / U+0085 (Issue `#3414`). The characters are built from
+#    code points: written here literally they would be invisible, and a tool may rewrite an escape.
+seps = chr(0x2028) + chr(0x2029) + chr(0x85)
+
+def claude_rows(tool_text, answer):
+    return [
+        {"type": "user", "message": {"role": "user", "content": "Review step 1"}},
+        {"type": "assistant", "message": {"id": "m-old", "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": tool_text}]}},
+        {"type": "assistant", "message": {"id": "m-final", "role": "assistant", "content": [{"type": "text", "text": answer}]}},
+    ]
+
+plain_answer = "- Critical: 0\n- Important: 0\n- verdict: none\n"
+sep_answer = "- Critical: 0\n- Finding: the class [" + seps + "] is a raw literal\n- verdict: none\n"
+write_expected("claude_sep_input.expected.md", plain_answer)
+write_jsonl("claude_sep_input.jsonl", claude_rows("SELECT '[" + seps + "]'", plain_answer))
+write_expected("claude_sep_answer.expected.md", sep_answer)
+write_jsonl("claude_sep_answer.jsonl", claude_rows("file body", sep_answer))
+for name in ("claude_sep_input.jsonl", "claude_sep_answer.jsonl"):
+    with open(os.path.join(root, name), "rb") as f:
+        raw = f.read()
+    # Without the raw bytes these fixtures would pass on the old code too.
+    assert all(ch.encode("utf-8") in raw for ch in seps), name
+    assert raw.count(b"\n") == 4, name
+
+# 8. CRLF line endings, and a blank line: between two valid records (LF and CRLF), and one left over at
+#    the end. Only the empty piece after the last LF is dropped, so the left-over one still stops.
+crlf_rows = [json.dumps(r, ensure_ascii=False).encode("utf-8") for r in claude_rows("file body", plain_answer)]
+write_expected("claude_crlf.expected.md", plain_answer)
+with open(os.path.join(root, "claude_crlf.jsonl"), "wb") as f:
+    f.write(b"".join(r + b"\r\n" for r in crlf_rows))
+with open(os.path.join(root, "blank_line.jsonl"), "wb") as f:
+    f.write(crlf_rows[0] + b"\n\n" + b"".join(r + b"\n" for r in crlf_rows[1:]))
+with open(os.path.join(root, "blank_line_crlf.jsonl"), "wb") as f:
+    f.write(crlf_rows[0] + b"\r\n\r\n" + b"".join(r + b"\r\n" for r in crlf_rows[1:]))
+with open(os.path.join(root, "blank_tail.jsonl"), "wb") as f:
+    f.write(b"".join(r + b"\n" for r in crlf_rows) + b"\n")
+
 # Negative fixtures
 with open(os.path.join(root, "malformed.jsonl"), "w", encoding="utf-8") as f:
     f.write('{"type": "user"}\n{not json\n')
@@ -322,7 +360,7 @@ write_jsonl("ag_truncated.jsonl", [
 PY
 
   local fmt
-  for fmt in claude ag_send_message grok_acp grok_chat codex; do
+  for fmt in claude ag_send_message grok_acp grok_chat codex claude_sep_input claude_sep_answer claude_crlf; do
     out_file="$area/out-${fmt}.md"
     OUT_N=$((OUT_N + 1))
     ext_out="$TMP/out.${OUT_N}.ext-${fmt}"
@@ -404,6 +442,15 @@ PY
   eg_expect_extract_fail "flag-swallow-guard" 2 "$bad_out" "$MULTI_AGENT" --extract-subagent-response --resume --output-file "$bad_out"
   eg_expect_extract_fail "conflict-resume" 2 "$bad_out" "$MULTI_AGENT" --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$bad_out" --resume
   eg_expect_extract_fail "malformed-json" 1 "$bad_out" "$MULTI_AGENT" --extract-subagent-response "$fixtures/malformed.jsonl" --output-file "$bad_out"
+  local blank
+  for blank in blank_line blank_line_crlf blank_tail; do
+    eg_expect_extract_fail "$blank" 1 "$bad_out" "$MULTI_AGENT" --extract-subagent-response "$fixtures/${blank}.jsonl" --output-file "$bad_out"
+    if grep -qF "blank line in transcript" "$ext_err"; then
+      ok "AC4 negative (${blank}): the reason names the blank line"
+    else
+      bad "AC4 negative (${blank}): stopped for another reason: $(tr '\n' ' ' < "$ext_err")"
+    fi
+  done
   eg_expect_extract_fail "unfinished-tool-use" 1 "$bad_out" "$MULTI_AGENT" --extract-subagent-response "$fixtures/claude_unfinished_tool.jsonl" --output-file "$bad_out"
   eg_expect_extract_fail "ag-truncated-fields" 1 "$bad_out" "$MULTI_AGENT" --extract-subagent-response "$fixtures/ag_truncated.jsonl" --output-file "$bad_out"
 

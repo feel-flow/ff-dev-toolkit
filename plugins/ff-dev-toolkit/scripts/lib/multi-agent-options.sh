@@ -72,6 +72,8 @@ OUTPUT_DIR=""
 # Whether --output-dir was given, so the retry advice can carry it (the value
 # itself is always set later by apply_task_defaults, so it cannot be inferred).
 OUTPUT_DIR_EXPLICIT=false
+# true: 既定の出力先が祖先の権限で断られ、新しい本人専用フォルダーへ切り替えた回（Issue `#3416`）
+OUTPUT_DIR_REDIRECTED=false
 # Config source of an output_dir read from a config file ("" when not from config);
 # only the plugin default may trigger the legacy-root set-aside (Issue `#2514`).
 OUTPUT_DIR_SOURCE=""

@@ -143,6 +143,18 @@ ff_review_output_try_create_private() { # <absolute-path>
   FF_REVIEW_OUTPUT_SUGGESTING=true ff_review_output_private "$path" true >/dev/null 2>&1
 }
 
+# Create a new owner-only directory below the user's own toolkit directory and
+# print it. The name is new each time: a fixed one is refused as soon as it holds
+# files without this repository's marker (Issue `#3416`).
+ff_review_output_new_home_dir() {
+  local home_dir="${HOME:-}" path
+  [[ -n "$home_dir" && "$home_dir" != *$'\n'* ]] || return 1
+  home_dir="$(CDPATH='' cd -P -- "$home_dir" 2>/dev/null && pwd -P)" || return 1
+  path="${home_dir%/}/.config/ff-dev-toolkit/review/$(date '+%Y%m%d-%H%M%S')-$$-${RANDOM}"
+  ff_review_output_try_create_private "$path" || return 1
+  printf '%s\n' "$path"
+}
+
 # Name a directory this same boundary has just accepted, including the
 # ownership marker when the directory is not empty. May create an owner-only
 # candidate so the named path exists. Print no path when every candidate fails.
@@ -150,20 +162,15 @@ ff_review_output_try_create_private() { # <absolute-path>
 # not offered for that task.
 ff_review_output_suggest_passing_dir() { # [repo] [task]
   [[ "${FF_REVIEW_OUTPUT_SUGGESTING:-}" == true ]] && return 0
-  local repo="${1:-}" task="${2:-}" home_dir="${HOME:-}" chosen="" home_candidate=""
+  local repo="${1:-}" task="${2:-}" chosen=""
   if [[ -n "$repo" ]]; then
     repo="$(CDPATH='' cd -P -- "$repo" 2>/dev/null && pwd -P)" || repo=""
   fi
   if [[ -n "$repo" && -d "${repo}/.review-results" && ! -L "${repo}/.review-results" ]]; then
     ff_review_output_candidate_passes "${repo}/.review-results" "$repo" && chosen="${repo}/.review-results"
   fi
-  if [[ "$task" != implement && -z "$chosen" && -n "$home_dir" && "$home_dir" != *$'\n'* ]]; then
-    home_candidate="${home_dir}/.config/ff-dev-toolkit/tmp/review-output"
-    if [[ -d "$home_candidate" && ! -L "$home_candidate" ]]; then
-      ff_review_output_candidate_passes "$home_candidate" "$repo" && chosen="$home_candidate"
-    elif [[ ! -e "$home_candidate" && ! -L "$home_candidate" ]]; then
-      ff_review_output_try_create_private "$home_candidate" && chosen="$home_candidate"
-    fi
+  if [[ "$task" != implement && -z "$chosen" ]]; then
+    chosen="$(ff_review_output_new_home_dir)" || chosen=""
   fi
   if [[ -z "$chosen" && -n "$repo" && ! -e "${repo}/.review-results" && ! -L "${repo}/.review-results" ]]; then
     ff_review_output_try_create_private "${repo}/.review-results" && chosen="${repo}/.review-results"
@@ -198,7 +205,9 @@ ff_review_output_ancestors() { # <canonical-path> [repo] [task]
     mode="$(ff_review_output_stat "$parent" mode)" || return 1
     uid="$(ff_review_output_stat "$parent" uid)" || return 1
     [[ "$uid" == 0 || -O "$parent" ]] || {
-      ff_review_output_error "ancestor is owned by another user: ${parent}"; return 1
+      ff_review_output_error "ancestor is owned by another user: ${parent}" || true
+      ff_review_output_suggest_passing_dir "${2:-}" "${3:-}"
+      return 1
     }
     bits=$((8#$mode))
     if [[ $((bits & write_mask)) -ne 0 ]]; then
@@ -740,7 +749,7 @@ ff_review_output_set_aside_legacy() { # <repo> <built-in-default-output>
       return 0
     fi
   done < <(git -C "$repo" ls-files -z -- ":(icase,literal)${name}" 2>/dev/null)
-  ff_review_output_ancestors "$legacy" "$repo" || return 1
+  ff_review_output_ancestors "$legacy" "$repo" "${TASK_TYPE:-}" || return 1
   ts="$(date -u +%Y%m%dT%H%M%SZ)" || { ff_review_output_error 'cannot read the clock to name the set-aside directory'; return 1; }
   staging="${legacy}.legacy-${ts}-$$"
   [[ ! -e "$staging" && ! -L "$staging" ]] || { ff_review_output_error "set-aside name already exists: ${staging}"; return 1; }
@@ -788,8 +797,62 @@ ff_review_output_adopt_legacy() { # <staging> <prepared-output>
   echo "⚠️  output boundary: previous results were moved aside unread to ${1} but could not be placed under ${2}; they are not from this run. Move or remove them by hand." >&2
 }
 
+# An unsafe ancestor of the checkout refuses the built-in review default on every
+# run, and nothing inside the checkout can fix it. For that refusal alone, start in
+# a new private directory instead of stopping (Issue `#3416`). Any other refusal on
+# its own (symlink, tracked files, marker, Git metadata) is still left to prepare.
+# When both apply the ancestor decides: the default is unusable whatever it holds,
+# and the run never opens it.
+# Only the caller's implicit plugin default reaches this function.
+# Returns 0 = OUTPUT_DIR replaced and prepared, 1 = not redirected (go on to the
+# normal refusal), 2 = refused here (the run needs an earlier run's directory).
+redirect_refused_default_output() { # <built-in-default-output>
+  local repo reason line place='' prepared operation=''
+  [[ "$TASK_TYPE" == review ]] || return 1
+  repo="$(CDPATH='' cd -P -- "$REPO_ROOT" 2>/dev/null && pwd -P)" || return 1
+  reason="$(FF_REVIEW_OUTPUT_SUGGESTING=true ff_review_output_ancestors "${repo}/${1##*/}" 2>&1 >/dev/null)" && return 1
+  # Redirect on a verdict only. Without one (the helper did not answer) the default may
+  # be fine. Match the start of the message: its end is a path, which can hold any words.
+  case "$reason" in
+    *'unsafe review output boundary: ancestor is owned by another user: '*) : ;;
+    *'unsafe review output boundary: ancestor is writable by another user: '*) : ;;
+    *'unsafe review output boundary: an ancestor is not owned by you, '*) : ;;
+    *) return 1 ;;
+  esac
+  # A new directory has nothing to resume or archive. Redirecting would silently
+  # hide the results the caller means, so name what is missing instead.
+  if [[ "${RESUME:-false}" == true ]]; then operation=--resume
+  elif [[ "${ARCHIVE_ONLY:-false}" == true ]]; then operation=--archive-only; fi
+  if [[ -n "$operation" ]]; then
+    printf '%s\n' "$reason" >&2
+    echo "       Next: ${operation} needs the output directory of the earlier run. Add --output-dir with the path that run printed" >&2
+    echo "       (a redirected run uses a directory below ~/.config/ff-dev-toolkit/review/)." >&2
+    return 2
+  fi
+  place="$(ff_review_output_new_home_dir)" || return 1
+  prepared="$(ff_review_output_prepare "$REPO_ROOT" "$place" true "$TASK_TYPE")" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      *'unsafe review output boundary: '*) reason="${line#*unsafe review output boundary: }"; break ;;
+      # The Windows message says "named above": keep the lines that name the place.
+      'knowledge-read: '*) printf '%s\n' "$line" >&2 ;;
+    esac
+  done <<< "$reason"
+  echo "ℹ️  The default output directory cannot be used: ${reason%%$'\n'*}" >&2
+  echo "   This run uses a new private directory instead: ${prepared}" >&2
+  echo "   Results of earlier runs, including unresolved Critical findings, are not carried into it." >&2
+  echo "   To resume this run or archive its results, add: --output-dir $(shell_quote "$prepared")" >&2
+  OUTPUT_DIR="$prepared"
+  # From here on the directory is the same as one the operator named: every command
+  # this run prints has to name it, or the next run would start in another new one.
+  OUTPUT_DIR_EXPLICIT=true
+  OUTPUT_DIR_REDIRECTED=true
+  INVOCATION_DISPLAY="${INVOCATION_DISPLAY:-}${INVOCATION_DISPLAY:+ --output-dir $(shell_quote "$prepared")}"
+  INVOCATION_ARGV+=(--output-dir "$prepared")
+}
+
 prepare_output_namespace() {
-  local legacy='' original="$OUTPUT_DIR" default_out resolved_out resolved_def
+  local legacy='' original="$OUTPUT_DIR" default_out resolved_out resolved_def redirect_rc=0
   default_out="$(get_default_output_dir "$TASK_TYPE")"
   # Built-in default only: either the implicit plugin default, or an explicit
   # --output-dir that resolves (without traversing symlinks) to the exact
@@ -797,6 +860,8 @@ prepare_output_namespace() {
   # stays untouched for prepare to refuse.
   if [[ "$OUTPUT_DIR_EXPLICIT" != true && "${OUTPUT_DIR_SOURCE:-plugin default}" == "plugin default" \
         && "$OUTPUT_DIR" == "$default_out" ]]; then
+    redirect_refused_default_output "$default_out" || redirect_rc=$?
+    case "$redirect_rc" in 0) return 0 ;; 2) return 1 ;; esac
     legacy="$(ff_review_output_set_aside_legacy "$REPO_ROOT" "$default_out")" || return 1
   elif [[ "$OUTPUT_DIR_EXPLICIT" == true ]]; then
     resolved_out="$(ff_review_output_resolve_path "$REPO_ROOT" "$OUTPUT_DIR" 2>/dev/null || true)"

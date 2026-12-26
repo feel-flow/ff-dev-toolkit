@@ -69,6 +69,9 @@
 #                           without a project-config output_dir, a built-in default dir left
 #                           unmarked by a pre-boundary version is moved unread into the new
 #                           private root as .prev-<timestamp>-legacy/
+#                           A review whose built-in default is refused because another user can
+#                           write above the checkout starts in a new private directory below
+#                           ~/.config/ff-dev-toolkit/review/ and prints it (pass it here to resume).
 #                           Must not be a subdirectory of .review-results, .explore-results, or .implement-results (exit 2).
 #                           The directory itself is allowed. The only exception is one .recovery-<YYYYMMDD>-<HHMMSS>-<PID>-<label>
 #                           directly under an initialized default root. The parent archive leaves that
@@ -1168,6 +1171,12 @@ main() {
       echo "      run clears every planned result first, so perspectives already adopted in an earlier" >&2
       echo "      round are cleared too and handed back out again — a lane with several perspectives" >&2
       echo "      never converges." >&2
+      if [[ "$OUTPUT_DIR_REDIRECTED" == true ]]; then
+        # 引数なしで回し直すと、また別の新しいフォルダーへ行って応答を採用できない
+        echo "   Re-run command (it names the directory this run chose):" >&2
+        printf '      %s --resume\n' "$INVOCATION_DISPLAY" >&2
+        echo "      Keep the original model/config-selection environment; this command does not restore it." >&2
+      fi
     fi
     echo "   Report so far (delegated perspectives are marked INCOMPLETE): ${OUTPUT_DIR}/integrated-report.md" >&2
     echo "" >&2

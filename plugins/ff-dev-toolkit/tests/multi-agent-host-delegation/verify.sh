@@ -5,9 +5,9 @@
 # 空振り検出: R2復帰回帰は22/0、修正前5a90c9a0では19/3へ赤転（非委譲full/fastのfresh案内）。full委譲のtemplate往復とfast拒否templateは保持し、非委譲2routeは案内されたfreshでrequest無しに完了する。追加関数不在・空集合は各rc1（2026-10-22 実測）。
 # 空振り検出: 実hook完了レーンの退避回帰は24/0。制御directoryの退避除外を外すと22/2、活動中・不正な完了記録の検査を外すと6/18へ赤転。別copyでcase呼出だけを空化すると24件の下限照合がrc1で停止する（2026-10-28実測、Issue `#2429`）。
 # 空振り検出: 委譲応答の実体参照ガードと transcript 抽出回帰は44/0（全体318/0）。実体参照検出無効化/allowバイパス/退避移動化/truncated検査外し/symlink検査外し/SIGPIPE早期exit化/本文破損/handoff案内削除/fast時allow拒否削除の9変異で各11/11/11/7/5/1/6/1/1件赤転、無害コメント変更の1対照は緑維持（SURVIVED 0、2026-11-15実測、Issue `#2781`）。entity-guard-cases不在・空・関数欠落・44件未満は下限照合でrc1停止。
-# 空振り検出: 抽出書き込みの Windows 互換と例外時一時ファイル回収の追加 4 件は、無変異で 4/0（entity-guard-cases 全 62 件）。fchmod ガード外し（無条件 os.fchmod）/ fchmod 呼び出し削除 / finally による非 OSError 時の一時ファイル削除の OSError 限定戻しの 3 単一変異で、それぞれ no-fchmod / fchmod-0600-enforced / non-oserror-cleanup の各 1 件が赤転（2026-12-02 実測、Issue `#3132`）。当時の entity-guard-cases 下限は POSIX 62 件 / 非 POSIX 60 件（現行の下限は下の行）。
-# 空振り検出: エージェント ID による取り出し（Issue `#3293`）の追加 26 件（entity-guard-cases 23 件 + 他 lane の取り出し案内 3 件）は無変異 26/0（全体 366/0、2026-12-20 WSL 実測）。ID の文字種検査外し / 別セッションまで検索 / 複数一致の拒否外し / realpath 照合外し / セッション ID 未設定の案内外し / claude-code の案内を transcript 形へ戻す / 他 lane の案内を ID 形にする / 先行走査で --agent-id を衝突扱いにする、の 8 単一変異で、それぞれ 5/1/1/1/1/1/3/14 件が赤転（SURVIVED 0）。当時の entity-guard-cases 下限は POSIX 85 件 / 非 POSIX 83 件（現行の下限は下の行）。
-# 空振り検出: レビュー 1〜2 巡目の追加 12 件（Issue `#3293`。entity-guard-cases の agent-id 系は計 35 件）は無変異で全体 378/0（2026-12-21 WSL 実測）。調べられない置き場を不在扱い / root を綴りで比較 / root の重複除去外し / セッション ID の前方一致化 / empty transcript の案内外し / パス形への逃げ道の案内外し / 重複 --agent-id を位置違い扱い / dir_fd の無い経路の読み取りを壊す、の 8 単一変異で、それぞれ 2/1/1/1/1/3/1/1 件が赤転。上の行の 8 変異は同じ日の再測で 5/3/1/2/2/3/3/23 件が赤転（SURVIVED 0）。entity-guard-cases 下限（POSIX 97 件 / 非 POSIX 95 件）未満は rc1 停止。
+# 空振り検出: 抽出書き込みの Windows 互換と例外時一時ファイル回収の追加 4 件は、無変異で 4/0（entity-guard-cases 全 62 件）。fchmod ガード外し（無条件 os.fchmod）/ fchmod 呼び出し削除 / finally による非 OSError 時の一時ファイル削除の OSError 限定戻しの 3 単一変異で、それぞれ no-fchmod / fchmod-0600-enforced / non-oserror-cleanup の各 1 件が赤転（2026-12-02 実測、Issue `#3132`）。当時の entity-guard-cases 下限は POSIX 62 件 / 非 POSIX 60 件（現行の下限は Issue `#3414` の行）。
+# 空振り検出: エージェント ID による取り出し（Issue `#3293`）の追加 26 件（entity-guard-cases 23 件 + 他 lane の取り出し案内 3 件）は無変異 26/0（全体 366/0、2026-12-20 WSL 実測）。ID の文字種検査外し / 別セッションまで検索 / 複数一致の拒否外し / realpath 照合外し / セッション ID 未設定の案内外し / claude-code の案内を transcript 形へ戻す / 他 lane の案内を ID 形にする / 先行走査で --agent-id を衝突扱いにする、の 8 単一変異で、それぞれ 5/1/1/1/1/1/3/14 件が赤転（SURVIVED 0）。当時の entity-guard-cases 下限は POSIX 85 件 / 非 POSIX 83 件（現行の下限は Issue `#3414` の行）。
+# 空振り検出: レビュー 1〜2 巡目の追加 12 件（Issue `#3293`。entity-guard-cases の agent-id 系は計 35 件）は無変異で全体 378/0（2026-12-21 WSL 実測）。調べられない置き場を不在扱い / root を綴りで比較 / root の重複除去外し / セッション ID の前方一致化 / empty transcript の案内外し / パス形への逃げ道の案内外し / 重複 --agent-id を位置違い扱い / dir_fd の無い経路の読み取りを壊す、の 8 単一変異で、それぞれ 2/1/1/1/1/3/1/1 件が赤転。上の行の 8 変異は同じ日の再測で 5/3/1/2/2/3/3/23 件が赤転（SURVIVED 0）。当時の entity-guard-cases 下限は POSIX 97 件 / 非 POSIX 95 件（現行の下限は Issue `#3414` の行）。
 # git-path-isolation: 固定 PATH は実 CLI / yq / 更新 CLI の混入と不在検査の偽緑を防ぐ。
 # git の親ディレクトリ全体は追加しない（同居する CLI も露出するため）。Xcode 障害時は
 # DEVELOPER_DIR=/Library/Developer/CommandLineTools bash plugins/ff-dev-toolkit/tests/multi-agent-host-delegation/verify.sh
@@ -76,6 +76,8 @@
 # 空振り検出: metadata整合性拡張前の(23)(23b)(27)(28)(29)(30)は無変異34/0。同HEADの早期照合を無効化すると30/4（description/routeの無変更拒否・初回command表示・1回回復）、generationを固定すると31/3（世代分離・B初回採用・旧証跡保全）へ赤転（2026-10-22 実測）。各変異は独立fixtureへ1回だけ適用し、前後SHA256とrc・赤assertionを記録。
 # 空振り検出: (29)(30)は現行2/0。全CLIを検査した修正前snapshotでは(29)だけ赤1/1、保存manifestの委譲laneを拾う条件を外す単一変異では(30)だけ赤1/1（2026-10-22 実測）。無関係なsymlinkのskipと、保存委譲laneの拒否を相互の対照として固定。
 # 空振り検出: metadata整合性拡張後の(23)(28)(31)は無変異44/0。headとmanifestの照合だけを外すとvalid-headの4件が赤40/4、generationとgeneration-hashの照合だけを外すとvalid-generation/有効hash差替の8件が赤36/8（2026-10-22 実測）。同/新HEAD・元argv/description落ちを測り、新HEAD正常退役・state-only再開と次1回採用は両変異でも緑。各変異の1回適用・前後SHA256・rcを記録。
+# 空振り検出: JSONL の行の分け方（Issue `#3414`。entity-guard-cases に足した U+2028 / U+2029 / U+0085・CRLF・途中の空行の検査）は無変異で全体 385/0（2026-12-26 macOS 実測）。行の分け方を splitlines() へ戻す変異で、ツールの結果に入る回と応答の本文に入る回の 2 件だけが赤転（383/2）。あとから足した末尾に余る空行の 2 件は entity-guard-cases だけの実行で 106/0、末尾の改行を全部落とす変異で 7 件が赤転（この 2 件と、同じ出力先が無いことを見る後続の 5 件）。entity-guard-cases 下限（POSIX 106 件 / 非 POSIX 104 件）未満は rc1 停止。
+# 空振り検出: 既定の出力先の切り替え（Issue `#3416`。cases/redirected-output.sh の 11 件）は無変異 11/0（2026-12-26 macOS 実測）。切り替えをしない / 置き場を固定の名前へ戻す / --resume でも切り替える / --archive-only でも切り替える / 表示するコマンドから切り替え先を落とす / 途中のレポートの案内を消す / 拒否の理由をパスを含む文の全体から探す、の 7 単一変異で、それぞれ 7/7/1/1/2/1/7 件が赤転（SURVIVED 0）。sticky で書ける /tmp が無い環境では測れず、その旨の 1 件だけになる。
 #
 # 実 CLI は 1 つも起動しない（claude / codex を stub で覆う）。書き込み不可の環境では skip。
 #
@@ -259,6 +261,7 @@ BASE_ARGS="--task review --mode cross-model --perspective code-review --base dev
 suite_cases_source "$SCRIPT_DIR/cases" handoff-and-acceptance.sh
 suite_cases_source "$SCRIPT_DIR/cases" state-and-host-variants.sh
 suite_cases_source "$SCRIPT_DIR/cases" lineage-advice.sh
+suite_cases_source "$SCRIPT_DIR/cases" redirected-output.sh
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
 # archive-only-cases:start
 ARCHIVE_CASES_FILE="$SCRIPT_DIR/archive-only-cases.sh"
@@ -294,10 +297,10 @@ ENTITY_GUARD_CASES_FILE="$SCRIPT_DIR/entity-guard-cases.sh"
 [[ "$(type -t run_entity_guard_cases)" == function ]] || { echo '✗ entity guard case function missing' >&2; exit 1; }
 ENTITY_GUARD_BEFORE=$((PASS + FAIL))
 run_entity_guard_cases
-ENTITY_GUARD_MIN=97
+ENTITY_GUARD_MIN=106
 _eg_py="$(PATH="$STUB_PATH" command -v python3 || command -v python3 || true)"
 if [[ -n "$_eg_py" ]] && ! "$_eg_py" -I -B -c 'import os, sys; sys.exit(0 if os.name == "posix" and hasattr(os, "fchmod") else 1)'; then
-  ENTITY_GUARD_MIN=95
+  ENTITY_GUARD_MIN=104
 fi
 [[ $((PASS + FAIL - ENTITY_GUARD_BEFORE)) -ge "$ENTITY_GUARD_MIN" ]] || { echo '✗ entity guard assertion collection empty/incomplete' >&2; exit 1; }
 # entity-guard-cases:end

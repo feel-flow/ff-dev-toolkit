@@ -49,7 +49,8 @@ lane_prepare_output() {
     ff_review_output_private "${ROOT}/${OUTPUT_DIR_NAME}" true >/dev/null 2>&1
     return $?
   fi
-  ff_review_output_prepare "$ROOT" "${ROOT}/${OUTPUT_DIR_NAME}" false review >/dev/null 2>&1 || return 1
+  # 案内文を捨てるので、案内のためのフォルダー（起動ごとに新しく作る）も作らせない
+  FF_REVIEW_OUTPUT_SUGGESTING=true ff_review_output_prepare "$ROOT" "${ROOT}/${OUTPUT_DIR_NAME}" false review >/dev/null 2>&1 || return 1
   _ff_lane_output_prepared=1
 }
 # 物理パスの包含判定（レーン置き場の検証と、Bash 書き込み走査の「ツリー内か」が共用する）

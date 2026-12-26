@@ -960,6 +960,8 @@ cat .review-results/codex-cli/code-review.md
 grep -A 5 "Critical" .review-results/integrated-report.md
 ```
 
+起動時に「This run uses a new private directory instead」と別の場所が表示された回は、`.review-results/` をその場所に読み替える（[切り替わる条件](./multi-cli-agent-orchestration.md#出力先の認可と既存成果物)）。
+
 **今回の実行プランに載った** `{cli}/` の直下にあるのは、その実行の結果だけ。今回の観点セットに含まれない前回実行の結果は、実行開始時に `{cli}/previous/` へ**退避**される（削除ではない）。したがって `ls .review-results/{cli}/` の結果を今回の指摘として読んでよいのは、**その CLI が今回のプランに載っている場合だけ**。退避が起きた実行は件数と観点名を実行ログで名乗る。
 
 - `previous/` は**その CLI を含む実行のたびに作り直す**（前回の退避分は捨て、件数を名乗る）。「直前の実行が押し出した結果」の置き場であり、過去実行のアーカイブではない

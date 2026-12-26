@@ -98,6 +98,9 @@ _ff_exit_guard() {
   exit "$_ff_rc"
 }
 trap _ff_exit_guard EXIT
+# 祖先を断る検査は、案内のために本人側へ新しいフォルダーを作る。実際のホームに残さない（Issue `#3416`）。
+export HOME="$TMP/home"
+mkdir -m 700 "$HOME"
 
 PASS=0
 FAIL=0
@@ -1217,7 +1220,10 @@ PASSING_PLACE_CASES="$SCRIPT_DIR/passing-place-cases.sh"
 [[ "$(type -t run_passing_place_cases)" == function ]] || { bad 'passing-place function missing'; exit 1; }
 PASSING_PLACE_BEFORE=$((PASS + FAIL))
 run_passing_place_cases
-[[ $((PASS + FAIL - PASSING_PLACE_BEFORE)) -ge 3 ]] || { bad 'passing-place assertion collection empty'; exit 1; }
+# 共有の一時領域を使う検査は、sticky で書ける /tmp がある POSIX でだけ測る（それ以外は、その旨の 1 件）
+PASSING_PLACE_MIN=14
+if ff_review_output_windows || [[ ! -k /tmp || ! -w /tmp ]]; then PASSING_PLACE_MIN=5; fi
+[[ $((PASS + FAIL - PASSING_PLACE_BEFORE)) -ge "$PASSING_PLACE_MIN" ]] || { bad 'passing-place assertion collection empty'; exit 1; }
 
 NESTED_DEFAULT_CASES="$SCRIPT_DIR/nested-default-cases.sh"
 [[ ! -L "$NESTED_DEFAULT_CASES" && -s "$NESTED_DEFAULT_CASES" && -r "$NESTED_DEFAULT_CASES" ]] || { bad 'nested-default cases missing/unreadable/empty'; exit 1; }

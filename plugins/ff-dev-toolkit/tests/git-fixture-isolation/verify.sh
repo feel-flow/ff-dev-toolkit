@@ -653,6 +653,7 @@ multi-agent-review-banner/verify.sh
 multi-agent-revision-guard/verify.sh
 multi-agent-serialization/verify.sh
 multi-agent-skip-poisoned-cli/verify.sh
+multi-agent-stale-outputs/passing-place-cases.sh
 multi-agent-stale-outputs/verify.sh
 multi-agent-timeout/verify.sh
 mutation-harness/verify.sh
