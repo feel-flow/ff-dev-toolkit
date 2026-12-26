@@ -74,6 +74,13 @@ TYPED_SUMMARY_HEADER = (
 )
 
 
+# guard-review-in-flight.sh writes these when a subagent review starts, so a review that
+# only ran next to one must stay clean. Same two paths as REVIEW_LANE_RECORD_EXCLUDES in
+# lib/adapter-common-git.sh. Only untracked ones count: tracked changes are never excluded.
+LANE_RECORDS = re.compile(
+    r'\?\? \.review-results/(\.review-in-flight\.d/.+|\.multi-agent-output-owner)')
+
+
 def subject(base, output=None, require_clean=True, include_diff=True, base_oid=None):
     root = git('rev-parse', '--show-toplevel')
     branch = git('branch', '--show-current')
@@ -84,7 +91,7 @@ def subject(base, output=None, require_clean=True, include_diff=True, base_oid=N
             raise ValueError('output directory must not be the repository root')
         # Only ignored/external output is clean; tracked changes must never be excluded.
         status = git('-C', root, 'status', '--porcelain', '--untracked-files=all', '--', ':(top)**')
-        if status:
+        if any(not LANE_RECORDS.fullmatch(line) for line in status.splitlines()):
             raise ValueError('review evidence requires a clean worktree; commit changes and gitignore the output directory or use an external --output-dir')
     resolved = git('rev-parse', '--verify', base + '^{commit}')
     if base_oid and not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', base_oid):

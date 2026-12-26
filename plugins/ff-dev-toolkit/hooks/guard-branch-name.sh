@@ -85,10 +85,12 @@ ff_drop_cr cmd
 cwd="${cwd//$'\r'/}"
 [ "$rc" -eq 0 ] || exit 0
 [ -n "$cmd" ] || exit 0
+# 作業ツリーのパスに含まれる worktrees だけでは解析しない（副コマンドの worktree の直後に s は続かない。
+# Issue `#3421`）。${cmd//…/} の置換は bash 3.2 で長い入力が終わらないので、パターンだけで分ける。
 case "$cmd" in
   *git*)
     case "$cmd" in
-      *switch* | *checkout* | *worktree* | *branch* | *push*) ;;
+      *switch* | *checkout* | *worktree[!s]* | *worktree | *branch* | *push*) ;;
       *) exit 0 ;;
     esac ;;
   *) exit 0 ;;

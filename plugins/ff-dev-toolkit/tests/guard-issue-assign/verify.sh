@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 未アサインの open Issue に対するブランチ作成を実行前に止める。gh は stub で、ネットワークへ出ない。
 # 空振り検出: 登録確認は rc=0。hooks.json から guard-issue-assign.sh を外す変異（rc=4）、issue-assign-scan.sh の ff_issue_assign_judge を allow 固定にする変異（rc=4）、ff_ia_parse_self_var_rhs を return 1 固定にする変異（AC 1 が deny へ転じる）のいずれも赤になる（2026-11-21 / 2026-11-27 macOS 実測）。
+# 空振り検出: 早抜けの条件を直す前の形（worktrees でも抜けない）へ戻した写しでは、読み取りだけのコマンドが判定と字句解析へ進んで赤（Issue `#3421`。毎回写しで確かめる）。直す前のコードへこの検査を当てた回も、読み取りだけのコマンドが判定へ進んで赤（2026-12-26 macOS 実測）。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -151,6 +152,11 @@ deny_expected worktree-B "git worktree add '$tmp/wt' -B 'feature/${h}9-new'"
 repo2="$tmp/repo2"
 mkdir -p "$repo2"
 deny_expected git-C-worktree "git -C '$repo2' worktree add -b 'feature/${h}9-new' '$tmp/wt'"
+# パスに worktrees があっても、ブランチを作る操作は止める（Issue `#3421`）
+wt_dir="$tmp/.claude/worktrees/name-abcdef"
+mkdir -p "$wt_dir"
+deny_expected worktrees-cd-switch "cd '$wt_dir' && git switch -c 'feature/${h}9-new'"
+deny_expected worktrees-git-C-worktree "git -C '$wt_dir' worktree add -b 'feature/${h}9-new' '$tmp/.claude/worktrees/next'"
 deny_expected subshell "(git switch -c 'feature/${h}9-new')"
 deny_expected sudo "sudo git checkout -b 'feature/${h}9-new'"
 deny_expected timeoutw "timeout 5 git switch -c 'feature/${h}9-new'"
@@ -547,6 +553,12 @@ judge_expect deny var-ghes-edit-wrong-host "GH_USER=\$(gh api --hostname github.
 export STUB_GH_USER_RC=0
 export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://github.com/o/r/issues/9"}'
 
+# パスに worktrees があっても、ブランチを作る操作は止める（Issue `#3421`。hook の全体は worktrees-cd-switch と worktrees-git-C-worktree で見る）
+judge_expect deny worktrees-cd-checkout "cd '$wt_dir'; git checkout -b 'feature/${h}9-new'"
+judge_expect deny worktrees-newline "cd '$wt_dir'"$'\n'"git worktree add -b 'feature/${h}9-new' '$tmp/.claude/worktrees/next'"
+judge_expect deny worktrees-tab "git worktree"$'\t'"add -b 'feature/${h}9-new' '$tmp/.claude/worktrees/next'"
+judge_expect deny worktrees-quoted "git \"worktree\" add -b 'feature/${h}9-new' '$tmp/.claude/worktrees/next'"
+judge_expect deny worktrees-cwd "git worktree add -b 'feature/${h}9-new' '$tmp/.claude/worktrees/next'" "$wt_dir"
 # 未追跡変数・別値上書き・分岐/否定/サブシェル・引用・不正 RHS（すべて deny）
 judge_expect deny var-untracked-api "gh api --method POST repos/o/r/issues/9/assignees --field \"assignees[]=\$UNKNOWN_USER\" && git checkout -b 'fix/${h}9-example'"
 judge_expect deny var-overwrite-next "GH_USER=\$(gh api user --jq '.login') && GH_USER=other && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
@@ -742,6 +754,55 @@ run "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\
 printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
 PASS=$((PASS + 1))
 printf 'ok self-var mutation\n'
+
+# 作業ツリーのパスに含まれる worktrees だけでは解析しない（Issue `#3421`）。時間では比べず、判定と
+# 字句解析の関数が呼ばれたかで見る。hook と判定側の冒頭は同じ条件を持つので、1 つずつ確かめる。
+# パスは固定の文字列にする（一時ディレクトリの名前に branch などが入ると、条件に関係なく判定へ進む）。
+worktree_readonly_cmd() { # <作業ツリーのパス>。700 文字を超える、読み取りだけのコマンド
+  local cmd="cd '$1'; " i
+  for i in 1 2 3 4 5 6 7 8 9; do
+    cmd="${cmd}grep -n 'pattern-${i}-some-longer-text' docs/some/longer/path/file-${i}.md | head -5; "
+  done
+  printf '%s' "$cmd"
+}
+judged_by() { # <hook> <コマンド>。判定の関数まで進んだら rc 0
+  rm -f "$tmp/judged"
+  run "$2" "$1"
+  [ -e "$tmp/judged" ]
+}
+lexed_by() { # <判定の lib> <コマンド>。字句解析まで進んだら rc 0
+  rm -f "$tmp/lexed"
+  (
+    . "$1"
+    ff_lex_code() { : > "$tmp/lexed"; return 1; }
+    ff_issue_assign_judge "$2" "$repo" >/dev/null
+  )
+  [ -e "$tmp/lexed" ]
+}
+printf '\nff_issue_assign_judge() { : > "%s"; printf "allow\\n"; }\n' "$tmp/judged" >> "$tmp/plugin/tests/lib/issue-assign-scan.sh"
+wt_hook="$tmp/plugin/hooks/guard-issue-assign.sh"
+wt_scan="$ROOT/tests/lib/issue-assign-scan.sh"
+sed 's/\*worktree\[!s\]\*|\*worktree)/*worktree*)/' "$wt_hook" > "$tmp/plugin/hooks/old-condition.sh"
+sed 's/\*worktree\[!s\]\*|\*worktree)/*worktree*)/' "$wt_scan" > "$tmp/old-condition-scan.sh"
+for wt_path in /work/proj/.claude/worktrees/name-abcdef 'C:\Users\me\proj\.claude\worktrees\name-abcdef'; do
+  wt_cmd="$(worktree_readonly_cmd "$wt_path")"
+  [ "${#wt_cmd}" -ge 700 ]
+  if judged_by "$wt_hook" "$wt_cmd" || [ -n "$OUT" ]; then echo "hook parsed a read-only command: $wt_path" >&2; exit 1; fi
+  if lexed_by "$wt_scan" "$wt_cmd"; then echo "judge parsed a read-only command: $wt_path" >&2; exit 1; fi
+  # 直す前の条件へ戻すと、どちらも解析へ進む（この検査が効いている証拠）
+  if cmp -s "$wt_hook" "$tmp/plugin/hooks/old-condition.sh" || cmp -s "$wt_scan" "$tmp/old-condition-scan.sh"; then
+    echo 'worktrees condition mutation did not apply' >&2
+    exit 1
+  fi
+  judged_by "$tmp/plugin/hooks/old-condition.sh" "$wt_cmd"
+  lexed_by "$tmp/old-condition-scan.sh" "$wt_cmd"
+  PASS=$((PASS + 4))
+done
+# 対照: ブランチを作るコマンドは、同じ写しで解析へ進む
+judged_by "$wt_hook" "git worktree add -b 'feature/${h}9-new' '$tmp/wt'"
+lexed_by "$wt_scan" "git worktree add -b 'feature/${h}9-new' '$tmp/wt'"
+PASS=$((PASS + 2))
+printf 'ok worktrees path skip\n'
 
 echo "issue-assign: all $PASS checks passed"
 REACHED_END=1

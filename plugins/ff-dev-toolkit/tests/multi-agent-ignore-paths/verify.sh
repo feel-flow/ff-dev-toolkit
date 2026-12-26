@@ -23,6 +23,9 @@
 #
 # 実 CLI は 1 つも起動しない（stub で覆う）。書き込み不可の環境では skip。
 #
+# 空振り検出: レーンの記録（Issue `#3420`）の単体 5 件は、除外の無いコードでは「未追跡の記録」の 2 件が、
+# 追跡ファイルを見る diff の 2 つまで除外するコードでは「git add」「コミット済みの記録の変更」の 2 件が赤（2026-12-26 macOS 実測）。
+#
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/multi-agent.sh scripts/lib/multi-agent-*.sh
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-*.sh scripts/lib/knowledge-read-acl.ps1
@@ -159,6 +162,50 @@ if [[ "$(capture_repo_snapshot)" != "$TRACKED_PLAIN" ]]; then
 else
   bad "前提が崩れた: 除外なしでも tracked / index の変化が見えない"
 fi
+reset_repo
+
+# --- レビューのレーンの記録は、未追跡のものだけを数えない（Issue `#3420`） ---
+# 追跡ファイルを見る diff の 2 つには除外を掛けないので、コミット済みの記録や、実行中に add した記録の
+# 変更は見える。
+LANE_DIR=.review-results/.review-in-flight.d
+rm -rf .review-results
+LANE_SNAP="$(capture_repo_snapshot)"
+mkdir -p "$LANE_DIR"
+echo owner > .review-results/.multi-agent-output-owner
+echo lane > "$LANE_DIR/a.lane"
+if [[ -n "$LANE_SNAP" && "$(capture_repo_snapshot)" == "$LANE_SNAP" ]]; then
+  ok "未追跡のレーンの記録と所有の印が増えても、変化として数えない"
+else
+  bad "未追跡のレーンの記録を変化として数えた"
+fi
+echo other > .review-results/other.md
+if [[ "$(capture_repo_snapshot)" != "$LANE_SNAP" ]]; then
+  ok "同じ置き場のほかの未追跡ファイルは、今までどおり変化として数える"
+else
+  bad "レーンの記録の除外が .review-results/ のほかのファイルまで隠した"
+fi
+rm .review-results/other.md
+git add -f "$LANE_DIR/a.lane"
+if [[ "$(capture_repo_snapshot)" != "$LANE_SNAP" ]]; then
+  ok "実行中にレーンの記録を git add した変化は見える"
+else
+  bad "git add したレーンの記録が見えない（除外が diff --cached 面にも掛かっている）"
+fi
+git commit -qm "commit a lane record"
+LANE_SNAP="$(capture_repo_snapshot)"
+echo lane > "$LANE_DIR/b.lane"
+if [[ "$(capture_repo_snapshot)" == "$LANE_SNAP" ]]; then
+  ok "コミット済みの記録があっても、新しい未追跡の記録は変化として数えない"
+else
+  bad "コミット済みの記録があると、新しい未追跡の記録を変化として数える"
+fi
+echo moved >> "$LANE_DIR/a.lane"
+if [[ "$(capture_repo_snapshot)" != "$LANE_SNAP" ]]; then
+  ok "コミット済みのレーンの記録の変更は、今までどおり変化として数える"
+else
+  bad "コミット済みのレーンの記録の変更が見えない（除外が diff HEAD 面にも掛かっている）"
+fi
+rm -rf .review-results
 reset_repo
 
 # 肯定形の pathspec は受け付けない（走査範囲が黙ってそのパスだけへ縮むため）

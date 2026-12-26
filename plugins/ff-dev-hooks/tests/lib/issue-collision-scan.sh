@@ -2332,8 +2332,9 @@ ff_issue_collision_judge() {
   IC_NOTE_REPO=0
   IC_NOTE_HERE=0
   IC_SEG_DIR=""
+  # hook 側の早抜けと同じ条件（作業ツリーのパスの worktrees だけでは解析しない。Issue `#3421`）
   case "$cmd" in
-    *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*|*reopen*) ;;
+    *switch*|*checkout*|*worktree[!s]*|*worktree|*'pr create'*|*'pr new'*|*reopen*) ;;
     *) printf 'allow\n'; return 0 ;;
   esac
   for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote; do

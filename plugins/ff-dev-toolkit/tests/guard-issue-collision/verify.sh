@@ -11,6 +11,7 @@
 # 空振り検出: 語の全体が $'…' の本文ファイルを読まない形へ戻すと、重複の拒否（bf-ansi-c）が「未確認」の通知に変わって赤（2026-12-24 macOS 実測）。
 # 空振り検出: 本文ファイルが無い・切れたリンク・ディレクトリ・FIFO・権限なし・上限超え・未確定のパスは、どれも黙って通さず理由つきの「未確認」に
 #   することを要求する。直す前の判定では、401 行目より後ろの重複・FIFO・ディレクトリ・上限超え・同じ呼び出しで書き換えるファイルを黙って通していた（2026-12-24 実測）。
+# 空振り検出: 早抜けの条件を直す前の形（worktrees でも抜けない）へ戻した写しでは、読み取りだけのコマンドが判定と字句解析へ進んで赤（Issue `#3421`。毎回写しで確かめる）。直す前のコードへこの検査を当てた回も、読み取りだけのコマンドが判定へ進んで赤（2026-12-26 macOS 実測）。
 # 応答しない gh / git の回は tests/guard-merge-wrapper/collision-stall-cases.sh が見る（この suite の時間予算に余裕が無いため）。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -222,6 +223,7 @@ judge_deny timeoutw "timeout 5 git switch -c 'feature/#9-new'"
 judge_deny create "git switch --create 'feature/#9-new'"
 judge_deny worktree "git -C '$repo' worktree add -b 'feature/#9-new' '$tmp/wt' origin/develop"
 judge_deny worktreeB "git worktree add '$tmp/wt' -B 'feature/#9-new'"
+judge_deny worktreespath "git -C '$repo' worktree add -b 'feature/#9-new' '$tmp/.claude/worktrees/next' origin/develop"
 judge_deny subshell "(git switch -c 'feature/#9-new')"
 
 printf 'Closes %s9\n' "$h" > "$tmp/body"
@@ -427,6 +429,53 @@ fi
 [ -z "$OUT" ]
 PASS=$((PASS + 1))
 printf 'ok mutation\n'
+
+# 作業ツリーのパスに含まれる worktrees だけでは解析しない（Issue `#3421`）。時間では比べず、判定と
+# 字句解析の関数が呼ばれたかで見る。hook と判定側の冒頭は同じ条件を持つので、1 つずつ確かめる。
+# パスは固定の文字列にする（一時ディレクトリの名前に branch などが入ると、条件に関係なく判定へ進む）。
+worktree_readonly_cmd() { # <作業ツリーのパス>。700 文字を超える、読み取りだけのコマンド
+  local cmd="cd '$1'; " i
+  for i in 1 2 3 4 5 6 7 8 9; do
+    cmd="${cmd}grep -n 'pattern-${i}-some-longer-text' docs/some/longer/path/file-${i}.md | head -5; "
+  done
+  printf '%s' "$cmd"
+}
+judged_by() { # <hook> <コマンド>。判定の関数まで進んだら rc 0
+  rm -f "$tmp/judged"
+  run "$2" "$1"
+  [ -e "$tmp/judged" ]
+}
+lexed_by() { # <判定の lib> <コマンド>。字句解析まで進んだら rc 0
+  rm -f "$tmp/lexed"
+  (
+    . "$1"
+    ff_lex_code() { : > "$tmp/lexed"; return 1; }
+    ff_issue_collision_judge "$2" "$repo" >/dev/null
+  )
+  [ -e "$tmp/lexed" ]
+}
+printf '\nff_issue_collision_judge() { : > "%s"; printf "allow\\n"; }\n' "$tmp/judged" >> "$tmp/plugin/tests/lib/issue-collision-scan.sh"
+wt_hook="$tmp/plugin/hooks/guard-issue-collision.sh"
+wt_scan="$ROOT/tests/lib/issue-collision-scan.sh"
+sed 's/\*worktree\[!s\]\*|\*worktree|/*worktree*|/' "$wt_hook" > "$tmp/plugin/hooks/old-condition.sh"
+sed 's/\*worktree\[!s\]\*|\*worktree|/*worktree*|/' "$wt_scan" > "$tmp/old-condition-scan.sh"
+wt_cmd="$(worktree_readonly_cmd /work/proj/.claude/worktrees/name-abcdef)"
+[ "${#wt_cmd}" -ge 700 ]
+if judged_by "$wt_hook" "$wt_cmd" || [ -n "$OUT" ]; then echo 'hook parsed a read-only command' >&2; exit 1; fi
+if lexed_by "$wt_scan" "$wt_cmd"; then echo 'judge parsed a read-only command' >&2; exit 1; fi
+# 直す前の条件へ戻すと、どちらも解析へ進む（この検査が効いている証拠）
+if cmp -s "$wt_hook" "$tmp/plugin/hooks/old-condition.sh" || cmp -s "$wt_scan" "$tmp/old-condition-scan.sh"; then
+  echo 'worktrees condition mutation did not apply' >&2
+  exit 1
+fi
+judged_by "$tmp/plugin/hooks/old-condition.sh" "$wt_cmd"
+lexed_by "$tmp/old-condition-scan.sh" "$wt_cmd"
+PASS=$((PASS + 4))
+# 対照: ブランチを作るコマンドは、同じ写しで解析へ進む
+judged_by "$wt_hook" "git worktree add -b 'feature/${h}9-new' '$tmp/wt'"
+lexed_by "$wt_scan" "git worktree add -b 'feature/${h}9-new' '$tmp/wt'"
+PASS=$((PASS + 2))
+printf 'ok worktrees path skip\n'
 
 echo "issue-collision: rewrite, author/worktree metadata, and real-git checks"
 

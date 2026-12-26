@@ -29,6 +29,7 @@
 #   (2) ff_branch_name_judge を allow 固定に改変（陽性対照 deny → 変異後 silent allow）/
 #   (3) stop-block.sh 不在で stop-block-unavailable 3 行 deny（素通ししない）/
 #   (4) 宣言ファイル不正時の fail-open note が無音 allow に壊れないこと）を毎回実測する（2026-12-05 macOS 実測）。
+# 空振り検出: 早抜けの条件を直す前の形（worktrees でも抜けない）へ戻した写しでは、読み取りだけのコマンドが判定へ進んで赤（Issue `#3421`。毎回写しで確かめる）。直す前のコードへこの検査を当てた回も、読み取りだけのコマンドが判定へ進んで赤（2026-12-26 macOS 実測）。
 
 set -uo pipefail
 
@@ -868,6 +869,37 @@ if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then
   ok "mut2:judge-allow-fixed detected"
 else
   bad "mut2:judge-allow-fixed unexpected rc=$RC out=[$OUT]"
+fi
+
+# 作業ツリーのパスに含まれる worktrees だけでは判定へ進まない（Issue `#3421`）。直す前の条件へ戻した写しでは進む。
+# パスは固定の文字列にする（一時ディレクトリの名前に branch などが入ると、条件に関係なく判定へ進む）。
+worktree_readonly_cmd() { # <作業ツリーのパス>。700 文字を超える、読み取りだけのコマンド
+  local cmd="cd '$1'; " i
+  for i in 1 2 3 4 5 6 7 8 9; do
+    cmd="${cmd}grep -n 'pattern-${i}-some-longer-text' docs/some/longer/path/file-${i}.md | head -5; "
+  done
+  printf '%s' "$cmd"
+}
+judged_by() { # <hook> <コマンド>。判定の関数まで進んだら rc 0
+  rm -f "$tmp/judged"
+  run_bash "$2" "$BASE_REPO" "$1"
+  [ -e "$tmp/judged" ]
+}
+printf '\nff_branch_name_judge() { : > "%s"; printf "allow\\n"; }\n' "$tmp/judged" >> "$tmp/mut-allow/tests/lib/branch-name-scan.sh"
+wt_hook="$tmp/mut-allow/hooks/guard-branch-name.sh"
+wt_old="$tmp/mut-allow/hooks/old-condition.sh"
+sed 's/ \*worktree\[!s\]\* | \*worktree | / *worktree* | /' "$wt_hook" > "$wt_old"
+wt_cmd="$(worktree_readonly_cmd /work/proj/.claude/worktrees/name-abcdef)git log -1"
+if judged_by "$wt_hook" "$wt_cmd"; then
+  bad "worktrees-path: 読み取りだけのコマンドが判定へ進んだ"
+elif cmp -s "$wt_hook" "$wt_old"; then
+  bad "worktrees-path: 直す前の条件へ戻す変異を適用できなかった"
+elif ! judged_by "$wt_old" "$wt_cmd"; then
+  bad "worktrees-path: 直す前の条件へ戻しても判定へ進まない（検査が空振りしている）"
+elif ! judged_by "$wt_hook" "git worktree add -b 'feature/#800-x' '$tmp/.claude/worktrees/next'"; then
+  bad "worktrees-path: ブランチを作るコマンドが判定へ進まない"
+else
+  ok "worktrees-path: パスの worktrees だけでは判定へ進まず、git worktree は進む"
 fi
 
 # 変異 3: stop-block.sh 不在時は stop-block-unavailable の厳密 3 行で deny（素通ししない）

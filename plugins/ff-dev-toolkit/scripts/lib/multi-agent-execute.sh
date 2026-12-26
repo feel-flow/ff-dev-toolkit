@@ -706,6 +706,7 @@ report_discarded_output_paths() {
 #     「設定したのに何も変わらない」の原因がパターンの書き間違いだと分かるように
 #   - 既定（.superpowers/**）… 一致があるときだけ 1 行 + 一覧。無いのが通常なので
 #     毎回のログを占有しない
+# レーンの記録（adapter-common-git.sh の REVIEW_LANE_RECORD_EXCLUDES）は出力先と同じくツール自身の書き込みなので、ここでは報告しない。
 # status の失敗は非 0 で返す — 呼び出し側（verify_repo_unchanged）が破棄へ倒す。
 # 「除外した中身を確認できない」は「除外が正しく効いたか分からない」と同じで、
 # 分からないまま成功を名乗るのはこのガードが塞いでいる silent failure そのもの。

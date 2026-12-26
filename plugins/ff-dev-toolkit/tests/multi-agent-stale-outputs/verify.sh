@@ -48,6 +48,8 @@
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/ .claude-plugin/plugin.json
 # run-all-depends: skills/multi-review/SKILL.md docs-template/05-operations/deployment/multi-cli-review-orchestration.md
 # run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh
+# run-all-depends: hooks/guard-review-in-flight.sh hooks/asdd-hook-gate.sh hooks/asdd-feature.mjs scripts/asdd/config.mjs
+# run-all-depends: scripts/review-evidence.py scripts/lib/stop-block*.sh scripts/lib/l4-declarations.tsv tests/lib/review-*.sh tests/lib/heredoc-strip*.sh
 
 set -euo pipefail
 
@@ -1233,6 +1235,15 @@ NESTED_DEFAULT_CASES="$SCRIPT_DIR/nested-default-cases.sh"
 NESTED_DEFAULT_BEFORE=$((PASS + FAIL))
 run_nested_default_cases
 [[ $((PASS + FAIL - NESTED_DEFAULT_BEFORE)) -ge 20 ]] || { bad 'nested-default assertion collection empty'; exit 1; }
+
+REVIEW_LANE_CASES="$SCRIPT_DIR/review-lane-cases.sh"
+[[ ! -L "$REVIEW_LANE_CASES" && -s "$REVIEW_LANE_CASES" && -r "$REVIEW_LANE_CASES" ]] || { bad 'review-lane cases missing/unreadable/empty'; exit 1; }
+# shellcheck source=review-lane-cases.sh
+. "$REVIEW_LANE_CASES"
+[[ "$(type -t run_review_lane_cases)" == function ]] || { bad 'review-lane function missing'; exit 1; }
+REVIEW_LANE_BEFORE=$((PASS + FAIL))
+run_review_lane_cases
+[[ $((PASS + FAIL - REVIEW_LANE_BEFORE)) -ge 6 ]] || { bad 'review-lane assertion collection empty'; exit 1; }
 
 echo "== 結果 =="
 echo "PASS: $PASS"

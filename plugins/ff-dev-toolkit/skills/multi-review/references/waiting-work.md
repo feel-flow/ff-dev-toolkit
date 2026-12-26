@@ -9,3 +9,4 @@
    - `FF_RUN_ALL_WAIT=1 bash <wt>/plugins/ff-dev-toolkit/tests/run-all.sh` で起動する（先行するゲート・`public-layout`・リリースが終わるまで自動待機し、同じマシンでの全件ゲート 1 本制限は守る）。
    - `guard-gate-in-flight` は worktree 単位でロックするため、全レビュー終端後は baseline 完了前でも元の作業ツリーで修正を進め、非 `.sh` 変更はそのまま commit できる。`.sh` を変更した fix 時の `/pre-commit-check` の `bash plugins/ff-dev-toolkit/tests/run-all/verify.sh` も、baseline の完走を待たずに回して commit できる（ランナーの自己検証はゲート間の排他へ参加しない）。baseline の赤はレビュー指摘と合わせて 1 つの fix commit に束ね、HEAD が動いたら最終ゲートは省かない。
    - 指摘 0 件かつ HEAD 不変で baseline が緑のときは、`BASELINE_GD="$(git -C <wt> rev-parse --absolute-git-dir)"` 配下の `"$BASELINE_GD/ff-dev-toolkit/gate-record"` を退避または `finish.sh precheck <PR> --gate-record <path>` へ渡してから、baseline 終了後に `git worktree remove`（必要なら `--force`）と一時ディレクトリ削除で片付ける。
+4. 外部 CLI のレビューを待つ間に、サブエージェントのレビューを始めてよい。始まるときに増えるレーンの記録は、レビュー中の変更に数えない（[ignore-paths.md](ignore-paths.md)）。逆の順では、外部 CLI の起動コマンドの書き方によって、レビュー中の編集を止めるフックが起動を止めることがある。止められたら、サブエージェントの終了を待ってから起動する。

@@ -2057,7 +2057,6 @@ MISS_PROBE_BASELINE=(
   mcp-dist-gate
   mcp-state-selftest
   mcp-typecheck
-  multi-agent-ignore-paths
   multi-agent-revision-guard
   multi-agent-skip-poisoned-cli
   no-hardcoded-model

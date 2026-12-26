@@ -579,6 +579,32 @@ class Evidence(HostDelegationCases, ContinueRoundCases, DismissalCases, unittest
         finally:
             shutil.rmtree(external)
 
+    def test_untracked_lane_records_are_clean(self):
+        # A subagent review that starts next to an external one writes these two (Issue `#3420`).
+        self.git('rm', '-q', '.gitignore')
+        self.git('commit', '-qm', 'stop ignoring the output directory')
+        shutil.rmtree(self.output)
+        self.output = self.external
+        self.file = self.output / 'start.json'
+        self.receipt = self.output / 'review-evidence.json'
+        lanes = Path('.review-results/.review-in-flight.d')
+        lanes.mkdir(parents=True)
+        Path('.review-results/.multi-agent-output-owner').write_text('owner')
+        self.call('begin', '--plan', 'codex-cli:code-review')
+        (lanes / 'a.lane').write_text('lane')
+        self.record()
+        self.call('verify', '--required', 'code-review')
+        for name in ('.multi-agent-output-owner.bak', 'other.md'):
+            other = Path('.review-results') / name
+            other.write_text('new')
+            self.call('verify', success=False)
+            other.unlink()
+        self.git('add', '-f', str(lanes / 'a.lane'))
+        self.git('commit', '-qm', 'tracked lane record')
+        self.record()
+        (lanes / 'a.lane').write_text('changed')
+        self.call('verify', success=False)
+
     def test_schema_and_archive_required(self):
         for schema in (None, 2):
             self.record()

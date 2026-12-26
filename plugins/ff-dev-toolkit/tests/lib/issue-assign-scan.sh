@@ -2289,8 +2289,9 @@ EOF
 ff_issue_assign_judge() {
   IA_STARTED=$SECONDS
   local cmd="$1" cwd="$2" code="" lex_rc=0 segs="" rest piece seg_rc=0 fn conn
+  # hook 側の早抜けと同じ条件（作業ツリーのパスの worktrees だけでは解析しない。Issue `#3421`）
   case "$cmd" in
-    *switch*|*checkout*|*worktree*) ;;
+    *switch*|*checkout*|*worktree[!s]*|*worktree) ;;
     *) printf 'allow\n'; return 0 ;;
   esac
   for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote ff_branch_issue_parse ff_bounded_within; do

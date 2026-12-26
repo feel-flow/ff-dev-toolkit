@@ -88,8 +88,10 @@ cwd="$(printf '%s' "$input" | jq -r 'if (.cwd | type) == "string" then .cwd else
 ff_drop_cr cmd
 [ "$rc" -eq 0 ] || exit 0
 [ -n "$cmd" ] || exit 0
+# 作業ツリーのパスに含まれる worktrees だけでは解析しない（副コマンドの worktree の直後に s は続かない。
+# Issue `#3421`）。${cmd//…/} の置換は bash 3.2 で長い入力が終わらないので、パターンだけで分ける。
 case "$cmd" in
-  *switch*|*checkout*|*worktree*) ;;
+  *switch*|*checkout*|*worktree[!s]*|*worktree) ;;
   *) exit 0 ;;
 esac
 

@@ -138,6 +138,14 @@ detect_base_branch() {
 # `git status --porcelain -- ':/' ':(exclude)b.txt'` を叩くと b.txt がそのまま出る）。
 # 効かないと orchestrator 自身の出力を数えてしまい、正常な実行が毎回「変化した」で
 # 落ちる — 静かに見逃すのではなく 100% 失敗する側へ倒れる。
+# サブエージェントのレビューが始まるたびに hook（guard-review-in-flight.sh）が既定の出力先へ書くもの:
+# レーンの記録と、置き場を初めて作るときの所有の印。出力先を外へ分けた実行では第 1 引数の除外が
+# 効かないので、並走させただけで結果が破棄される（Issue `#3420`）。review-evidence.py の LANE_RECORDS も
+# 同じ 2 つを持つ。
+REVIEW_LANE_RECORD_EXCLUDES=(
+  ':(exclude,glob,top).review-results/.review-in-flight.d/**'
+  ':(exclude,glob,top).review-results/.multi-agent-output-owner'
+)
 capture_repo_snapshot() {
   local exclude_rel="${1:-}"
   if [[ $# -gt 0 ]]; then shift; fi
@@ -175,7 +183,7 @@ capture_repo_snapshot() {
 
   # pathspec は必ず ':/'（リポジトリ全体）から始める。除外だけを渡すと git の解釈が
   # 版によって割れるうえ、意図も読み取りにくい。
-  local pathspec
+  local pathspec listing
   pathspec=(':/')
   if [[ -n "$exclude_rel" ]]; then
     # `literal` を必ず付ける。付けないと git はパターンとして解釈し、`--output-dir 'a*'`
@@ -187,6 +195,9 @@ capture_repo_snapshot() {
   if [[ $# -gt 0 ]]; then
     pathspec+=("$@")
   fi
+  # レーンの記録は、一覧を見る 2 つ（status / ls-files --others）からだけ外す。追跡ファイルを見る diff の
+  # 2 つには残すので、コミット済みの記録や、実行中に git add した記録の変更は今までどおり見える。
+  listing=("${pathspec[@]}" "${REVIEW_LANE_RECORD_EXCLUDES[@]}")
 
   # **`git status --porcelain` だけでは足りない。** 返るのは状態コードとパスであって
   # 内容ではないので、実行前から変更済みのファイル（` M path`）を実行中にさらに
@@ -212,7 +223,7 @@ capture_repo_snapshot() {
   #   - 実行中に起きて実行前の状態へ戻された変化（前後比較の原理的な限界）
   #   - 内容を取れない untracked エントリ（symlink・読めないファイル）の中身
   #
-  # 除外は 4 つの問い合わせすべてに同じものを効かせる。片方だけに効かせると、
+  # 除外は、上のレーンの記録を除いて 4 つの問い合わせすべてに同じものを効かせる。片方だけに効かせると、
   # 「同じリポジトリを 2 つの物差しで測る」形になり、この機構が防ごうとしている
   # 食い違いを自分で作る。除外先がソースを含む場合（`--output-dir src` 等）に監視が
   # 消える問題は、ここではなく**入口で弾く**ことで解いている（orchestrator 側の
@@ -221,7 +232,7 @@ capture_repo_snapshot() {
   # 除外を diff に効かせても実コードの変更が漏れることはない。
   worktree="$(
     cd "$root" || exit 1
-    git status --porcelain -- "${pathspec[@]}" || exit 1
+    git status --porcelain -- "${listing[@]}" || exit 1
     # unborn（コミットが 1 つも無い）で失敗するのは **git diff HEAD だけ**（rc=128）。
     # --cached は空ツリー相手に成立するので回す — git add は最初の commit より前から
     # 効くので、初回コミット前でも index には内容が入りうる。両方まとめて飛ばすと、
@@ -246,7 +257,7 @@ capture_repo_snapshot() {
     #
     # パスに改行を含む場合も同じ理由で内容対象から外す（--stdin-paths は 1 行 1 パス
     # なので分割が壊れる）。存在自体は status 側に出るので、監視から消えるわけではない。
-    git ls-files --others --exclude-standard -z -- "${pathspec[@]}" \
+    git ls-files --others --exclude-standard -z -- "${listing[@]}" \
       | while IFS= read -r -d '' untracked_path; do
           # 改行を含むパスは内容の対象から外す。case のパターンへ改行を持つ
           # コマンド置換を書くと、構文検査は通るのに実行時に落ちる（実測）ので
