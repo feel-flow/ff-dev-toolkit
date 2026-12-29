@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# multi-agent.sh の構成ファイル: 失敗・スキップしたタスクの再実行の案内。
+# multi-agent.sh の構成ファイル: 失敗・スキップしたタスクの再実行と、主担当ホストの食い違いの案内。
 #
 # scripts/multi-agent.sh が開始時に 1 回だけ source する（直接実行しない）。読み込む順・
 # 読めないときの停止・--resume の入力 identity への算入は multi-agent.sh の
@@ -9,6 +9,76 @@
 # 末尾の _ma_part_loaded の行は読み込み完了の印（途中で切れたファイルを読み込み部が
 # 見分ける）。bash 3.2 互換。分割の判断は ADR-075。
 # pipefail-inherited: multi-agent.sh が set -euo pipefail の下で source する
+
+# ── 主担当ホストと外部 CLI の主レーンの食い違い（Issue `#3427`）──
+#
+# このセッションの主担当ホスト（判定できなければ空）。印と読み方は review-route.sh の
+# 主担当判定と同じで、2 つ以上立つ回は入れ子の向きが分からないので空にする。印は子プロセスへ
+# 継承されるので表示の判定にだけ使い、プラン・終了コードは変えない。
+review_session_host() {
+  local marks=0 host=""
+  if [[ "${CLAUDECODE:-}" == "1" ]]; then host="claude-code"; marks=$((marks + 1)); fi
+  if [[ -n "${CODEX_THREAD_ID:-}" ]]; then host="codex-cli"; marks=$((marks + 1)); fi
+  if [[ -n "${GROK_AGENT:-}" ]]; then host="grok-cli"; marks=$((marks + 1)); fi
+  if [[ "${ANTIGRAVITY_AGENT:-}" == "1" ]]; then host="antigravity-cli"; marks=$((marks + 1)); fi
+  [[ "$marks" -eq 1 ]] || return 0
+  printf '%s\n' "$host"
+}
+
+# 委譲なしの `--route full` で主レーンがホストと違う回だけ、そのホスト名を返す（他は空）。
+# full は変更規模の経路なのに、主が claude-code に固定されているため、他ホストでは主担当が
+# 入れ替わったように見える。次の回は対象外:
+#   - 明示の委譲 … 主の観点をホスト自身が実行する
+#   - fast … 親の直読を含む経路で、主担当は入れ替わらない
+#   - --route なし / none … レーンを利用者が選んでいる（追加レビュー 1 本もここ）
+displaced_native_host() {
+  [[ "${WRAPPER_ROUTE:-direct}" == "full" && "$DELEGATE_TO_HOST" != "true" ]] || return 0
+  local host
+  host="$(review_session_host)"
+  [[ -n "$host" && "$host" != "$REVIEW_MAIN" ]] || return 0
+  printf '%s\n' "$host"
+}
+
+# 実際の主・副、ネイティブ未実施、推奨手順を stderr へ出す。計画を組めなかった回（主レーンの CLI が
+# 無い・除外された、使える CLI が 1 本も無い）にも呼ばれるので、EXECUTION_PLAN は空でありうる。
+show_native_review_gap() {
+  local host cli entry sub="" extra=""
+  host="$(displaced_native_host)"
+  [[ -n "$host" ]] || return 0
+  while IFS= read -r entry; do
+    cli="${entry%%:*}"
+    [[ -n "$cli" && "$cli" != "$REVIEW_MAIN" ]] || continue
+    list_contains "$sub" "$cli" || sub="${sub:+${sub} }${cli}"
+  done <<< "$EXECUTION_PLAN"
+  # 候補から外す: ホスト自身と、従量課金の CLI（review の既定構成と同じく、利用者が名指しした回だけ
+  # 使う。他ホストからの起動を拒否する antigravity-cli もこの段なので、ここで外れる）
+  for cli in $AVAILABLE_CLIS; do
+    [[ "$cli" != "$host" && "$(get_cli_cost_tier "$cli")" != "metered" ]] || continue
+    extra="${extra:+${extra} }${cli}"
+  done
+
+  echo "" >&2
+  if [[ -n "$EXECUTION_PLAN" ]]; then
+    echo "   ⚠️  主担当の食い違い: このホストは ${host} ですが、計画の主は ${REVIEW_MAIN}、副は ${sub:-なし} です。" >&2
+  else
+    echo "   ⚠️  主担当の食い違い: このホストは ${host} ですが、--route full の主は ${REVIEW_MAIN} で、計画を組めませんでした。" >&2
+  fi
+  echo "       ネイティブレビュー: 未実施。このコマンドは外部 CLI だけを動かすので、完走しても ${host} のネイティブレビュー完了とは扱わない。" >&2
+  echo "       full は変更規模の経路で、主担当を ${REVIEW_MAIN} へ切り替える指示ではない。" >&2
+  echo "       推奨（${host} を主担当のままにする）:" >&2
+  echo "         1. このホストの読み取り専用サブエージェントで全観点をレビューする（self-review.md「主担当ホストのネイティブセルフレビュー」）" >&2
+  if [[ -n "$extra" ]]; then
+    echo "         2. 追加レビューが有効なら、別 CLI を 1 本だけ足す（候補: ${extra}）" >&2
+    echo "            --mode cross-model --cli <候補の 1 つ> --perspective comprehensive-review --output-dir <.review-results/ の外>" >&2
+    echo "            --print-reviewers で lane_precheck が unavailable の CLI は除く（unknown は起動するまで分からない）" >&2
+  else
+    echo "         2. 別 CLI の追加は省く（既定の候補になる別 CLI が無い）" >&2
+  fi
+  # 除外は委譲より先に効くので、ホスト自身を外している回は委譲しても止まる。案内しない
+  if ! cli_excluded "$host"; then
+    echo "       外部 CLI の計画のまま主の観点をこのホストへ渡すなら: --route full --delegate-to-host=${host}" >&2
+  fi
+}
 
 # ── Retry Advice For Failed Tasks ──
 # A failed task is never re-dispatched to another CLI (see "Fallback semantics"

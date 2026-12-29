@@ -17,6 +17,7 @@
 # 空振り検出（Issue `#3012`）: `should_inherit_continued_review_plan` の無効化変異は 19 件失敗、`exhausted)` 理由設定の削除変異は 2 件失敗、`run_continue_review_cases` の改名変異は関数不在で途中中断（rc=1）。`mutation-harness.sh` の無変異対照は全 205 件 pass（2026-11-26 macOS、実測）。
 # 空振り検出: owners 出力の行末正規化が無いと、CRLF の引き継ぎが rc=2 で 1 件赤（macOS、実測）。
 # 空振り検出: --probe-sandbox の read-only スロットから eval_readonly_prelaunch を外し run_sandbox_probe へ戻す変異で write-granted 2 件と grants-unknown 2 件の計 4 件が赤（218/4、rc=1）、probe_cli_sandbox の cd REPO_ROOT を外す変異でサブディレクトリ起動 1 件が赤（222/1、rc=1、2026-11-30 macOS 隔離コピー実測。無変異対照 223/0）。
+# 空振り検出（Issue `#3427`）: 主担当の食い違いの案内を常に黙らせる変異は 8 件、`--route full` の限定を外す変異は 4 件、従量課金の CLI を候補から外す条件を消す変異は 3 件、ホスト自身が除外されていても委譲を案内する変異は 2 件が赤。主がホストと一致する回・印が 2 つの回・明示委譲の回の除外を外す各変異、副を実計画でなく設定から書く変異、計画を組めない 3 か所（主が無い・CLI が 1 本も無い・全部除外）の呼び出しを消す各変異、ホストの印で計画を変える変異は各 1 件が赤。出さない経路の集合と計画を組めない環境の集合は、空にすると件数照合が各 1 件赤。無変異対照は該当節 23 件とも緑（2026-12-28 Linux、該当節だけの写しで実測）。
 #
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 #
@@ -1798,6 +1799,153 @@ if (
   ok "--route full は利用者設定の主・副・cross_review=off に依らず同じ 5 レーン"
 else
   bad "--route full が利用者設定で 5 レーンから外れた: [$(plan_lane_pairs "$ROUTE_FULL_USER_LOG")]"
+fi
+
+# 主担当ホストと --route full の主レーンの食い違い（Issue `#3427`）。full は変更規模の経路だが、委譲なしの
+# 主は claude-code に固定なので、ほかのホストでは主担当が入れ替わる。案内は出すが、実計画と終了コードは
+# 変えない。出す回（主がホストと違う full）と出さない回を同じ針で対にする — 片側だけだと、常に出す・
+# 常に黙る実装のどちらかが緑で通る。run_isolated はホストの印を落とすので、印は引数で明示する
+HOST_GAP_NEEDLE='主担当の食い違い: このホストは '
+run_host_route() { # $1: output, $2: PATH, $3: ホストの印（NAME=値 を空白区切り。無しは空）, $4..: multi-review args
+  local output="$1" path="$2" marks="$3"
+  shift 3
+  (
+    cd "$REPO"
+    # shellcheck disable=SC2086 # 印は空白区切りの NAME=値 の並びとして渡す
+    run_isolated PATH="$path" FF_REVIEW_ROUND_LIMIT=0 $marks bash "$MULTI_REVIEW" --base develop --dry-run "$@"
+  ) >"$output" 2>&1
+}
+host_gap_missing() { # $1: log, $2..: 必要な文 → 無い文を並べる（すべて在れば空）
+  local log="$1" needle out=""
+  shift
+  for needle in "$@"; do
+    grep -qF -- "$needle" "$log" || out="${out} [${needle}]"
+  done
+  printf '%s' "$out"
+}
+HOST_GAP_LOG="$TMP/host-gap.log"
+HOST_GAP_CASES=0
+# 出す回: 主が claude-code の full を、ほかの 3 ホストから委譲なしで起動する
+for host_case in 'codex-cli|CODEX_THREAD_ID=t-1|claude-code grok-cli' 'grok-cli|GROK_AGENT=1|claude-code codex-cli' \
+  'antigravity-cli|ANTIGRAVITY_AGENT=1|claude-code codex-cli grok-cli'; do
+  IFS='|' read -r gap_host gap_mark gap_extra <<< "$host_case"
+  HOST_GAP_CASES=$((HOST_GAP_CASES + 1))
+  gap_rc=0
+  run_host_route "$HOST_GAP_LOG" "$STUB:$PATH" "$gap_mark" --route full || gap_rc=$?
+  gap_missing="$(host_gap_missing "$HOST_GAP_LOG" \
+    "${HOST_GAP_NEEDLE}${gap_host} ですが、計画の主は claude-code、副は codex-cli です。" \
+    'ネイティブレビュー: 未実施。' "完走しても ${gap_host} のネイティブレビュー完了とは扱わない" \
+    '主担当を claude-code へ切り替える指示ではない' "（候補: ${gap_extra}）" \
+    '--mode cross-model --cli <候補の 1 つ> --perspective comprehensive-review --output-dir' \
+    '--print-reviewers で lane_precheck が unavailable の CLI は除く（unknown は起動するまで分からない）' \
+    "--route full --delegate-to-host=${gap_host}")"
+  if [ "$gap_rc" -eq 0 ] && [ -z "$gap_missing" ] && [ "$(plan_lane_pairs "$HOST_GAP_LOG")" = "$ROUTE_FULL_WANT" ]; then
+    ok "${gap_host} ホストの委譲なし full は、実計画を変えずに主副・ネイティブ未実施・推奨手順を出す"
+  else
+    bad "${gap_host} ホストの full の案内が足りない: rc=${gap_rc} plan=[$(plan_lane_pairs "$HOST_GAP_LOG")] 不足:${gap_missing}"
+  fi
+done
+# cross_review=off でも明示起動は従来の計画のまま。追加 1 本は「有効なら」の条件付きで示す
+gap_rc=0
+run_host_route "$HOST_GAP_LOG" "$STUB:$PATH" 'CODEX_THREAD_ID=t-1 MULTI_AGENT_CROSS_REVIEW=off' --route full || gap_rc=$?
+gap_missing="$(host_gap_missing "$HOST_GAP_LOG" "${HOST_GAP_NEEDLE}codex-cli" '追加レビューが有効なら、別 CLI を 1 本だけ足す')"
+if [ "$gap_rc" -eq 0 ] && [ -z "$gap_missing" ] && [ "$(plan_lane_pairs "$HOST_GAP_LOG")" = "$ROUTE_FULL_WANT" ]; then
+  ok "cross_review=off の full も計画は従来どおりで、追加 1 本は有効な回だけの手順として示す"
+else
+  bad "cross_review=off の full: rc=${gap_rc} plan=[$(plan_lane_pairs "$HOST_GAP_LOG")] 不足:${gap_missing}"
+fi
+# 副が落ちた回は、指定した組ではなく実計画の副を書く
+mkdir -p "$REPO/.claude"
+sed 's/^#exclude_clis: .*/exclude_clis: "codex-cli"/' "$PLUGIN_ROOT/scripts/agent-config.yaml" > "$REPO/.claude/agent-config.yaml"
+gap_rc=0
+run_host_route "$HOST_GAP_LOG" "$STUB:$PATH" 'CODEX_THREAD_ID=t-1' --route full || gap_rc=$?
+rm -rf "$REPO/.claude"
+gap_missing="$(host_gap_missing "$HOST_GAP_LOG" "${HOST_GAP_NEEDLE}codex-cli ですが、計画の主は claude-code、副は なし です。")"
+if [ "$gap_rc" -eq 0 ] && [ -z "$gap_missing" ] && [ "$(plan_lanes "$HOST_GAP_LOG")" = "claude-code" ] \
+  && ! grep -qF -- '--delegate-to-host=codex-cli' "$HOST_GAP_LOG"; then
+  ok "副（ホスト自身）が除外で落ちた回は、案内の副も「なし」になり、除外で止まる委譲を案内しない"
+else
+  bad "副が落ちた回の案内が実計画と違う: rc=${gap_rc} lanes=[$(plan_lanes "$HOST_GAP_LOG")] 不足:${gap_missing}"
+fi
+# 計画を組めない環境: 従来どおり exit 1 だが、CLI の導入や除外の見直しだけを次の一手にしない。
+# ホスト自身を除外している回は、委譲しても除外で止まるので、委譲のコマンドは案内しない
+#   名前|PATH の先頭|exclude_clis|止まった理由の文|委譲の案内（yes / no）
+# 除外は設定で渡す（--route full と --exclude-cli は併用できない）。絞った PATH には設定を読む yq だけを足す。
+# yq が無い環境は除外が効かず、止まった理由の照合が赤になる
+CODEX_ONLY="$TMP/codex-only-bin"
+NO_CLI="$TMP/no-cli-bin"
+mkdir -p "$CODEX_ONLY" "$NO_CLI"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 99' > "$CODEX_ONLY/codex"
+chmod +x "$CODEX_ONLY/codex"
+if GAP_YQ="$(command -v yq)" && [ -x "$GAP_YQ" ]; then
+  ln -s "$GAP_YQ" "$CODEX_ONLY/yq"
+fi
+NO_PLAN_CASES=0
+while IFS='|' read -r gap_name gap_bin gap_exclude gap_reason gap_delegate; do
+  [ -n "$gap_name" ] || continue
+  NO_PLAN_CASES=$((NO_PLAN_CASES + 1))
+  if [ -n "$gap_exclude" ]; then
+    mkdir -p "$REPO/.claude"
+    sed "s/^#exclude_clis: .*/exclude_clis: \"${gap_exclude}\"/" "$PLUGIN_ROOT/scripts/agent-config.yaml" > "$REPO/.claude/agent-config.yaml"
+  fi
+  gap_rc=0
+  run_host_route "$HOST_GAP_LOG" "$gap_bin:/usr/bin:/bin" 'CODEX_THREAD_ID=t-1' --route full || gap_rc=$?
+  rm -rf "$REPO/.claude"
+  gap_missing="$(host_gap_missing "$HOST_GAP_LOG" "$gap_reason" \
+    "${HOST_GAP_NEEDLE}codex-cli ですが、--route full の主は claude-code で、計画を組めませんでした。" \
+    'ネイティブレビュー: 未実施。' '別 CLI の追加は省く')"
+  gap_got=no
+  ! grep -qF -- '--delegate-to-host=codex-cli' "$HOST_GAP_LOG" || gap_got=yes
+  if [ "$gap_rc" -eq 1 ] && [ -z "$gap_missing" ] && [ "$gap_got" = "$gap_delegate" ] && ! grep -qF -- '--mode cross-model' "$HOST_GAP_LOG"; then
+    ok "計画を組めない Codex ホストの full（${gap_name}）は exit 1 のまま、ネイティブで進める手順を示す"
+  else
+    bad "計画を組めない Codex ホストの full（${gap_name}）: rc=${gap_rc} 委譲の案内=${gap_got} 不足:${gap_missing}"
+  fi
+done <<NO_PLAN
+別 CLI が無い|${CODEX_ONLY}||main reviewer 'claude-code' is not installed|yes
+AI CLI が 1 本も無い|${NO_CLI}||No AI CLIs are installed|yes
+導入済みの CLI を全部除外|${CODEX_ONLY}|codex-cli|every installed CLI was excluded|no
+NO_PLAN
+if [ "$NO_PLAN_CASES" -eq 3 ]; then
+  ok "計画を組めない環境 3 件をすべて回した"
+else
+  bad "計画を組めない環境が 3 件ではない（空の集合を緑にしない）: ${NO_PLAN_CASES}"
+fi
+# 出さない回: 主担当が入れ替わらない・レーンを利用者が選んだ・ホストを判定できない
+#   名前|ホストの印|実計画（CLI:観点を整列。- はホストの印だけを外した回と同じ計画）|引数
+while IFS='|' read -r gap_name gap_mark gap_want gap_args; do
+  [ -n "$gap_name" ] || continue
+  HOST_GAP_CASES=$((HOST_GAP_CASES + 1))
+  gap_rc=0
+  if [ "$gap_want" = - ]; then
+    # shellcheck disable=SC2086 # 引数は空白区切りの並びとして渡す
+    run_host_route "$HOST_GAP_LOG" "$STUB:$PATH" "${gap_mark#CODEX_THREAD_ID=t-1}" $gap_args || gap_rc=$?
+    gap_want="$(plan_lane_pairs "$HOST_GAP_LOG")"
+  fi
+  # shellcheck disable=SC2086 # 同上
+  run_host_route "$HOST_GAP_LOG" "$STUB:$PATH" "$gap_mark" $gap_args || gap_rc=$?
+  gap_plan="$(plan_lane_pairs "$HOST_GAP_LOG")"
+  if [ "$gap_rc" -eq 0 ] && [ -n "$gap_plan" ] && [ "$gap_plan" = "$gap_want" ] \
+    && ! grep -qF -- "$HOST_GAP_NEEDLE" "$HOST_GAP_LOG" && ! grep -qF 'ネイティブレビュー: 未実施' "$HOST_GAP_LOG"; then
+    ok "食い違いの案内を出さない: ${gap_name}"
+  else
+    bad "食い違いの案内が出る回・計画が違う: ${gap_name}: rc=${gap_rc} plan=[${gap_plan}]"
+  fi
+done <<GAP_CASES
+Claude Code ホストの full（主がホストと一致）|CLAUDECODE=1|${ROUTE_FULL_WANT}|--route full
+ホストの印が無い full||${ROUTE_FULL_WANT}|--route full
+ホストの印が 2 つの full（入れ子の向きが分からない）|CLAUDECODE=1 CODEX_THREAD_ID=t-1|${ROUTE_FULL_WANT}|--route full
+Codex ホストの明示委譲（主 codex-cli・副 claude-code）|CODEX_THREAD_ID=t-1|claude-code:comprehensive-review codex-cli:code-review codex-cli:comment-analysis codex-cli:error-handler-hunt codex-cli:test-analysis|--route full --delegate-to-host=codex-cli
+Codex ホストの委譲フラグだけ（レーン名は claude-code のまま、実行はホスト）|CODEX_THREAD_ID=t-1|${ROUTE_FULL_WANT}|--route full --delegate-to-host
+Codex ホストで主を利用者が選んだ pair（--route なし）|CODEX_THREAD_ID=t-1 MULTI_AGENT_REVIEW_MAIN=claude-code MULTI_AGENT_REVIEW_SUB=codex-cli|-|--mode pair
+Codex 主担当の追加 1 本（Claude Code の総合レビュー）|CODEX_THREAD_ID=t-1|claude-code:comprehensive-review|--mode cross-model --cli claude-code --perspective comprehensive-review
+Codex ホストの外部 CLI 明示（--route none）|CODEX_THREAD_ID=t-1|-|--route none --cli claude-code --cli codex-cli
+Codex ホストの fast（親の直読を含む経路）|CODEX_THREAD_ID=t-1|codex-cli:comprehensive-review|--route fast
+GAP_CASES
+if [ "$HOST_GAP_CASES" -eq 12 ]; then
+  ok "食い違いの案内のケースは 12 件（出す 3 ホスト + 出さない 9 経路）すべてを回した"
+else
+  bad "食い違いの案内のケースが 12 件ではない（空の集合を緑にしない）: ${HOST_GAP_CASES}"
 fi
 ROUTE_CONFLICT_RC=0
 run_route "$TMP/route-conflict.log" --route fast --cli claude-code || ROUTE_CONFLICT_RC=$?

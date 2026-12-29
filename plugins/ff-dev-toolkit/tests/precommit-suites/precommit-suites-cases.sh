@@ -244,9 +244,9 @@ EOF
   # 否定だけで緑にしないよう、同じ回に C の 3 行と件数（run 3）を要求する
   ps_reset
   r="$(ps_new shell-outside-boundary)"
-  mkdir -p "$r/plugins/ff-dev-toolkit-x" "$r/plugins/feelflow-design-guidelines/scripts" "$r/oss/ff-dev-toolkit" "$r/scripts" \
+  mkdir -p "$r/plugins/ff-dev-toolkit-x" "$r/plugins/other-plugin/scripts" "$r/oss/ff-dev-toolkit" "$r/scripts" \
     "$r/x/plugins/ff-dev-toolkit"
-  for k in plugins/ff-dev-toolkit-x/a.sh plugins/feelflow-design-guidelines/scripts/a.sh oss/ff-dev-toolkit/a.sh scripts/a.sh outside.sh \
+  for k in plugins/ff-dev-toolkit-x/a.sh plugins/other-plugin/scripts/a.sh oss/ff-dev-toolkit/a.sh scripts/a.sh outside.sh \
     x/plugins/ff-dev-toolkit/a.sh; do
     printf '#!/usr/bin/env bash\necho outside\n' >"$r/$k"
   done

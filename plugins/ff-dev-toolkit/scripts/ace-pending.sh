@@ -246,8 +246,18 @@ else
   fi
 fi
 
+# 排他のフォルダを作る。自分が作れた回だけ rc 0。外部の mkdir の rc は排他に使えない: uutils coreutils（Ubuntu 26.04 の
+# 既定）の mkdir は、別のプロセスが先に作った競合でも rc 0 で終わることがある（0.10.0 で実測。Issue `#3438`）。
+# perl が無い・起動できない環境では mkdir を使う（GNU / BSD の mkdir は排他になる。uutils が既定の Ubuntu には perl が
+# 必ず入る）。17 は「perl は動いたが作れなかった」の印で、perl 自身の失敗（126・127・1・2 など）と分ける
+lock_mkdir() { # <フォルダ>
+  local rc=0
+  perl -e 'mkdir $ARGV[0] or exit 17' -- "$1" || rc=$?
+  case "$rc" in 0 | 17) return "$rc" ;; esac
+  mkdir -- "$1"
+}
 lock="$pending.lock"; scratch=""
-mkdir -- "$lock" 2>/dev/null || die 2 '別の候補更新が進行中か、配置先へ書けません'
+lock_mkdir "$lock" 2>/dev/null || die 2 '別の候補更新が進行中か、配置先へ書けません'
 cleanup() { [ -z "$scratch" ] || rm -rf -- "$scratch"; rmdir -- "$lock"; }
 trap cleanup EXIT
 trap 'exit 2' HUP INT TERM

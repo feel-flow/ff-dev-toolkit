@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { KnowledgeReadBoundary, KNOWLEDGE_READ_MAX_BYTES, inspectDarwinReadAcl, inspectWindowsReadAcl, knowledgeReaderForSelection, windowsAclEnvironment } from "./knowledge-read-boundary.js";
 import { main as categoryMain } from "./check-category-size";
 import { main as entryMain, parseAllowlist } from "./check-entry-format";
@@ -240,5 +241,28 @@ describe("ACL capability evidence", () => {
     const body = source.slice(source.indexOf("function windowsReadAcl("), source.indexOf("export function knowledgeProjectRoot("));
     expect(body).toContain("execFileSync(program,");
     expect(body).toContain("env: windowsAclEnvironment(process.env),");
+  });
+});
+
+// Windows searches the working folder before PATH, so a git.exe or gh.exe in the target repository would run instead.
+describe('programs in the working folder', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url)), windows = process.platform === 'win32';
+  const launchers = fs.readdirSync(here).filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') &&
+    fs.readFileSync(path.join(here, name), 'utf8').includes('node:child_process'));
+  it('finds every script that starts programs', () => {
+    expect(launchers).toEqual(expect.arrayContaining(['ace-live-references.ts', 'ace-reuse-report.ts',
+      'check-archive-verbatim.ts', 'check-domain-distillation.ts', 'knowledge-read-boundary.ts']));
+  });
+  it.each(launchers)('%s never starts them by bare name', async name => {
+    const f = fixture();
+    if (windows) fs.copyFileSync(path.join(process.env.SystemRoot!, 'System32', 'whoami.exe'), path.join(f.project, 'ff-planted-probe.exe'));
+    const probe = (): string => (spawnSync('ff-planted-probe', { cwd: f.project }).error as NodeJS.ErrnoException | undefined)?.code ?? 'ran';
+    // Agent terminals may already set the variable, which would hide the defect.
+    vi.stubEnv('NoDefaultCurrentDirectoryInExePath', undefined);
+    expect(probe()).toBe(windows ? 'ran' : 'ENOENT');
+    vi.resetModules();
+    await import(/* @vite-ignore */ `./${name}`);
+    expect([process.env.NoDefaultCurrentDirectoryInExePath, probe()]).toEqual(['1', 'ENOENT']);
+    expect(spawnSync('git', ['--version'], { cwd: f.project }).status).toBe(0);
   });
 });

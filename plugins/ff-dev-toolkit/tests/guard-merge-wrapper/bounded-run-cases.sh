@@ -8,7 +8,8 @@
 #     （コマンドだけが SIGTERM で終わり、子が標準出力を握ったまま残る形でも同じ）
 #   3 上限より前に終わったコマンドを時間切れと数えない（自分で SIGKILL を受けた回・rc 124）。コマンドが子を残して
 #     終わった回も、子を待たずに戻る。待つ側が TERM で止められた回も、コマンドを残さない
-#   4 perl が無く timeout / gtimeout だけがある環境でも、1 と 2 が同じになる
+#   4 perl が無く GNU 版の timeout だけがある環境でも、1 と 2 が同じになる。GNU 版でない timeout（uutils など）は
+#     プロセスグループを止めないので選ばず、GNU 版が別の名前（gnutimeout / gtimeout）で在ればそちらを使う
 #   5 上限を掛ける手段が 1 つも無い環境と、この部品が無い配置では、フックが gh / git の照会を起動せず、
 #     確かめていないことを通知する（通知を出さない契約の 2 本は、照会を起動しないことだけを見る）
 #   6 続けて起動する形（ff_bounded_within）は、1 回の上限を全体の残りで切り詰め、残りが無ければ起動しない
@@ -35,6 +36,9 @@ br_common() { # <経路の名前> <PATH>
     'cat; printf "|%s|%s|%s" "$1" "$2" "$BR_ENV"; echo err >&2; exit 3' 2>"$br/err")" || rc=$?
   br_check "$1: 標準入力・引数・環境変数・標準出力がそのまま" 'in|a b|*|e' "$out"
   br_check "$1: 標準エラーと終了コードがそのまま" 'err:3' "$(cat "$br/err"):$rc"
+  # shellcheck disable=SC2016 # 新しい bash が展開する
+  br_check "$1: 呼び出し側が export した変数は、名前によらず値が変わらない" 123456 "$(rc=1 tool=2 limit=3 ended=4 name=5 left=6 \
+    br_run "$2" 'ff_bounded_within "$SECONDS" 9 5 bash -c "$1"' 'echo "$rc$tool$limit$ended$name$left"')"
   rc=0; br_run "$2" 'ff_run_bounded 5 true' || rc=$?; br_check "$1: 成功は rc 0" 0 "$rc"
   rc=0; br_run "$2" 'ff_run_bounded 5 ff-no-such-command' 2>/dev/null || rc=$?; br_check "$1: 無いコマンドは rc 127" 127 "$rc"
   # shellcheck disable=SC2016 # 新しい bash が展開する
@@ -85,13 +89,50 @@ else
   br_check "perl: 待つ側が TERM で止められてもコマンドもその子も残らない" 0 "$gone"
 fi
 
-br_no_perl=""
-if ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
-  echo '  ○ skip: bounded-run（timeout / gtimeout 不在のため時間切れ境界は未検証）'
+br_no_perl="" br_gnu=""
+for br_name in gnutimeout timeout gtimeout; do
+  case "$("$br_name" --version 2>/dev/null)" in *'GNU coreutils'*) br_gnu="$(command -v "$br_name")"; break ;; esac
+done
+if [ -z "$br_gnu" ]; then
+  echo '  ○ skip: bounded-run（GNU 版の timeout が無いため、perl が無い環境の時間切れ境界は未検証）'
 elif br_no_perl="$(ff_path_without "$br/no-perl" perl)"; then
   br_common timeout "$br_no_perl"
+  mkdir -p "$br/broken-perl"; printf '%s\n' '#!/bin/sh' 'exit 126' > "$br/broken-perl/perl"; chmod +x "$br/broken-perl/perl"
+  # shellcheck disable=SC2016 # 新しい bash が展開する
+  br_check "perl が在っても起動できない環境では、GNU 版の timeout で起動する" 'started:0' \
+    "$(br_run "$br/broken-perl:$PATH" 'rc=0; ff_run_bounded 5 printf started || rc=$?; echo ":$rc"')"
 else
   bad "bounded-run: perl を外した PATH を作れない"
+fi
+
+# GNU 版でない timeout の代役（uutils 0.10.0 で実測した形: 版の表示に GNU が無く、上限を過ぎると直接の子だけを
+# 止めて rc 124 で終わる）。起動されたら記録を残す
+if br_other="$(ff_path_without "$br/other-timeout" perl timeout gtimeout gnutimeout)"; then
+  # shellcheck disable=SC2016 # 代役の中で展開する
+  printf '%s\n' '#!/bin/bash' '[ "$1" != --version ] || { echo "timeout (uutils coreutils) 0.10.0"; exit 0; }' \
+    'echo used >> "$BR_OTHER_USED"' 'shift 2; limit="$1"; shift' '"$@" & pid=$!' \
+    '( sleep "$limit"; kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 & wait "$pid"; rc=$?' \
+    '[ "$rc" -ne 137 ] || rc=124; exit "$rc"' > "$br_other/timeout"
+  chmod +x "$br_other/timeout"
+  # 代役が起動できないと、下の試験は GNU 版かを見ない実装でも緑になる
+  case "$(PATH="$br_other" timeout --version 2>/dev/null)" in uutils* | *'(uutils'*) ;; *) bad "bounded-run: GNU 版でない timeout の代役が動かない" ;; esac
+  export BR_OTHER_USED="$br/other.used"
+  : > "$BR_OTHER_USED"
+  # shellcheck disable=SC2016 # 新しい bash が展開する
+  br_check 'GNU 版でない timeout しか無い回は、コマンドを起動せずに rc 127' 'rc=127' \
+    "$(br_run "$br_other" 'rc=0; ff_run_bounded 2 echo started || rc=$?; echo "rc=$rc"' 2>/dev/null)"
+  if [ -n "$br_gnu" ]; then
+    for br_name in gnutimeout gtimeout; do
+      ln -s "$br_gnu" "$br_other/$br_name"
+      # shellcheck disable=SC2016 # 新しい bash が展開する
+      br_check "GNU 版でない timeout があっても、GNU 版の ${br_name} で止める" 'rc=142' \
+        "$(br_run "$br_other" 'rc=0; ff_run_bounded 1 sleep 5 || rc=$?; echo "rc=$rc"' 2>/dev/null)"
+      rm -f "$br_other/$br_name"
+    done
+  fi
+  br_check 'GNU 版でない timeout は一度も使わない' '' "$(cat "$BR_OTHER_USED")"
+else
+  bad "bounded-run: timeout を外した PATH を作れない"
 fi
 
 # 5: gh / git の代役は、起動されたことだけを記録する
@@ -153,7 +194,7 @@ EOF
 br_starts 対照 "$PATH"
 [ -z "$br_no_perl" ] || br_starts 'perl なし・timeout あり' "$br_no_perl"
 
-if br_path="$(ff_path_without "$br/no-bounder" perl timeout gtimeout)"; then
+if br_path="$(ff_path_without "$br/no-bounder" perl timeout gtimeout gnutimeout)"; then
   br_hooks 手段なし "$ROOT" "$br_path" '時間の上限を掛ける手段' '時間の上限を掛ける手段' '未確認' '時間の上限を掛ける手段' '担当者照会を完了できない'
 else
   bad "bounded-run: 上限を掛ける手段を外した PATH を作れない"

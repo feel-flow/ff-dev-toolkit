@@ -158,6 +158,9 @@ Bash 専用の19実体は `hooks/run-bash-hooks.sh` が同一イベント内で�
 | `scripts/.ff-dev-toolkit-root` | `scripts/setup-multi-agent.sh` が配置する | シムがオーケストレータを解決するためのサイドカー（Git 管理しない） |
 | `.claude/agent-config.yaml` | **利用者が任意で置く**（`scripts/setup-multi-agent.sh` はファイルを置かない。既定のままなら不要で、変えたいキーがあるときだけそのキーを書いた最小のファイルを置くよう案内する） | レビュー担当・CLI 構成のプロジェクト上書き。在れば同梱の既定より優先して読まれる |
 | `AGENTS.md` | `init-docs` / `init-agents-md` / `asdd-init` が生成する | 全AIエージェント共通のプロジェクト入口。`validate-docs` / `workflow-doctor` / `hooks/check-agents-md.sh` が参照する |
+| `.claude/settings.json` | `asdd-init` が無ければ作り、在れば `permissions` の足りない規則だけを足す | Claude Code の権限の初期設定（読ませない規則・人の承認を求める規則） |
+| `.codex/config.toml` | `asdd-init` が無いときだけ作る（在れば変えずに案を示す） | Codex CLI の権限の初期設定（読ませない場所・承認の求め方） |
+| `.codex/rules/asdd.rules` | `asdd-init` が作り、足りない規則だけを足す | Codex CLI で人の承認を求めるコマンドの規則 |
 | `docs/MASTER.md` | `init-docs` / `asdd-init` が生成する | 仕様文書の入口。`validate-docs` が名前で参照する |
 | `docs/01-context/PROJECT.md` | 同上 | コア文書 |
 | `docs/02-design/ARCHITECTURE.md` | 同上 | コア文書 |

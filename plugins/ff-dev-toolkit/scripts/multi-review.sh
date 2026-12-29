@@ -25,6 +25,9 @@
 #                          full に `--delegate-to-host=<cli>`（codex-cli / grok-cli / antigravity-cli）を添えると主が
 #                          ホストのレーンになり、主の 4 観点をホストのサブエージェントで走らせる。
 #                          副は codex-cli（ホストが Codex なら claude-code、無ければ grok-cli）（Issue `#2118`）。
+#                          full は変更規模の経路で、主担当を切り替える指示ではない。委譲なしの full で主レーンが
+#                          セッションのホストと違う回は、ネイティブ未実施と推奨手順を計画の直後（dry-run も、計画を組めない回も同じ）に
+#                          stderr へ出す（計画と終了コードは変えない。Issue `#3427`）。
 #                          拒否は何も起動しないので、前の実行の結果を読まないよう注記を stderr に添える。
 # 巡回の上限:              exec 先の multi-agent.sh の review 本体が数える（exit 4。正本は
 #                          tests/lib/review-round-counter.sh のヘッダ）。利用者が続行を選んだ 1 巡だけ通すのは

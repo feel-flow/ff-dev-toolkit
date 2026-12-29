@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出（Issue `#3427`）: 統合レポートからネイティブレビュー未実施の行を外す変異、食い違いの判定を常に空にする変異、案内を --dry-run だけにする変異、レポートの判定を「ホストが分かる」だけに緩める変異が各 1 件赤。無変異対照は該当節 9 件とも緑（2026-12-28 Linux、該当節だけの写しで実測）。
 # 空振り検出: 所有済みrootのlive-lane拒否を迂回する単一変異でarchive-only/freshの2件が赤。live-lane集合を空にすると件数照合が赤（2026-10-28 focused probe）。
 # 空振り検出: 共有output boundaryのroot取得不能またはtracked問い合わせ不能を成功へ戻す独立変異で、通常review/archive-onlyの各2件が赤。5/0のfocused boundary集合を空にすると1件赤（2026-10-22）。故障fixtureは各operationで同じ非空sentinelを作り直し、前caseのpartial archiveを後caseへ混ぜない。
 # git-path-isolation: 固定 PATH は実 CLI / yq / 更新 CLI の混入と不在検査の偽緑を防ぐ。
@@ -134,7 +135,7 @@
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: scripts/multi-agent.sh scripts/lib/multi-agent-*.sh
+# run-all-depends: scripts/multi-agent.sh scripts/multi-review.sh scripts/lib/multi-agent-*.sh
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-*.sh scripts/lib/knowledge-read-acl.ps1
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/review/
 # run-all-depends: skills/multi-review/SKILL.md docs-template/05-operations/deployment/multi-cli-review-orchestration.md
@@ -2913,6 +2914,41 @@ else
   bad "Issue #699 の distributed 経路を実行できない (rc=${ISSUE_699_DIST_RC})"
   tail -5 "$TMP/issue-699-distributed.log" | sed 's/^/    | /' >&2
 fi
+
+# (e) 主担当ホストのネイティブレビューを含まないこと（Issue `#3427`）。委譲なしの --route full は外部 CLI
+#     だけを動かすので、全レーンが完走しても、主がホストと違う回はレポートにその事実を残す。主がホストと
+#     同じ回・ホストの印が無い回は 1 バイトも足さない（対照）。stderr の案内が本実行でも出ることもここで見る
+#     （ほかの suite の host 行列は --dry-run だけを回す）
+MULTI_REVIEW_SH="$PLUGIN_ROOT/scripts/multi-review.sh"
+native_gap_line='**Native Review:** not included — external CLI lanes only (session host: codex-cli, main lane: claude-code)'
+for native_gap_mark in CODEX_THREAD_ID=t-1 CLAUDECODE=1 CODEX_THREAD_ID=; do
+  rm -rf "$REPO/.review-results" "$REPO/.claude"
+  printf '%s\n' 'Summary' '' '- Critical: 0' '- verdict: none' '' 'sentinel-3427-native-gap' > "$TMP/body.md"
+  set +e
+  run_isolated PATH="$STUB:/usr/bin:/bin" HOME="$ISSUE_699_HOME" XDG_CONFIG_HOME="$ISSUE_699_HOME/.config" \
+    FF_REVIEW_ROUND_LIMIT=0 "$native_gap_mark" bash "$MULTI_REVIEW_SH" --route full --description '' \
+    --base develop --timeout 60 >"$TMP/issue-3427-report.log" 2>&1
+  NATIVE_GAP_RC=$?
+  set -e
+  if [ "$NATIVE_GAP_RC" -ne 0 ] || [ ! -f "$REPORT" ] \
+    || ! grep -q '^\*\*Reviewers:\*\* claude-code + codex-cli$' "$REPORT"; then
+    bad "Issue 3427 のレポート検査を実行できない (rc=${NATIVE_GAP_RC} 印=${native_gap_mark})"
+    tail -5 "$TMP/issue-3427-report.log" | sed 's/^/    | /' >&2
+  elif [ "$native_gap_mark" != CODEX_THREAD_ID=t-1 ]; then
+    if ! grep -qF 'Native Review' "$REPORT" && ! grep -qF '主担当の食い違い' "$TMP/issue-3427-report.log"; then
+      ok "主担当が入れ替わらない回（${native_gap_mark}）は、本実行の案内もレポートの行も足さない"
+    else
+      bad "主担当が入れ替わらない回（${native_gap_mark}）に、案内かネイティブレビューの行が出ている"
+      sed -n '1,10p' "$REPORT" | sed 's/^/    | /' >&2
+    fi
+  elif [ "$(grep -cxF -- "$native_gap_line" "$REPORT")" = 1 ] && grep -q '^\*\*Strategy:\*\* ' "$REPORT" \
+    && ! grep -qF "$MARKER" "$REPORT" && grep -qF '主担当の食い違い: このホストは codex-cli ' "$TMP/issue-3427-report.log"; then
+    ok "Codex ホストの委譲なし full は、本実行でも案内を出し、完走してもネイティブレビューを含まないとレポートに残す（ヘッダと判定は不変）"
+  else
+    bad "全レーン完走の本実行の案内かレポートから、ネイティブレビュー未実施が読み取れない"
+    sed -n '1,10p' "$REPORT" | sed 's/^/    | /' >&2
+  fi
+done
 rm -f "$STUB/claude"
 
 echo "== 型付き判定の集計（降格・fail-safe・低信頼・閾値・findings.tsv・stale / resume）=="

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #
+# 空振り検出: 作業フォルダの探索を止める 1 行を外すと、候補の判定と本番へ指定が届く検査 1 件だけが赤（2026-12-28 WSL 実測）。
 # 空振り検出: ドライブ付き自己位置・対象抽出 0 件は赤、probe 不在・空は rc=2（修正前の PWD 前置方式でドライブ表記 2 ケース赤を実測）。 pnpm の probe/本番抑止を各1箇所戻すと5/4件が赤、runner 空・補助ケース不在/空/実行0件も赤を実測。
 # ace-run-ts: 同梱 ACE ゲートの runner 解決層の挙動検査（Issue #879）。
 #
@@ -799,6 +800,23 @@ case "$MISSING_DIR_RC:$MISSING_DIR_OUT" in
       *) ok 'ディレクトリ解決不能は診断付き rc=2 で候補を起動しない' ;;
     esac ;;
   *) bad "ディレクトリ解決不能の診断が違う（rc=$MISSING_DIR_RC / ${MISSING_DIR_OUT}）" ;;
+esac
+
+# Windows の npx は cmd を通して tsx を起動し、cmd は作業フォルダを PATH より先に探す。
+# それを止める指定が、候補の判定と本番の両方の起動へ届く（元から入っている端末があるので外してから起動する）。
+LOOKUP_BIN="$(_bin_with npx)"
+LOOKUP_LOG="${SANDBOX}/lookup.log"
+{
+  printf '#!/bin/bash\nprintf "%%s\\n" "${NoDefaultCurrentDirectoryInExePath:-unset}" >> "%s"\n' "${LOOKUP_LOG}"
+  tail -n +2 "${SHIM_SRC}/npx"
+} > "${LOOKUP_BIN}/npx"
+LOOKUP_RC=0
+LOOKUP_OUT="$(unset NoDefaultCurrentDirectoryInExePath; cd "$NOBIN" && PATH="${LOOKUP_BIN}" \
+  "$BASH_ABS" "$RUNNER_ABS" "$STUB_TS" 2>&1)" || LOOKUP_RC=$?
+LOOKUP_SEEN="$(cat "${LOOKUP_LOG}" 2>/dev/null)"
+case "$LOOKUP_RC:$LOOKUP_SEEN:$LOOKUP_OUT" in
+  "0:1"$'\n'"1:"*'RAN npx argc=1'*) ok "作業フォルダのプログラムを探さない指定が、候補の判定と本番の両方へ届く" ;;
+  *) bad "作業フォルダのプログラムを探さない指定が届かない（rc=$LOOKUP_RC / 届いた値=${LOOKUP_SEEN} / ${LOOKUP_OUT}）" ;;
 esac
 
 echo

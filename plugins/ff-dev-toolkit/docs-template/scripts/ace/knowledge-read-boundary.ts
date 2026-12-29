@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
+// Windows looks in the working folder before PATH, so a git.exe or gh.exe in the target repository would run
+// instead of the real one. Every ACE script that starts a program loads this file.
+process.env.NoDefaultCurrentDirectoryInExePath ??= "1";
+
 /** Protected-parent boundary (ADR-078), not hostile same-UID isolation. */
 export const KNOWLEDGE_READ_MAX_BYTES = 4 * 1024 * 1024;
 export class KnowledgeReadError extends Error {

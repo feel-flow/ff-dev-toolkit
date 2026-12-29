@@ -38,6 +38,11 @@
 #       パーサで型付き経路として受理される。各 Output Template は verdict 行の例を持ち、
 #       code-review の旧 `- 信頼度: XX` 行は verdict 行の confidence へ置き換えてある
 #       （スクリプト上の見出しは「(6) 型付き判定行…」）
+#   (8) 確定したテストの書き換え — 比較元に既にあるテストの期待値を、仕様の変更なしに
+#       実装へ合わせて書き換えた差分を指摘する規定が、fast（comprehensive-review 1 本）と
+#       full（test-analysis）の両経路と acceptance-criteria にあり、仕様の変更に対応する
+#       書き換えを指摘しない側も残っていること。実装側（implement 2 観点）と G3 の通過条件に
+#       「テストではなく実装を直す・食い違えば止まって人に確認する」があること
 # 変異検出: security-analysis の共通ブロック見出しを変えると「無いか重複」が赤（2026-09-25 実測）。
 # 変異検出: test-analysis のブロックから 1 文を消すと中核針と drift の 2 件が赤（2026-09-25 実測）。
 # 変異検出: code-review のブロックの例示行へ説明文を足す（文法外）と drift が赤。9 ファイルそろって同じ変更をしたときは (d) のパーサ照合が赤になる（2026-09-25 実測は片側）。
@@ -842,6 +847,51 @@ if [ -f "$ADAPTER_COMMON" ]; then
     fi
   done
 fi
+
+echo "== (8) 確定したテストの書き換え（レビュー 3 観点・実装 2 観点・G3） =="
+# 変異検出: 「指摘しない」の行を消す・「指摘する」を「指摘しない」に変える・実装を直す規定を消す・高速の観点の問いを消すと、(8) が赤になる（2026-12-28 Ubuntu / WSL2 実測）。
+
+# <表示名> <h2 見出し> <ファイル> <針...>。ファイル不在・節の取り出し失敗は赤にする。
+require_in_h2() {
+  local label="$1" heading="$2" file="$3" body needle
+  shift 3
+  if [ ! -r "$file" ]; then
+    bad "$label — ファイルを読めません: $file"
+    return 0
+  fi
+  body="$(extract_h2_section "$heading" "$file")" || body=""
+  if [ -z "$body" ]; then
+    bad "$label — ${heading} 節を取り出せません"
+    return 0
+  fi
+  for needle in "$@"; do
+    if in_section "$body" "$needle"; then
+      ok "$label — ${needle}"
+    else
+      bad "$label — 確定したテストの規定が消えています: ${needle}"
+    fi
+  done
+}
+
+# 指摘する側だけを固定すると、仕様が変わってテストを直す正当な変更まで指摘する drift が
+# 緑で通る。各ファイルで「指摘する」「指摘しない」の両側を固定する。
+require_in_h2 "test-analysis" '## Analysis Focus' "$REVIEW_PERSPECTIVES_DIR/test-analysis.md" \
+  '**確定したテスト**は、比較元（base）に既にあり、受け入れ条件または仕様の挙動を確かめているテスト' \
+  '| 受け入れ条件・仕様の変更があり、テストの変更がそれに対応する | 指摘しない |' \
+  '| 受け入れ条件・仕様の変更が見当たらない | 優先度 7-8 で指摘し、「仕様の変更が先にありましたか」と問う' \
+  '| 受け入れ条件・仕様を読めず、確かめられない | 上と同じく指摘し'
+require_in_h2 "comprehensive-review" '## Analysis Focus' "$REVIEW_PERSPECTIVES_DIR/comprehensive-review.md" \
+  '比較元（base）に既にあるテストの期待値を、実装と同じ diff で書き換えて' \
+  '**Warning** とし、「仕様の変更が先にありましたか」と問う。仕様の変更に対応する書き換えと、期待する挙動が変わらない書き換えは指摘しない'
+require_in_h2 "acceptance-criteria" '## Analysis Focus' "$REVIEW_PERSPECTIVES_DIR/acceptance-criteria.md" \
+  '比較元（base）に既にあるテストの期待値が、受け入れ条件・仕様の変更なしに書き換えられて' \
+  '「仕様の変更が先にありましたか」と問う。その変更に対応する書き換えと、期待する挙動が変わらない書き換えは指摘しない'
+require_in_h2 "implement/feature-implementation" '## Implementation Focus' "$PLUGIN_ROOT/scripts/perspectives/implement/feature-implementation.md" \
+  '失敗したら、直すのは実装の側' '書き換えずに止まり、食い違いの内容を示して人に確認する'
+require_in_h2 "implement/test-writing" '## Implementation Focus' "$PLUGIN_ROOT/scripts/perspectives/implement/test-writing.md" \
+  '期待値の変更・削除・skip・許容誤差の拡大で通さない' 'テストの側が仕様と食い違って見えるときは止まって人に確認する'
+require_in_h2 "gate-criteria G3" '## G3 実装: 通過条件' "$PLUGIN_ROOT/skills/spec-driven/references/gate-criteria.md" \
+  '実装に合わせて書き換えていない。失敗したら実装を直す' '書き換えずに止まって人に確認する' '仕様が先に変わったときだけ'
 
 echo ""
 if [ "$FAIL" -gt 0 ]; then

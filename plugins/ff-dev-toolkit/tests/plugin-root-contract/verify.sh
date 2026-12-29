@@ -556,6 +556,7 @@ SCRIPT_EXPECT_RC=(
   "observation-refine.sh|3"
   "long-run-check.sh|3"
   "review-route.sh|3"
+  "secret-scan.sh|2"
   "setup-multi-agent.sh|2"
   "sweep-merged-branches.sh|1"
   "sweep-orphan-transcripts.sh|2"
@@ -586,8 +587,8 @@ script_expect_rc() {
 # check-shebang-cr.sh を母集団へ入れたあとの live 実数（2026-10-19 実測 21）。gh-auth-doctor.sh を足して 22（2026-10-22 実測）。
 # observation-refine.sh を足した時点の live 実数は 24（2026-11-13 実測。足す前は 23 で、床が 1 本ぶん遅れていた）。
 # long-run-check.sh を足した時点の live 実数は 26（2026-12-24 実測。足す前は 25）。
-MIN_ROOT_SCRIPTS=26
-MIN_GUARDED_SCRIPTS=26
+MIN_ROOT_SCRIPTS=27
+MIN_GUARDED_SCRIPTS=27
 
 script_guard_exempt_reason() {
   local name="$1" entry
@@ -1482,7 +1483,7 @@ fi
 # 足す前は 136 行で、床に 4 行の余裕が出来ていた）。
 # long-run の起動行 4 行（next / merge / ホストの判定 / ベースの検査の照合）を足した時点の live 実数は
 # 150 行（2026-12-24 実測。足す前は 146 行）。
-MIN_HANDOFF_LAUNCHES=150
+MIN_HANDOFF_LAUNCHES=152
 
 handoff_launch_files() { # <tree root> → 対象 .md を列挙
   find "$1/skills" -name SKILL.md -type f 2>/dev/null

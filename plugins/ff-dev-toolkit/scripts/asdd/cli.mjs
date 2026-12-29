@@ -153,8 +153,11 @@ export function main(args) {
     return 0;
   }
   const result = plan(root, config, options);
-  process.stdout.write(`${JSON.stringify({ changes: result.changes, conflicts: result.conflicts, retained: result.retained, adopted: result.adopted }, null, 2)}\n`);
-  return result.conflicts.length ? 1 : 0;
+  const { permissions } = result, conflicts = [...result.conflicts, ...permissions.conflicts];
+  // 既存の設定には認証情報が書かれていることがある。追記するファイルは、足す項目だけを見せる。
+  const additions = permissions.changes.map(({ content, ...change }) => change.action === 'create' ? { ...change, content } : change);
+  process.stdout.write(`${JSON.stringify({ changes: [...result.changes, ...additions], conflicts, retained: result.retained, adopted: result.adopted, permissions: { proposals: permissions.proposals, notices: permissions.notices } }, null, 2)}\n`);
+  return conflicts.length ? 1 : 0;
 }
 // 直接起動の判定は冒頭のガードと同じ `ffGuardIsEntry`（両側 canonical）を使う。素の文字列比較に
 // 戻すと、symlink 成分を含む path から起動したときにガードだけが通って `main()` が呼ばれず、

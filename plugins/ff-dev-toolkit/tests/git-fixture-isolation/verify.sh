@@ -671,6 +671,7 @@ review-wrapper-shim/recovery-mode-cases.sh
 reviewer-pair/verify.sh
 run-all-rerun-red/verify.sh
 run-all-startup-load/verify.sh
+secret-scan/verify.sh
 security-review-gate/verify.sh
 shared-version-convergence/cases/adr-collision.sh
 shared-version-convergence/cases/base-guard-fetch-stderr.sh

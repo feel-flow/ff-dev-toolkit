@@ -243,4 +243,46 @@ ff_precheck_refs_effort_report() {
   fi
 }
 
+# stdin の Issue 本文に ff-effort ブロックがあるか（rc 0 = ある / 1 = 無い / 2 以上 = awk の失敗）。
+# マーカーの読み方は lib/effort-actual-check.sh と同じ（行全体の一致・CR をすべて落とす）。記入済み・書式不正の
+# ブロックも「ある」に数える（未記入だけを拾う ff_effort_actual_is_unfilled では 2 本目以降の PR が漏れる）。
+ff_precheck_has_effort_block() {
+  LC_ALL=C awk '
+    { gsub(/\r/, "") }
+    $0 == "<!-- ff-effort:begin -->" { found = 1 }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+# 工数の実測の行を出す Refs 対象を、呼び出し元の refs_effort_toks（1 行 1 トークン）へ集める（Issue `#3424`）。
+# 対象は同じリポジトリの OPEN で ff-effort ブロックを持つ Issue。別リポジトリの Issue は読まずにそのまま渡し、
+# 出力側が EFFORT_SKIPPED= にする。
+# ここは報告だけで判定を変えない。上の継続報告の照合は読めなければ rc 2 で止めるが、こちらは Closes 併用の PR でも
+# 走るので、読めない Issue は EFFORT_SKIPPED= に理由を出して続ける（照合の読み取りを使い回さず別に読む）。
+# file 入力で state が省略・null の Issue は、継続報告の照合と同じく CLOSED でないものとして扱う（片方だけ変えると、
+# 継続報告が無いと止めた Issue に実測の行が出ない）。
+ff_precheck_refs_effort_collect() { # <小文字の owner/repo>
+  local tok json state body block_rc
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+    case "$tok" in
+      "${1}#"*) ;;
+      *) refs_effort_toks="${refs_effort_toks}${tok}"$'\n'; continue ;;
+    esac
+    block_rc=2
+    if json="$(ff_precheck_fetch_refs_issue_json "$tok" 2>/dev/null)" \
+      && state="$(printf '%s' "$json" | jq -r '.state | ascii_upcase' | LC_ALL=C tr -d '\r')" \
+      && body="$(printf '%s' "$json" | jq -r '.body')"; then
+      [[ "$state" != "CLOSED" ]] || continue
+      block_rc=0
+      printf '%s\n' "$body" | ff_precheck_has_effort_block || block_rc=$?
+    fi
+    case "$block_rc" in
+      0) refs_effort_toks="${refs_effort_toks}${tok}"$'\n' ;;
+      1) ;;
+      *) echo "EFFORT_SKIPPED=${tok}（Issue の本文と状態を読めない。判定は変えない。gh issue view ${tok##*#} --json body,state が通る状態で、file 入力なら index に finish.precheck.issue-body を足して precheck を再実行すると実測の行が出る）" ;;
+    esac
+  done <<<"$REFS_ONLY"
+}
+
 _finish_precheck_refs_and_head_loaded=1

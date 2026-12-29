@@ -829,7 +829,7 @@ guard_cut_reason() {
   if [ "$GUARD_CUT" = 142 ]; then
     printf 'gh の応答が時間の上限（1 回 %s 秒・フックの起動から %s 秒）までに返らなかった' "$GH_LIMIT_ONE" "$GH_LIMIT_ALL"
   else
-    printf '時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できない'
+    printf '時間の上限を掛ける手段（perl / GNU 版の timeout）が無いか、gh を起動できない'
   fi
 }
 

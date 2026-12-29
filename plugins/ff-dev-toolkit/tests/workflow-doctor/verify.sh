@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 応答確認の CLI を空の一時フォルダから探す 1 行を外しても、見つけた CLI を絶対パスへ直すのを移動の後へ回しても、作業フォルダに置いた同名プログラムの検査 1 件だけが赤（2026-12-28 WSL 実測）。
 # 空振り検出: 見出し「初回」と「初回セットアップ」の対照で旧判定は前者を誤検知し 1 件失敗（2026-12-18 macOS）。
 # 空振り検出: 長いフェンス・コメント・巡の表記違い・表と併記・重複日付・時刻 0・認証期限切れの対照追加で修正前は 9 件失敗（2026-12-18 macOS）。
 # workflow-doctor（導入先の入口規範とスキルの判定順の矛盾検査）の回帰テスト。
@@ -853,6 +854,16 @@ out="$(STUB_REPLY=unexpected doctor_review --probe-reviewer grok-cli)"
 if grep -q $'^WARN\t16\tgrok-cli' <<<"$out"; then ok "16 終了コードだけで応答とみなさない"; else bad "16 空振りを成功扱い"; fi
 out="$(STUB_REPLY=ok doctor_review --probe-reviewer antigravity-cli)"
 if grep -q $'^OK\t16\tantigravity-cli' <<<"$out" && [ "$(cat "$PROBE_LOG")" = $'claude\ncodex\ngrok\nagy' ]; then ok "16 指定ごとにその担当だけを 1 回起動"; else bad "16 担当が違うか起動回数が違う"; fi
+# Windows は作業フォルダを PATH より先に探す。どの OS でも測れるよう、PATH の相対の項目で同じ状況を作る。
+# `..` は一時フォルダから見た本物に当たる。見つけた後に移動してから絶対パスへ直すと、作業フォルダの偽物を指す。
+mkdir -p "$TEST_TMP/planted/planted-bin" "$TEST_TMP/planted/tmp"
+cp "$TEST_TMP/reviewbin/codex" "$TEST_TMP/planted/tmp/codex"
+printf '#!/usr/bin/env bash\n: > "%s"\n' "$TEST_TMP/planted-ran" > "$TEST_TMP/planted/planted-bin/codex"
+chmod +x "$TEST_TMP/planted/planted-bin/codex"
+cp "$TEST_TMP/planted/planted-bin/codex" "$TEST_TMP/planted/codex"
+out="$(cd "$TEST_TMP/planted" && TMPDIR="$TEST_TMP/planted/tmp" PATH="planted-bin:..:$TEST_TMP/reviewbin:$TEST_TMP/ghbin:$PATH" STUB_REPLY=ok "${DOCTOR[@]}" \
+  --root "$review_root" --global-claude "$global_doc" --settings "$review_root/.claude/settings.json" --repo o/r --probe-reviewer codex-cli 2>&1)"
+if grep -q $'^OK\t16\tcodex-cli' <<<"$out" && [ ! -e "$TEST_TMP/planted-ran" ]; then ok "16 作業フォルダに置かれた同名のプログラムを起動しない"; else bad "16 作業フォルダのプログラムを起動した: $(grep $'\t16\t' <<<"$out")"; fi
 
 echo ""
 echo "workflow-doctor: ${PASS} 件成功 / ${FAIL} 件失敗"

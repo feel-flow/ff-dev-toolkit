@@ -1131,14 +1131,20 @@ commands = {
     "antigravity-cli": ["agy", "-p", "", "--input-format", "text", "--output-format", "text", "--sandbox", "--disable-slash-commands"],
 }
 args = commands[sys.argv[1]]
-exe = shutil.which(args[0])
-if not exe:
-    print("コマンドなし")
-    sys.exit()
-args[0] = os.path.abspath(exe)
 prompt = b"Reply only with REVIEWER_OK. Do not use tools.\n"
 try:
     with tempfile.TemporaryDirectory() as tmp:
+        # On Windows, which() before Python 3.12 always tries the working folder first, even with
+        # NoDefaultCurrentDirectoryInExePath set. Look the CLI up from this empty folder instead.
+        # Both paths may be relative, so make them absolute before the working folder changes again.
+        tmp = os.path.abspath(tmp)
+        os.chdir(tmp)
+        exe = shutil.which(args[0])
+        args[0] = os.path.abspath(exe or "")
+        os.chdir(os.path.dirname(tmp))  # Windows cannot delete the working folder.
+        if not exe:
+            print("コマンドなし")
+            sys.exit()
         if sys.argv[1] == "grok-cli":
             with open(os.path.join(tmp, "probe.txt"), "wb") as f:
                 f.write(prompt)

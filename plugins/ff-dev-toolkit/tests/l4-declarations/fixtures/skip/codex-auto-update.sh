@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # 鍵 codex-auto-update: scripts/lib/multi-agent-codex-update.sh の ensure_codex_cli_current（multi-agent.sh が
 # 開始時に source する構成ファイル）。止める効果 = codex-cli の版の確認と自動更新（npm の stub の `install -g`）。
-# 入力: multi-agent.sh と同じ set の下で、入口と同じ形で判定 lib を読んでから構成ファイルを source し、plan に
-# codex-cli があって委譲しない回として呼ぶ。npm 配置の codex は版 1.1.0、models_cache の client_version は 1.2.0（更新が要る組）。npm の stub は
+# 入力: multi-agent.sh と同じ set の下で、入口と同じ形で判定 lib を読んでから構成ファイルを source し（更新の
+# ロックを取る関数がある multi-agent-boundary.sh を、入口と同じく先に読む）、plan に codex-cli があって委譲しない回として呼ぶ。npm 配置の
+# codex は版 1.1.0、models_cache の client_version は 1.2.0（更新が要る組）。npm の stub は
 # 呼び出しを calls に記録し、install -g で版を 1.3.0 へ書き換える。
 fx_owners='scripts/lib/multi-agent-codex-update.sh'
 fx_setup() {
@@ -30,6 +31,7 @@ fx_run() {
       plan_lists_cli() { [ "$1" = codex-cli ]; }
       task_is_delegated() { return 1; }
       { [ -r "$SCRIPT_DIR/lib/l4-declarations.sh" ] && . "$SCRIPT_DIR/lib/l4-declarations.sh"; } 2>/dev/null || ff_l4_skipped() { return 1; }
+      . "$SCRIPT_DIR/lib/multi-agent-boundary.sh"
       . "$SCRIPT_DIR/lib/multi-agent-codex-update.sh"
       ensure_codex_cli_current' _ "$fx_plugin" > "$fx_wk/out" 2> "$fx_wk/err"
   echo "$?" > "$fx_wk/rc"

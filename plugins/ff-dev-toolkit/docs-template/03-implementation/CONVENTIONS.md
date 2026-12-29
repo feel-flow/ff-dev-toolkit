@@ -1,10 +1,10 @@
 ---
 title: "CONVENTIONS"
-version: "1.2.2"
+version: "1.2.3"
 status: "draft"
 owner: "@your-github-handle"
 created: "YYYY-MM-DD"
-updated: "2026-10-17"
+updated: "2026-12-28"
 changeImpact: "low"
 ---
 
@@ -678,7 +678,7 @@ npm test
 
 ```typescript
 // ❌ 悪い例: ハードコーディング
-const apiKey = "sk_live_abc123";
+const apiKey = "（ここにキーの値を直接書いている）";
 
 // ✅ 良い例: 環境変数
 const apiKey = process.env.API_KEY;
@@ -707,6 +707,12 @@ function processUserInput(input: unknown): void {
 ```
 
 ## Changelog
+
+### [1.2.3] - 2026-12-28
+
+#### 変更
+
+- 機密情報の悪い例から、実在のキーに似た値を外した（文書を配置した直後のコミットが、秘密情報の検査で止まるのを防ぐため）
 
 ### [1.2.2] - 2026-10-17
 

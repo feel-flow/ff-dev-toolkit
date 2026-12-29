@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 時間予算だけが赤のときの変更範囲の案内を消すと F0、赤だけの回し直しで出すと F2 が赤になる。
 # 空振り検出: 対照は全 90 件が緑。run-all.sh・check-merge-freshness.sh・public-layout の写しへ、判定・記録・名簿の条件を 1 つずつ外す変異 50 種を当て、すべて赤（例: 回し始める前に 1 回を使い切る記録を戻すと B10・C12、通しの始めに前の回の結果を使えなくしないと C8・C11、使用済みの検査の照合を外すと C2 など 7 件、その skip を合格の回に混ぜると E7、上限で止まった後の skip を引き継がせると G4、ブランチの照合を外すと H16、起動できない検査を赤に数えないと D7・D8、名前の照合を外すと H10、前置の照合を外すと H12・H13、必ず一緒に回す検査を足さないと B6 など 9 件、自己再起動への引き継ぎを消すと K1、名簿から 1 本を外すか名前を変えると A1）。一覧を疑似 suite へ差し替えられない回と、記録を変えられていない回（H）も赤（2026-12-25 macOS / bash 3.2 実測）。
 #
 # verify.sh — 赤の検査だけの回し直し（tests/run-all.sh の FF_RUN_ALL_RERUN_RED=1。ADR-106 規則 A・C。
@@ -349,10 +350,14 @@ same "1 fail  rc=2" "$RUN_RC $(field STATUS) $(field SUITE_RESULTS) $(check | cu
 
 echo "== F: 時間の予算（測り直しは 1 回の回し直しに数える） =="
 budget 1 "✗ 時間予算: rr-a が上限を超えた"
+first_run ""
+same "1" "$RUN_RC" "F0: 予算だけが赤でも失敗"
+expect_has '^↻ .*回し直しでは合格にできません.*通常 PR のマージ前は FF_RUN_ALL_CHANGED=1 bash .*run-all-copy[.]sh' "F0: 予算超過なら通常 PR の変更範囲のコマンドも示す"
 first_run "rr-red red"
 same "fail " "$(field STATUS) $(field SUITE_RESULTS)" "F1: 予算を超えた回は結果を引き継がせない"
 CMD="$GOOD_CMD"
 rerun_from good ""
+expect_lacks '通常 PR のマージ前は FF_RUN_ALL_CHANGED' "F2: 赤だけの回し直しでは起動時も失敗時も変更範囲を案内しない"
 same "1 fail " "$RUN_RC $(field STATUS) $(field SUITE_RESULTS)" "F2: 回し直しで予算を超えたら赤で、1 回を使い切っている"
 budget 0 "time-budget-remeasure: changelog-fragments orig=9s(norm=9s) remeasure=1s(norm=1s) limit=5s tries=1 result=ok wait=0s cpu=1"
 first_run "rr-red red"

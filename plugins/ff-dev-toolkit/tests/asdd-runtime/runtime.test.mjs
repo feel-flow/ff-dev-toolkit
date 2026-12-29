@@ -23,8 +23,9 @@ const temporary = t => {
 test('minimal project previews without writing; generates single AGENTS.md for claude+codex and is repeatable', t => {
   const root = temporary(t), selected = config();
   assert.equal(plan(root, selected).changes.length, 3);
+  assert.deepEqual(plan(root, selected).permissions.changes.map(change => change.file), ['.claude/settings.json', '.codex/config.toml', '.codex/rules/asdd.rules']);
   assert.deepEqual(fs.readdirSync(root), []);
-  assert.equal(apply(root, selected).changed.length, 3);
+  assert.equal(apply(root, selected).changed.length, 6);
   assert.equal(apply(root, selected).changed.length, 0);
   assert.deepEqual(loadConfig(root), selected);
   assert.equal(check(root).initialized, true);
@@ -32,6 +33,22 @@ test('minimal project previews without writing; generates single AGENTS.md for c
   assert.equal(check(root).capabilities.ace, 'disabled');
   assert.match(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /docs\/MASTER.md/);
   assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false);
+});
+test('citizen MASTER brings up all three release checks without adding optional files', t => {
+  for (const style of ['citizen', 'developer']) {
+    const root = temporary(t);
+    apply(root, { ...config(), style });
+    const guide = fs.readFileSync(path.join(root, 'docs/MASTER.md'), 'utf8');
+    const heading = '## アプリを公開する前に';
+    assert.equal(guide.includes(heading), style === 'citizen');
+    if (style === 'citizen') {
+      const section = guide.split(heading)[1].split('## ')[0];
+      for (const item of ['認証', '別のチームのデータ', '意図しない外部公開', '公開を止め', 'ON_DEMAND_CHECKS.md']) {
+        assert.ok(section.includes(item), item);
+      }
+    }
+    assert.deepEqual(fs.readdirSync(path.join(root, 'docs')), ['MASTER.md']);
+  }
 });
 test('generated MASTER common rules name the four methodology milestones', t => {
   const root = temporary(t);
@@ -453,4 +470,48 @@ test('asdd apply preserves legacy CLAUDE.md and check reports shadowing unless s
   fs.rmSync(path.join(root, '.claude/CLAUDE.md'));
   fs.writeFileSync(path.join(root, 'CLAUDE.local.md'), '# local shadow\n');
   assert.equal(check(root).initialized, false);
+});
+// Windows searches the working folder before PATH, so a git.exe in the target repository would run in place of Git.
+test('programs in the target folder are never started by bare name', t => {
+  const root = temporary(t), windows = process.platform === 'win32';
+  if (windows) fs.copyFileSync(path.join(process.env.SystemRoot, 'System32/whoami.exe'), path.join(root, 'ff-planted-probe.exe'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'nodefaultcurrentdirectoryinexepath'));
+  const probe = load => {
+    const code = `${load}const { spawnSync } = await import('node:child_process'); const result = spawnSync('ff-planted-probe', { cwd: ${JSON.stringify(root)} });
+      console.log(JSON.stringify([process.env.NoDefaultCurrentDirectoryInExePath ?? null, result.error?.code ?? 'ran']));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(probe(''), [null, windows ? 'ran' : 'ENOENT']);
+  for (const name of ['config', 'generate', 'permissions', 'work']) {
+    assert.deepEqual(probe(`await import(${JSON.stringify(new URL(`../../scripts/asdd/${name}.mjs`, import.meta.url).href)});`), ['1', 'ENOENT'], name);
+  }
+});
+// Python starts programs through the same Windows lookup. Shell scripts are safe themselves, but not the Python in them.
+test('bundled Python never starts programs in the target folder by bare name', t => {
+  const root = temporary(t), windows = process.platform === 'win32', plugin = path.join(import.meta.dirname, '../..');
+  const starts = /\b(subprocess|os\.(system|popen|spawn\w*|exec\w*|startfile)|shutil\.which)\b/;
+  const sources = ['scripts', 'hooks'].flatMap(folder => fs.readdirSync(path.join(plugin, folder), { recursive: true })
+    .map(name => `${folder}/${name.replaceAll('\\', '/')}`)).filter(name => /\.(py|sh)$/.test(name))
+    .map(name => [name, fs.readFileSync(path.join(plugin, name), 'utf8')]);
+  if (windows) fs.copyFileSync(path.join(process.env.SystemRoot, 'System32/whoami.exe'), path.join(root, 'ff-planted-probe.exe'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'nodefaultcurrentdirectoryinexepath'));
+  const probe = file => {
+    const code = `import os, runpy, subprocess, sys
+if len(sys.argv) > 1: runpy.run_path(sys.argv[1])
+try: subprocess.run(['ff-planted-probe'], capture_output=True); state = 'ran'
+except FileNotFoundError: state = 'missing'
+print(os.environ.get('NoDefaultCurrentDirectoryInExePath'), state)`;
+    const result = spawnSync('python3', ['-I', '-B', '-c', code, ...file ? [file] : []], { cwd: root, encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
+  };
+  assert.equal(probe(), `None ${windows ? 'ran' : 'missing'}`);
+  const programs = sources.filter(([name, text]) => name.endsWith('.py') && starts.test(text)).map(([name]) => name);
+  for (const name of ['scripts/review-evidence.py', 'scripts/lib/ccr-precheck.py', 'scripts/measurement/claude-measure.py']) assert.ok(programs.includes(name), name);
+  for (const name of programs) assert.equal(probe(path.join(plugin, name)), '1 missing', name);
+  const embedded = sources.filter(([name]) => name.endsWith('.sh')).flatMap(([name, text]) =>
+    [...text.matchAll(/<<'PY'.*\n([\s\S]*?)\nPY$/gm)].map(match => [name, match[1]])).filter(([, code]) => starts.test(code));
+  assert.deepEqual(embedded.map(([name]) => name).sort(), ['scripts/lib/multi-agent-review-ac.sh', 'scripts/workflow-doctor.sh']);
+  // workflow-doctor resolves an absolute path from an empty folder instead; its own suite covers that.
+  for (const [name, code] of embedded) assert.match(code, /^os\.environ\.setdefault\('NoDefaultCurrentDirectoryInExePath', '1'\)|^ +os\.chdir\(tmp\)\n +exe = shutil\.which\(/m, name);
 });

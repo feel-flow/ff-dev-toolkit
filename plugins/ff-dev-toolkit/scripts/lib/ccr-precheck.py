@@ -2,9 +2,13 @@
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+
+# Windows looks in the working folder before PATH: a program planted in the target repository would run instead.
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 
 SHA = re.compile(r"[0-9a-f]{40}")

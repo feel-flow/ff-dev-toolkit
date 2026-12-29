@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #
+# 空振り検出: 超過時の案内がない旧版では shellcheck と shellcheck-part2 の両方で F1sc が赤になる。
 # time-budget — suite ごとの時間予算（Issue `#3005`・`#3026`。親 `#2989`）の基線・判定 CLI・ランナーへの配線を検査する。
 # 空振り検出: 基線が空（suite の行が 0 件）・形式違反・計測値の無い suite・空の入力を与えると F5 が赤になり、測り直し無効化変異（REMEASURE_REPS=0）で F14g が赤、run-all.sh の --tests-dir 配線除去変異で W11 が赤になる。待ち秒数の差し替え口（FF_TIME_BUDGET_REMEASURE_WAIT_SEC）が 0〜9999 の整数でないと F14n が rc=2 を求め、2 回目の前の待ちを除く変異（budget.sh の sleep 呼び出しの削除）では F14k / F14m / F14o / F14p / F14q / F14r / F14t が赤、待った後の較正の測り直しを外す変異では F14o / F14p / F14q が赤、較正の差し替えが当たらない写しでは F14p / F14q が赤になる（`#3214` で実測。判定不能・空振りを緑にしない）。
 #
@@ -117,6 +118,19 @@ esac
 # ── F: budget.sh の振る舞い ──────────────────────────────────────────────────
 B="$WORK/base.tsv"
 write_baseline "$B" "@calibration-ms:150" "@default-limit:180" "heavy:500" "light:20"
+
+mkdir -p "$WORK/sc-bin"
+echo '#!/bin/sh
+echo "version: 0.9.0"' > "$WORK/sc-bin/shellcheck"
+chmod +x "$WORK/sc-bin/shellcheck"
+for sc_suite in shellcheck shellcheck-part2; do
+  run_cli PATH="$WORK/sc-bin:$PATH" FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$B" < <(printf '%s\t3m1.000s 0m0.000s\n' "$sc_suite")
+  if [[ "$RC" -eq 1 ]] && has "$ERR" "$sc_suite で使用した shellcheck の版は 0.9.0" && has "$ERR" "docs/04-quality/TESTING.md「Linux の aarch64 での時間予算」"; then
+    ok "F1sc: $sc_suite の超過時に版と手順を示す"
+  else
+    bad "F1sc: $sc_suite の超過時に版または手順が不明 (rc=$RC): $ERR"
+  fi
+done
 
 echo "== F1: 上限を超えた既存 suite は赤で、suite 名・上限・実測値を出す（AC1）=="
 run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$B" < <(printf 'heavy\t8m20.000s 0m1.000s\n')

@@ -4,7 +4,7 @@
 # comments, and the same words inside one argument stay allowed. Queue, delayed auto merge, fetch failure, and missing
 # tools still pass with a reason.
 # gh's server preview is a snapshot, not an atomic guarantee of the future message.
-# gh runs through scripts/lib/bounded-run.sh (perl, else timeout / gtimeout). With none of them gh is not started,
+# gh runs through scripts/lib/bounded-run.sh (perl, else GNU timeout). With none of them gh is not started,
 # and inspection is reported skipped.
 # Each gh call has 1 second (the shared 5-second window never cuts the four 1-second calls); at most 4 calls leave time for bounded
 # parsing in the 10-second child. On MSYS / Cygwin (Windows Git Bash) gh alone takes about 0.9 s and the
@@ -357,7 +357,7 @@ mc_gh() { # response stays in a variable; a failed/partial response is never ins
     mc_note "gh照会が${alarm}秒の上限までに終わらなかったため検査を省略しました（rc=142）。"; return 2
   fi
   if [ "$rc" -eq 127 ]; then
-    mc_note '時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため検査を省略しました。'; return 2
+    mc_note '時間の上限を掛ける手段（perl / GNU 版の timeout）が無いか、gh を起動できないため検査を省略しました。'; return 2
   fi
   [ "$rc" -eq 0 ] || { mc_note "gh照会が失敗したため検査を省略しました（rc=${rc}）。"; return 2; }
   [ -n "$MC_RESPONSE" ] || { mc_note 'gh応答が空のため検査を省略しました。'; return 2; }

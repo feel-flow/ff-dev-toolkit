@@ -230,7 +230,7 @@ ensure_codex_cli_current() {
   if [[ -d "$lock" ]] && [[ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then
     rmdir "$lock" 2>/dev/null || true
   fi
-  if ! mkdir "$lock" 2>/dev/null; then
+  if ! ff_lock_mkdir "$lock" 2>/dev/null; then
     echo "⚠️  codex-cli ${installed} is older than ${required}, but another run is updating it right now (${lock}) — NOT updating; running with ${installed}." >&2
     return 0
   fi

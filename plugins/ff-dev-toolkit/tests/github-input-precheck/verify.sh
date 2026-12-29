@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # gh/file acquisition parity; no network, real writes only to disposable Git fixtures.
+# 空振り検出: 2026-12-27（Issue `#3424`）WSL Ubuntu で正常 109 件。Closes 併用の Refs の工数の行（refs-effort-lines with Closes）は、Refs 群の収集の呼び出しを消す・読めない Issue で rc 2 にする・黙って落とすの単独変異 3 種で、それぞれ 108/1（このケースだけ赤）。
 # 空振り検出: 2026-10-22 macOSで17種を実測。case不在/読めない/空集合/書式変更/名前だけ残す、source不在/空/名前だけ残す、helper読めない、MCP fixture不在、親/worker早期exit0、scalar抽出0、ready集合0は全てrc1。
 # 空振り検出: scratchのsource写しで最終PR phaseをinitialへ戻す・必須field検査を迂回する・次thread cursorを捨てる変異も全てrc1。正常8 goldenは6面bytes一致。抽出0/重複の負対照は完全なready出力を起点にする。
 # 空振り検出: 2026-11-05（Issue `#2636`）macOSで正常92件。マージ後工程の判定の停止の設定行を消す → 2件赤、file入力でrawのfilesを信じる → 10件赤（decoyだけの一覧でgitの差分を読まなくなる）、http_statusの検査を外す → 1件赤。コメントのpage/last欠落・配列でない応答の各ケースはrc2とdiagnosticを照合する。
@@ -498,6 +499,33 @@ if [ "$RC" -eq 2 ] && grep -F 'finish.precheck.issue-comments' "$TMP/re-file-noc
   ok 'refs-effort-report missing comments operation fails closed (rc 2) without gh leak'
 else
   bad "refs-effort-report missing comments rc=$RC"; cat "$TMP/re-file-nocomm.err" >&2
+fi
+# Closes 併用の PR の Refs 対象は工数の実測の行のためだけに読む任意の取得（Issue `#3424`）。
+# index に無くても rc と判定を変えず EFFORT_SKIPPED に出し、あれば gh と同じ行を出す（時計で動く経過時間の値は伏せて比べる）
+jq --arg b "$(printf 'Closes %s7\nRefs %s9' "$re_h" "$re_h")" \
+  '.body=$b | .closingIssuesReferences=[{url:"https://github.com/owner/repo/issues/7"}] | .statusCheckRollup=[]' "$TMP/re-pr-keep.json" >"$TMP/rm-pr.json"
+cp "$TMP/rm-pr.json" "$TMP/pr.json"
+jq --arg pr "$TMP/rm-pr.json" --arg ib "$TMP/re-issue-body.json" '
+  (.responses[] | select(.operation=="finish.precheck.pr") | .body)=$pr |
+  (.responses[] | select(.operation=="finish.precheck.issue-body") | .body)=$ib
+' "$TMP/base-index.json" >"$TMP/rm-index.json"
+jq '(.responses |= map(select((.operation=="finish.precheck.issue-body" and .scope.issue=="owner/repo#9") | not)))' "$TMP/rm-index.json" >"$TMP/rm-index-missing.json"
+run gh rm-gh "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: close child" --body "Closes ${re_h}7"
+rm_gh_rc="$RC"
+run file rm-file "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: close child" --body "Closes ${re_h}7" --github-input "$TMP/rm-index.json"
+rm_file_rc="$RC"
+run file rm-file-missing "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: close child" --body "Closes ${re_h}7" --github-input "$TMP/rm-index-missing.json"
+for rm_mode in gh file; do
+  sed -n -e 's/^\(EFFORT_9_wallclock_actual_h\)=.*$/\1=(masked)/' -e '/^EFFORT_9_/p' "$TMP/rm-$rm_mode.out" >"$TMP/rm-$rm_mode.rows"
+done
+if [ "$rm_gh_rc" -eq 0 ] && [ "$rm_file_rc" -eq 0 ] && [ "$RC" -eq 0 ] \
+  && grep '^EFFORT_9_change_class=' "$TMP/rm-gh.rows" >/dev/null && cmp -s "$TMP/rm-gh.rows" "$TMP/rm-file.rows" \
+  && ! grep '^EFFORT_9_' "$TMP/rm-file-missing.out" >/dev/null \
+  && grep -F "EFFORT_SKIPPED=owner/repo${re_h}9" "$TMP/rm-file-missing.out" | grep -F "index に finish.precheck.issue-body を足して" >/dev/null \
+  && grep -qxF 'PRECHECK=ready' "$TMP/rm-file-missing.out"; then
+  ok 'refs-effort-lines with Closes: gh/file parity, and a missing optional issue-body keeps ready with EFFORT_SKIPPED'
+else
+  bad "refs-effort-lines with Closes rc=$rm_gh_rc/$rm_file_rc/$RC"; cat "$TMP/rm-file-missing.out" "$TMP/rm-file-missing.err" >&2
 fi
 cp "$TMP/re-pr-keep.json" "$TMP/pr.json"
 cp "$TMP/re-ib-keep.json" "$TMP/issue-body.json"

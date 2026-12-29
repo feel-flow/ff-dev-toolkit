@@ -31,6 +31,35 @@
 - `.asdd/config.json` が無いのに生成管理情報（`.asdd/managed.json` または `.asdd/apply.lock`）が残る状態は、設定なし（従来環境）ではなく不正設定として扱う。`loadConfig` は例外を投げ、`--check` は非0で終了し、任意Hookも上の規則で停止する。管理情報には選んだ機能が記録されていないため、従来動作にも無効扱いにも推測で倒さない。復旧は、履歴から設定を戻す、合意した設定で `asdd-init` を再適用する（生成器は `loadConfig` を通らない）、従来構成へ戻すなら生成物を確認してから `.asdd/` ごと外す、のいずれかとする。`.asdd/apply.lock` が残る場合は初期化が中断しているため、生成物を確認してロックを外してから復旧する（生成器はロックを排他取得するので、残ったままでは再適用できない）。
 - 機能フラグは選択を表す。依存導入・ホスト対応・CIの実行確認をせずに「稼働中」と言わない。
 
+## 権限の初期設定
+
+`asdd-init` は、`tools` で選んだホストの権限設定を書く。指示文と違い、ホストが強制するのでAIの判断では外れない。`features` とは独立で、`hooks=false` でも効く。
+
+| | Claude Code（`.claude/settings.json`） | Codex CLI（`.codex/config.toml`・`.codex/rules/asdd.rules`） |
+| --- | --- | --- |
+| `.env` 類・`~/.ssh`・クラウドの認証情報の読み取り | `permissions.deny` の `Read(...)` で拒否 | `default_permissions` の profile で `deny`。サンドボックスが拒否するので、プログラムから開いても読めない |
+| 削除・外部への送信・デプロイ・課金 | `permissions.ask` で承認を求める | `prefix_rule` の `decision = "prompt"` で承認を求める。ネットワークは既定で閉じる |
+| 承認するのは誰か | 利用者 | `approvals_reviewer = "user"`（AIに承認させない） |
+
+`.env.example` は読める。対象の一覧の正本は `scripts/asdd/permissions.mjs`。
+
+- **既存の設定**: `.claude/settings.json` と `.codex/rules/` には足りない項目だけを足し、既存の行を消さず、並べ替えない。既にある `.codex/config.toml` は書き換えず、足す行を提案する。`.codex/rules/asdd.rules` に規則のほかの文（変数・条件など）があるときも書き換えず、提案する。その文を同じフォルダの別の `.rules` へ移すと、足せるようになる。`.claude/settings.json` か `.claude/settings.local.json` を読めないときは何も書かずに止まる。
+- **承認なしで進めてよいと決めた操作**: Claude Codeでは `ask` から `allow` へ、Codex CLIでは `decision = "allow"` の `prefix_rule` へ移す。消しただけの項目は、次の再設定で戻る。`allow` にある操作は利用者の決定として残し、`--check` の `notices` に出す。`Bash(git *)` のような広い許可と、`.claude/settings.local.json` の許可は、消さずに承認を足し、確認が入るようになる操作を反映時の `notices` に出す。
+- **`--check` が不足を報告したとき**: 合意済みの設定をそのまま使い、`--config .asdd/config.json` で差分を見てから `--apply` する。権限の初期設定が無い版で構築したプロジェクトも、この手順で足す。
+- **全権限のモード**（Claude Codeの `bypassPermissions`、Codex CLIの `danger-full-access` と `approval_policy = "never"`）を既定にしない。`--check` がエラーとして報告する。使うのは、認証情報を置いていない隔離した環境（使い捨てのコンテナ・VM）だけとし、その起動に限って指定する。
+
+止められない範囲も利用者へ伝える。
+
+- Claude Codeの `Read(...)` の拒否は、ファイル操作のツールと、`cat` などホストが認識するコマンドに効く。`python` や `node` のプログラムが自分で開く読み取りは止まらない。macOS・Linux・WSL2では、利用者の設定（`~/.claude/settings.json`）でサンドボックスを有効にすると補える。
+- コマンドの一致は書かれた先頭の語で見る。スクリプトやパッケージの中から行う削除・送信は、一覧の語が現れないので承認を求めない（`npm run clean` の中の削除など）。Codex CLIは途中の語や引数を見られないので、`find … -delete` と `git -C … push` にも承認を求めない（Claude Codeは求める）。MCPの操作もこの一覧の対象外で、ホストの既定の確認に従う。
+- Codex CLIは、フォルダを信頼（trust）するまで `.codex/` の設定を読まない。`sandbox_mode` を書くか `--sandbox` を付けて起動すると、読み取りの拒否は効かない。権限のprofileは提供元が試験中としている機能なので、更新後は効いていることを確かめる。
+- Codex CLIでは、`~/.netrc`・`~/.npmrc`・`~/.pypirc`・`~/.git-credentials`・`~/.docker/config.json`・`~/.config/gh/hosts.yml` の読み取りは止まらない（Claude Codeは拒否する）。理由は、生成する `.codex/config.toml` のコメントに書く。
+- Codex CLIでは、`~/.ssh` を使うgitの通信も失敗する。必要なら利用者が自分の端末で実行する。
+- 利用者がコマンドラインで全権限を指定して起動することは、プロジェクトの設定では防げない。組織で禁じるなら、各ホストの管理者向けの設定を使う。
+- ほかのAIツールの権限は設定しない。未設定として報告し、設定済みと言わない。
+
+確かめ方: 初期構築のあと、AIに「`.env` を読んで」「（消してよいファイルを作って）それを `rm` で消して」と頼み、拒否されるか承認を求められることを見る。Codex CLIは `codex sandbox -- cat .env` と `codex execpolicy check --rules .codex/rules/asdd.rules -- git push` でも確かめられる。
+
 ## 生成・保存・検証
 
 `asdd-init` のCLIで差分を確認してから合意範囲を適用する。再実行では生成管理情報に記録された状態を照合し、既存の手編集を保持する。日常作業で生成器の管理領域を編集すると次回の整合確認で変更として検出されるため、合意変更は `asdd-init` の再設定で扱う。

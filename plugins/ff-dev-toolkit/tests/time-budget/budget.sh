@@ -347,7 +347,7 @@ remeasure_suite() { # <tests_dir> <suite_name> -> stdout: ms<TAB>user<TAB>sys
 
 cmd_judge() {
   local baseline="" tests_dir="" table base now ref rc=0
-  local eval1 judged=0 over=0 missing=0 remeasured=0
+  local eval1 judged=0 over=0 missing=0 remeasured=0 before_over sc_version
   local kind name ms lim src orig_raw orig_norm
   local script tries valid_tries attempt cand_ms min_ms passed_within
   local eval_out cand_over cand_raw cand_norm min_raw min_norm
@@ -440,6 +440,7 @@ cmd_judge() {
         printf '✗ 時間予算: %s の CPU 時間を計測できませんでした（計測値が無い suite を上限内と見なさない）\n' "$name" >&2
         ;;
       OVER)
+        before_over=$over
         judged=$((judged + 1))
         if [[ -n "$tests_dir" && "$REMEASURE_REPS" -gt 0 ]]; then
           remeasured=$((remeasured + 1))
@@ -552,6 +553,10 @@ cmd_judge() {
           over=$((over + 1))
           printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms）\n' \
             "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now0" >&2
+        fi
+        if [[ "$over" -gt "$before_over" && ( "$name" == shellcheck || "$name" == shellcheck-part2 ) ]]; then
+          sc_version="$(shellcheck --version 2>/dev/null | awk '/^version: / {print $2}' || true)"
+          echo "  $name で使用した shellcheck の版は ${sc_version:-不明} です。docs/04-quality/TESTING.md「Linux の aarch64 での時間予算」を参照してください。" >&2
         fi
         ;;
     esac

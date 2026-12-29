@@ -79,6 +79,11 @@
 #   記録の破損を見ずに時間切れと数えると F22e が赤になる。写しの置き場をセッションで共有した hook は、やり直しを入れた後も F22 が赤のまま。
 #   待たせた側を決まった 1.5 秒で起こす形へ戻すと、先に走る側を 2 秒遅らせた回（HOOK_INPUT_DELAY=2）に F22 が赤になる。
 #   やり直しの回も実物の hook で回す形へ戻すと、実物の上限を 250〜450 ミリ秒に縮めた回に F22 が 3 回とも時間切れで赤になる。
+# 空振り検出: F22d の判定（Issue `#3446`。2026-12-29 に Linux / bash 5.2.37 で F22 の塊だけを回して実測、対照 9/0、12 変異すべて赤）。壊れた回もやり直すと F22d・F22f、並びの判定を「1 回目から壊れる」だけに戻すと F22f が赤になる。
+#   3 回とも時間切れの並びや、bad で終わる並びをすべて受けると F22g、4 回まで増やすと F22c・F22g、時間切れの回をやり直さないと
+#   F22b・F22c・F22f・F22g、記録が壊れたかを見ない・待たせた側の記録だけを見ると F22h が赤になる。針が外れる入力では、写しの置き場の
+#   名前が変わって共有の複製が元のままだと F22d・F22f、上限の変数名が変わって縮めた複製が元のままだと F22c・F22f・F22g、
+#   共有の複製の上限だけを縮めないと F22f・F22g、残り時間なしの文言が変わると F22c・F22f・F22g が赤になる。
 #
 # J の sandbox 再現（2026-10-28、bash 5.2.37 で実測）:
 #   書き込み不可の TMPDIR だけでは here-document は落ちない。bash は TMPDIR が書けないと
@@ -978,6 +983,7 @@ F22_CUT="$SHORT_ROOT/hooks/f22-cut.sh"; F22_LONG="$SHORT_ROOT/hooks/f22-long.sh"
 sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=1000/' "$HOOK" > "$F22_CUT"
 sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=30000/' "$HOOK" > "$F22_LONG"
 sed -e 's/ff-decision-tree\.\$\$\.\$RANDOM/ff-decision-tree.${session_id}/' -e 's/umask 077 && mkdir "/umask 077 \&\& mkdir -p "/' "$F22_LONG" > "$F22_SHARED"
+F22_SHARED_CUT="$SHORT_ROOT/hooks/f22-shared-cut.sh"; sed 's/^ROUTE_DEADLINE_MS=.*/ROUTE_DEADLINE_MS=50/' "$F22_SHARED" > "$F22_SHARED_CUT"
 f22_want="fast	docs-only"
 f22_read() { # 記録の経路と理由を出して、記録を消す。記録が無い回は -、中身の無い記録は ?（壊れた記録として扱う）
   local file="$STATE/metrics/sessions/s22.route" value
@@ -1039,12 +1045,31 @@ f22_measure "$F22_CUT" "$F22_LONG"
 [ "$f22_seq" = "late ok" ] && ok "F22b 1 回目だけ時間切れなら、やり直した回の記録で判定する" || bad "F22b 1 回目だけ時間切れ: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
 f22_measure "$SHORT_ROOT/hooks/decision-tree.sh"
 [ "$f22_seq" = "late late late" ] && ok "F22c 3 回とも時間切れなら、合格にしない" || bad "F22c 3 回とも時間切れ: 各回=[$f22_seq] err=[$f22_err]"
+f22_broke() { # 時間切れの回は数えず、最初に壊れた回で止まり、その回の記録が壊れているときだけ 0
+  case "$f22_seq" in bad | "late bad" | "late late bad") ;; *) return 1 ;; esac
+  # 壊れるのは、ふつうは待たせた側。先に走る側が動いている間に待たせた側の上限が来ると、先に走る側が壊れて、待たせた側は記録なしになる
+  case "$f22_first/$f22_second" in "$f22_want/$f22_want" | "$f22_want/-" | "-/$f22_want" | "-/-") return 1 ;; esac
+}
 f22_measure "$F22_SHARED"
-if [ "$f22_seq" = bad ] && [ "$f22_first" = "$f22_want" ] && [ "$f22_second" != "-" ] && [ "$f22_second" != "$f22_want" ]; then
-  ok "F22d 互いの写しを消して記録が壊れた回は、やり直さずに赤にする（後=[${f22_second}]）"
-else
-  bad "F22d 写しを共有した回: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
-fi
+f22_broke && ok "F22d 互いの写しを消して記録が壊れた回は、やり直さずに赤にする（各回: ${f22_seq} 先=[${f22_first}] 後=[${f22_second}]）" \
+  || bad "F22d 写しを共有した回: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
+# 1 回目だけを必ず時間切れにする。上限を 50 ミリ秒にした複製は、ルータを起動せずに抜けるので、混み具合に左右されない
+f22_measure "$F22_SHARED_CUT" "$F22_SHARED"
+[ "${f22_seq#late }" != "$f22_seq" ] && f22_broke && ok "F22f 写しを共有した回の 1 回目だけ時間切れなら、その後に壊れた回で判定する（各回: ${f22_seq}）" \
+  || bad "F22f 写しを共有した回の 1 回目だけ時間切れ: 各回=[$f22_seq] 先=[$f22_first] 後=[$f22_second] err=[$f22_err]"
+f22_measure "$F22_SHARED_CUT"; f22_loose=""
+if [ "$f22_seq" != "late late late" ] || f22_broke; then f22_loose=" 3 回とも時間切れ=[$f22_seq]"; fi
+f22_first="$f22_want"; f22_second="fast	small-diff"
+for f22_seq in "" ok "late ok" "bad bad" "bad bad bad" "bad late bad" "late bad bad" "late late late" "late late late bad"; do
+  ! f22_broke || f22_loose="$f22_loose [$f22_seq]"
+done
+[ -z "$f22_loose" ] && ok "F22g 写しを共有した回が 3 回とも時間切れの並びと、壊れた回の後に続きがある並びは、合格にしない" || bad "F22g 合格にした並び:$f22_loose"
+f22_seq=bad; f22_loose=""
+for f22_pair in "$f22_want/$f22_want" "$f22_want/-" "-/$f22_want" "-/-"; do
+  f22_first="${f22_pair%/*}"; f22_second="${f22_pair##*/}"; ! f22_broke || f22_loose="$f22_loose [$f22_pair]"
+done
+f22_first="fast	small-diff"; f22_second="-"; f22_broke || f22_loose="$f22_loose 先だけが壊れた回を数えない"
+[ -z "$f22_loose" ] && ok "F22h 先に走る側だけが壊れた回も壊れた回に数え、どちらの記録も壊れていない回は数えない" || bad "F22h 記録の見分け:$f22_loose"
 f22_err="ルータが 4.300 秒で終わらないため止めました"; f22_seq=""
 for f22_broken in "full	implementation" ""; do
   f22_first="$f22_want"; [ -z "$f22_broken" ] || f22_broken="t	1	$f22_broken"

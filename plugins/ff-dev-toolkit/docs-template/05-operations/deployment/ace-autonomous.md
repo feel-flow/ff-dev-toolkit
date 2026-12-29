@@ -30,12 +30,13 @@ post-merge hook（任意）
   → scripts/ace/run-subagent.sh
        → 排他ロック（mkdir ベース等）
        → git worktree add（専用ディレクトリ）
-       → claude -p --agent ace-capture --permission-mode bypassPermissions（例）
+       → claude -p --agent ace-capture --permission-mode bypassPermissions（例。隔離した環境だけで使う。下の注記）
        → draft PR / 条件付き squash merge
        → worktree 削除・ロック解放
 ```
 
 - **親セッションからの分離**: `nohup` / `disown` 等でシェルジョブを切り離し、マージ直後にターミナルを閉じても継続可能にします。
+- **`bypassPermissions` は隔離した環境だけで使う**: 上の例は、確認をすべて省く全権限のモードを指定している。worktree はファイルの作業場所を分けるだけで、認証情報やネットワークからは隔離しない。この指定は、認証情報を置いていない使い捨てのコンテナ・VM の中だけで使い、`.claude/settings.json` の既定にしない。普段の端末で動かすなら、`--permission-mode` を付けず、必要な操作だけを `permissions.allow` に入れる。`/asdd-init` が `ask` に入れた操作（`git push` や `gh pr create`）は、承認する人がいない `claude -p` では実行されないので、自動で進めると決めた操作だけを `allow` へ移す。
 - **`ACE_CLAUDE_CMD`**: 信頼できる固定コマンドのみを設定し、未検証の外部入力を連結しないこと（シェルインジェクション対策）。
 - **garden wall**: 変更を許可するパスを **環境変数 `ACE_GARDEN_WALL_PATHS`**（カンマ区切り）でホワイトリスト化し、自動マージ時の blast radius を限定します（プロジェクトごとに必ず設定）。
 - **Git の使い分け**: リポジトリルートや ref の解決には `git rev-parse` 等の **スクリプト向けコマンド** を使い、worktree のライフサイクルは `git worktree` に任せます（低レベル API での再実装は非推奨）。

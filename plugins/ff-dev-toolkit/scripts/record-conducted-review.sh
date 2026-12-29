@@ -120,12 +120,23 @@ trap 'rcr_cleanup; exit 130' INT
 trap 'rcr_cleanup; exit 143' TERM
 trap 'rcr_cleanup; exit 129' HUP
 
-# 同一ブランチへの同時初回作成・同時追記による上書きを防ぐため、mkdir で排他取得する。
+# 排他のフォルダを作る。自分が作れた回だけ rc 0。外部の mkdir の rc は排他に使えない: uutils coreutils（Ubuntu 26.04 の
+# 既定）の mkdir は、別のプロセスが先に作った競合でも rc 0 で終わることがある（0.10.0 で実測。Issue `#3438`）。
+# perl が無い・起動できない環境では mkdir を使う（GNU / BSD の mkdir は排他になる。uutils が既定の Ubuntu には perl が
+# 必ず入る）。17 は「perl は動いたが作れなかった」の印で、perl 自身の失敗（126・127・1・2 など）と分ける
+rcr_lock_mkdir() { # <フォルダ>
+  local rc=0
+  perl -e 'mkdir $ARGV[0] or exit 17' -- "$1" || rc=$?
+  case "$rc" in 0 | 17) return "$rc" ;; esac
+  mkdir -- "$1"
+}
+
+# 同一ブランチへの同時初回作成・同時追記による上書きを防ぐため、フォルダの作成で排他取得する。
 if [ -L "$lock_dir" ]; then
   usage_error "ロック先が symlink です: $(rr_shq "$lock_dir")"
 fi
 lock_try=0
-while ! mkdir "$lock_dir" 2>/dev/null; do
+while ! rcr_lock_mkdir "$lock_dir" 2>/dev/null; do
   lock_try=$((lock_try + 1))
   if [ "$lock_try" -ge 50 ]; then
     usage_error "記録のロックを取得できません（同時実行または残存ロック: $(rr_shq "$lock_dir")）"

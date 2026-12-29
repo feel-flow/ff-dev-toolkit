@@ -225,6 +225,18 @@ run_legacy_root_cases() {
   if legacy_ns "$TMP/legacy-lock.log" "$OUT" || [[ ! -d "$OUT/.multi-agent-run.lock" ]] || ! no_sibling "$OUT"; then
     bad 'legacy root with a live-run lock name was moved'
   else ok 'legacy root holding an older run lock is refused in place'; fi
+  # The lock appears between the first checks and the claim, and mkdir reports success anyway (uutils after a
+  # race, Issue `#3438`). The date stand-in plants it only when asked for the sibling's name, right before the claim.
+  legacy_plant "$OUT"
+  ff_blind_mkdir_write "$TMP/late-lock" || bad 'cannot write the mkdir stand-in'
+  # shellcheck disable=SC2016 # expanded inside the stand-in
+  printf '%s\n' '#!/bin/sh' 'case "$*" in *%Y%m%dT%H%M%SZ) /bin/mkdir "$LATE_LOCK" 2>/dev/null && echo planted >> "$LATE_LOCK_LOG" ;; esac' 'exec /bin/date "$@"' > "$TMP/late-lock/date"
+  chmod +x "$TMP/late-lock/date"
+  : > "$TMP/late-lock.log"
+  if ( export LATE_LOCK="$OUT/.multi-agent-run.lock" LATE_LOCK_LOG="$TMP/late-lock.log" PATH="$TMP/late-lock:$PATH"
+       legacy_ns "$TMP/legacy-late-lock.log" "$OUT" ) || [[ ! -d "$OUT/.multi-agent-run.lock" || ! -s "$TMP/late-lock.log" ]] || ! no_sibling "$OUT"; then
+    bad 'legacy root was moved although another run took the lock right before the claim'
+  else ok 'legacy root is refused in place when another run takes the lock right before the claim'; fi
 
   # prepare failing after the set-aside puts the root back under its original (ignored) name.
   legacy_plant "$OUT"

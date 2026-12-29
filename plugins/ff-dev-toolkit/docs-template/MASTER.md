@@ -1,10 +1,10 @@
 ---
 title: "MASTER"
-version: "1.12.1"
+version: "1.13.0"
 status: "draft"
 owner: "@your-github-handle"
 created: "YYYY-MM-DD"
-updated: "2026-12-22"
+updated: "2026-12-29"
 changeImpact: "low"
 ---
 
@@ -541,6 +541,7 @@ metrics:
 
 コア7以外に、次を参照すると品質ゲートとレビュー観点が揃いやすい。
 
+- 04-quality/ON_DEMAND_CHECKS.md（外部連携の導入、アプリ公開前の3点、形だけのテストの発見、出典とライセンス、事故の初動）— `${CLAUDE_PLUGIN_ROOT}/docs-template/04-quality/ON_DEMAND_CHECKS.md` からコピーし、該当する節だけを開く
 - 04-quality/GUARDRAILS_THREE_LAYERS.md（ガードレール3層: 仕様・自動チェック・人間レビュー）と 04-quality/SECURITY_REVIEW_CHECKLIST.md（セキュリティレビューチェックリスト。PR用）— 相互に参照するので 2 文書を一緒にコピーする。`${CLAUDE_PLUGIN_ROOT}/docs-template/04-quality/GUARDRAILS_THREE_LAYERS.md` と `${CLAUDE_PLUGIN_ROOT}/docs-template/04-quality/SECURITY_REVIEW_CHECKLIST.md` からコピー
 - 05-operations/deployment/sbom.md（SBOM の生成・保存・利用。SBOM 本体は依存関係から生成する成果物で手で編集しない — 人が書くのはこの運用文書。継続運用・外部公開で採用を検討する）と 05-operations/deployment/key-inventory.md（外部連携のキー一覧のテンプレートと運用ルール。SBOM が依存部品から生成する成果物であるのに対し、キー一覧は運用事実を人が確認して書く管理文書。どちらも秘密の値の保管庫ではない。実際の一覧はアクセス制限したプロジェクト文書に置き、本テンプレートや公開リポジトリに混ぜない）— 相互に参照するので 2 文書を一緒にコピーする。`${CLAUDE_PLUGIN_ROOT}/docs-template/05-operations/deployment/sbom.md` と `${CLAUDE_PLUGIN_ROOT}/docs-template/05-operations/deployment/key-inventory.md` からコピー
 
@@ -732,6 +733,10 @@ Changelog エントリには以下のカテゴリを使用する（[Keep a Chang
 - [ ] 定数の配置が層責務に沿っている（Domain/Application/Infrastructure）
 
 ## Changelog
+
+### [1.13.0] - 2026-12-29
+
+- 必要時にコピーする品質・セキュリティの文書に、五つの場面別の確認手順を追加した。
 
 ### [1.12.1] - 2026-12-22
 

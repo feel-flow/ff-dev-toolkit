@@ -47,7 +47,7 @@
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-*.sh scripts/lib/knowledge-read-*
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/ .claude-plugin/plugin.json
 # run-all-depends: skills/multi-review/SKILL.md docs-template/05-operations/deployment/multi-cli-review-orchestration.md
-# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh
+# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh tests/lib/blind-mkdir.sh
 # run-all-depends: hooks/guard-review-in-flight.sh hooks/asdd-hook-gate.sh hooks/asdd-feature.mjs scripts/asdd/config.mjs
 # run-all-depends: scripts/review-evidence.py scripts/lib/stop-block*.sh scripts/lib/l4-declarations.tsv tests/lib/review-*.sh tests/lib/heredoc-strip*.sh
 
@@ -59,6 +59,8 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 # fixture リポジトリの identity を呼び出し元へ漏らさない（Issue #1348 / #1368）
 # shellcheck source=../lib/git-fixture.sh
 . "$SCRIPT_DIR/../lib/git-fixture.sh"
+# shellcheck source=../lib/blind-mkdir.sh
+. "$SCRIPT_DIR/../lib/blind-mkdir.sh"
 
 MULTI_AGENT="$PLUGIN_ROOT/scripts/multi-agent.sh"
 

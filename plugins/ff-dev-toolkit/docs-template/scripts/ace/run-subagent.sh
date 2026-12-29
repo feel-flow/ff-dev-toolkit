@@ -33,7 +33,18 @@ readonly LOCK_DIR="${REPO_ROOT}/${ACE_SUBAGENT_LOCK_DIR_RELATIVE}"
 readonly LOCK_INSTANCE="${LOCK_DIR}/${ACE_LOCK_INSTANCE_DIR_NAME}"
 mkdir -p "$LOCK_DIR"
 
-if ! mkdir "$LOCK_INSTANCE" 2>/dev/null; then
+# 排他のフォルダを作る。自分が作れた回だけ rc 0。外部の mkdir の rc は排他に使えない: uutils coreutils（Ubuntu 26.04 の
+# 既定）の mkdir は、別のプロセスが先に作った競合でも rc 0 で終わることがある（0.10.0 で実測。Issue `#3438`）。
+# perl が無い・起動できない環境では mkdir を使う（GNU / BSD の mkdir は排他になる。uutils が既定の Ubuntu には perl が
+# 必ず入る）。17 は「perl は動いたが作れなかった」の印で、perl 自身の失敗（126・127・1・2 など）と分ける
+lock_mkdir() { # <フォルダ>
+  local rc=0
+  perl -e 'mkdir $ARGV[0] or exit 17' -- "$1" || rc=$?
+  case "$rc" in 0 | 17) return "$rc" ;; esac
+  mkdir -- "$1"
+}
+
+if ! lock_mkdir "$LOCK_INSTANCE" 2>/dev/null; then
   echo 'ace-capture: 別プロセスが実行中のためスキップします。' >&2
   exit 0
 fi
@@ -76,6 +87,7 @@ if [[ -n "${ACE_CLAUDE_CMD:-}" ]]; then
 else
   echo 'ace-capture: ACE_CLAUDE_CMD が未設定のため、コマンドはスキップされました。'
   echo '  例: export ACE_CLAUDE_CMD='\''RETROSPECTIVE_MODE=off claude -p --agent ace-capture --permission-mode bypassPermissions "..."'\'''
+  echo '  （bypassPermissions は確認をすべて省く全権限のモード。認証情報を置いていない使い捨てのコンテナ・VM の中だけで使い、普段の端末では外して、必要な操作だけを permissions.allow に入れる）'
   echo '  （入れ子の非対話 claude -p は hook 側で判別できないため、起動側で RETROSPECTIVE_MODE=off を前置する）'
 fi
 

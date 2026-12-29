@@ -10,13 +10,17 @@
 #       review-route.sh --files docs/a.md --lines 12
 #
 # 出力（stdout。行頭一致で機械可読）:
-#   route.sh の DT_* 行をそのまま通したうえで、次の 4 行を足す:
+#   route.sh の DT_* 行をそのまま通したうえで、次の 5 行を足す:
 #   REVIEW_ROUTE=fast|full|none
 #   REVIEW_LANES=parent-read+codex:1 | codex:1+claude:4 | host
 #       fast … 親（オーケストレータ）が diff を直読し、Codex を 1 レーンだけ起動する（Claude の
 #              4 観点は起動しない）
 #       full … 現行の 5 レーン（Codex 1 + Claude 4 観点）
 #       none … レーン構成をホストが判定する（判定理由を完了報告へ 1 行で添える）
+#   REVIEW_LANES_SCOPE=external-cli | host
+#       external-cli … REVIEW_LANES は外部 CLI 経路（multi-review.sh --route）の構成（fast は親の直読を含む）。
+#                      fast / full は変更規模の経路で、主担当を切り替える指示ではない
+#       host         … none。レーン構成はホストが決める
 #   REVIEW_REQUIRED_PERSPECTIVES=comma-separated admission coverage (none: empty)
 #   REVIEW_REPORT_LINE=経路: <route>（根拠: <理由> / <N> 行）
 #       <理由> は DT_REASON の写像（docs-only → docs のみ / small-diff → 小さい差分 /
@@ -28,6 +32,8 @@
 #   REVIEW_SECURITY_EVIDENCE=<path>            … yes の根拠（1 行 1 path）
 #   REVIEW_PRIMARY_HOST=claude-code|codex-cli|grok-cli|antigravity-cli|unknown … CLAUDECODE=1 / CODEX_THREAD_ID
 #       （Codex CLI が自身の起動するシェルへ渡す）/ GROK_AGENT / ANTIGRAVITY_AGENT=1 から判定（2 つ以上立つ回・どれも無い回は unknown）
+#   REVIEW_PRIMARY_LINE=主担当レビュー: …   … ホストの既定担当（ネイティブレビュー）と REVIEW_LANES の関係を
+#       人が読む 1 行。予定であり、レビュー完了の証拠にはならない。unknown の回は担当を断定しない
 #   REVIEW_SECURITY_BASE_CHECK=match|mismatch|no-origin-head|unchecked
 #       /security-review は origin/HEAD を基点に固定するので、差分モードの base と照合する
 #       （--files / --files-from は base を持たないので unchecked）。Codex Security の diff scan と
@@ -261,10 +267,12 @@ if [ ! -f "$ROUTER" ]; then
   echo "✗ review-route: 決定木のルータがありません: $ROUTER" >&2
   echo "REVIEW_ROUTE=none"
   echo "REVIEW_LANES=host"
+  echo "REVIEW_LANES_SCOPE=host"
   echo "REVIEW_REPORT_LINE=経路: none（根拠: 判定不能（決定木のルータがありません） / 行数不明）"
   # 分類も根が持つので出せない。該当なしへ倒さず unknown にする（主担当の判定はしない）
   echo "REVIEW_SECURITY_SENSITIVE=unknown"
   echo "REVIEW_PRIMARY_HOST=unknown"
+  echo "REVIEW_PRIMARY_LINE=主担当レビュー: 判定不能（決定木のルータがありません）"
   echo "REVIEW_SECURITY_BASE_CHECK=unchecked"
   echo "REVIEW_SECURITY_GATE=unverified"
   echo "REVIEW_SECURITY_REPORT_LINE=専用セキュリティゲート: 未確認（判定不能: 決定木のルータがありません）"
@@ -400,12 +408,13 @@ case "$lines" in
 esac
 
 case "$route" in
-  fast) lanes="parent-read+codex:1" ;;
-  full) lanes="codex:1+claude:4" ;;
-  *) lanes="host" ;;
+  fast) lanes="parent-read+codex:1"; lanes_scope="external-cli" ;;
+  full) lanes="codex:1+claude:4"; lanes_scope="external-cli" ;;
+  *) lanes="host"; lanes_scope="host" ;;
 esac
 echo "REVIEW_ROUTE=${route}"
 echo "REVIEW_LANES=${lanes}"
+echo "REVIEW_LANES_SCOPE=${lanes_scope}"
 case "$route" in
   fast) required="comprehensive-review" ;;
   full) required="comprehensive-review,code-review,error-handler-hunt,test-analysis,comment-analysis" ;;
@@ -623,6 +632,16 @@ esac
 echo "REVIEW_SECURITY_SENSITIVE=${sec}"
 [ -z "$sec_evidence" ] || [ "$sec" != "yes" ] || printf '%s\n' "$sec_evidence" | awk 'NF { print "REVIEW_SECURITY_EVIDENCE=" $0 }'
 echo "REVIEW_PRIMARY_HOST=${host}"
+# REVIEW_LANES の full を「主担当を外部 CLI へ替える指示」と読ませない。値は変えず、関係を 1 行で添える
+if [ "$host" = "unknown" ]; then
+  primary_line="判定不能（ホストの印が無いか 2 つ以上ある）"
+else
+  primary_line="${host} のネイティブレビュー（既定）"
+fi
+if [ "$lanes_scope" = "external-cli" ]; then
+  primary_line="${primary_line}。REVIEW_LANES は外部 CLI 経路（multi-review.sh --route）の構成で、主担当を切り替えない"
+fi
+echo "REVIEW_PRIMARY_LINE=主担当レビュー: ${primary_line}"
 echo "REVIEW_SECURITY_BASE_CHECK=${base_check}"
 echo "REVIEW_SECURITY_GATE=${gate}"
 echo "REVIEW_SECURITY_REPORT_LINE=専用セキュリティゲート: ${report}"

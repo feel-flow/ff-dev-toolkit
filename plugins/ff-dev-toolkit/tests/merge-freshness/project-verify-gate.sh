@@ -2,6 +2,7 @@
 # 空振り検出: 未追跡ファイルの除外（Issue `#3211`）で、run.sh が除外指定を無視する変異は開始時 DIRTY=no の検査で、汚れた木でしか記録器へ問い合わせない変異は clean な木の不正パターンが exit 2 にならず、いずれも rc 1（2026-12-08 macOS 実測）。
 # 空振り検出: 記録器の probe から除外指定の unset を外す変異は、'**' を指定した回の probe が落ちて exit 2（2026-12-09 macOS 実測）。
 # 空振り検出: 空・別のスキル、異なるホスト実体、別名マニフェスト、空・欠落した記録器、symlink の scripts に対し、pnpm が起動せず exit 2 になることを検査する。
+# 空振り検出: 秘密情報の検査（Issue `#3432`）を呼ばない・終了コードを捨てる・PR 用の入口だけ呼ばない変異は、検出（1）と実行不能（2）の回に pnpm が起動して rc 1。検査の欠落・空は exit 2 になることを検査する。
 set -euo pipefail
 
 source_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -17,6 +18,12 @@ cp "$source_root/skills/verify-gate/scripts/run.sh" "$skill/scripts/run.sh"
 cp "$source_root/scripts/record-gate-head.sh" "$plugin/scripts/record-gate-head.sh"
 cp "$source_root/scripts/lib/abs-path.sh" "$plugin/scripts/lib/abs-path.sh"
 cp "$source_root/.claude-plugin/plugin.json" "$plugin/.claude-plugin/plugin.json"
+# 検査そのものは tests/secret-scan が測る。ここでは、ゲートの前に呼ぶことと終了コードの扱いだけを見る。
+cat > "$plugin/scripts/secret-scan.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "SECRET_SCAN_STUB args=$#"
+exit "${FIXTURE_SCAN_STATUS:-0}"
+STUB
 
 cat > "$fixture/bin/pnpm" <<'STUB'
 #!/usr/bin/env bash
@@ -70,6 +77,19 @@ status=0
 bash "$skill/scripts/run.sh" --suite diff --toolkit-pr 2>"$fixture/status" || status=$?
 test "$status" -eq 2
 test ! -e "$PNPM_CALLED"
+# 秘密情報の検査は、どちらの入口でもゲートより先に走り、検出（1）と実行不能（2）はゲートを起動せずに止める。
+grep -Fx 'SECRET_SCAN_STUB args=0' "$fixture/status" && exit 1
+for scan_status in 1 2; do
+  for entry in --toolkit-pr --suite; do
+    rm -f "$PNPM_CALLED"
+    status=0
+    actual="$(FIXTURE_SCAN_STATUS="$scan_status" bash "$skill/scripts/run.sh" "$entry" 2>"$fixture/status")" || status=$?
+    test "$status" -eq "$scan_status"
+    test -z "$actual"
+    test ! -e "$PNPM_CALLED"
+    grep -Fx 'SECRET_SCAN_STUB args=0' "$fixture/status"
+  done
+done
 echo '{"scripts":{"verify:gate:pr":""}}' > package.json
 rm -f "$PNPM_CALLED"
 status=0
@@ -152,6 +172,11 @@ cp "$source_root/skills/verify-gate/SKILL.md" "$skill/SKILL.md"
 printf '%s\n' 'exit 0' > "$plugin/scripts/lib/abs-path.sh"
 assert_stops
 cp "$source_root/scripts/lib/abs-path.sh" "$plugin/scripts/lib/abs-path.sh"
+mv -- "$plugin/scripts/secret-scan.sh" "$fixture/secret-scan.sh"
+assert_stops
+: > "$plugin/scripts/secret-scan.sh"
+assert_stops
+mv -f -- "$fixture/secret-scan.sh" "$plugin/scripts/secret-scan.sh"
 CLAUDE_PLUGIN_ROOT="$fixture/missing-toolkit" assert_stops
 GROK_PLUGIN_ROOT="$fixture" assert_stops
 mv -- "$plugin/scripts" "$fixture/other-scripts"

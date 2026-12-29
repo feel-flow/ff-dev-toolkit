@@ -6,7 +6,10 @@ import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { apply } from '../../scripts/asdd/generate.mjs';
-import { recordWork, workStatus } from '../../scripts/asdd/work.mjs';
+import { recordWork as recordWithScan, workStatus } from '../../scripts/asdd/work.mjs';
+
+// The scan needs gitleaks; tests/secret-scan covers it. Here only its verdict matters, and it passes unless a test says otherwise.
+const recordWork = (root, record, options) => recordWithScan(root, record, { secretScan: () => ({}), ...options });
 
 function fixture(t, history = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'asdd-work-'));
@@ -88,6 +91,83 @@ test('unapproved, internal and symlink artifact paths are rejected before remote
   fs.symlinkSync('/etc/hosts', path.join(f.root, 'output/linked'));
   assert.throws(() => recordWork(f.root, { ...f.record, files: ['output/linked'] }, { command: f.command, apply: true }), /Symlink/);
   assert.equal(f.calls.length, 0);
+});
+test('a secret finding or an unusable scan stops the save before commit and leaves nothing staged', t => {
+  const f = fixture(t, true);
+  const git = args => execFileSync('git', args, { cwd: f.root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  git(['init', '-b', 'main']); git(['config', 'user.name', 'ASDD test']); git(['config', 'user.email', 'asdd@example.invalid']);
+  const remote = path.join(f.root, 'remote.git'); git(['init', '--bare', remote]); git(['remote', 'add', 'origin', remote]);
+  const command = (cmd, args, input) => {
+    if (cmd === 'gh') return f.command(cmd, args, input);
+    if (args[0] === 'remote') return 'https://github.com/example/project.git';
+    return git(args);
+  };
+  let staged;
+  const secretScan = root => { assert.equal(root, f.root); staged = git(['diff', '--cached', '--name-only']); return { finding: '✗ output/notice.md:1' }; };
+  const stopped = recordWithScan(f.root, f.record, { command, secretScan, apply: true });
+  assert.equal(staged, 'output/notice.md');
+  assert.equal(stopped.status, 'unsynced'); assert.match(stopped.error, /履歴を保存していません.*notice\.md:1/);
+  assert.equal(stopped.commit, null); assert.equal(stopped.pushed, false);
+  assert.equal(git(['diff', '--cached', '--name-only']), ''); assert.throws(() => git(['rev-parse', '--verify', 'HEAD']));
+  // The default scan runs the bundled script; without gitleaks (or git) it must stop, never pass.
+  const savedPath = process.env.PATH;
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'asdd-scan-')); t.after(() => { process.env.PATH = savedPath; fs.rmSync(bin, { recursive: true, force: true }); });
+  process.env.PATH = bin;
+  const unusable = recordWithScan(f.root, f.record, { apply: true, command: (cmd, args, input) => {
+    process.env.PATH = savedPath;
+    try { return command(cmd, args, input); } finally { process.env.PATH = bin; }
+  } });
+  process.env.PATH = savedPath;
+  assert.equal(unusable.status, 'unsynced'); assert.match(unusable.error, /合格ではありません/); assert.equal(unusable.commit, null);
+  // A failed unstage must not hide the finding.
+  const stuck = recordWithScan(f.root, f.record, { secretScan, apply: true, command: (cmd, args, input) => {
+    if (cmd === 'git' && args[0] === 'reset') throw Object.assign(new Error('locked'), { status: 128 });
+    return command(cmd, args, input);
+  } });
+  assert.match(stuck.error, /notice\.md:1[^]*ステージに残っています/);
+  git(['reset', '-q']);
+  // Once the file is fixed, the same task is saved.
+  fs.writeFileSync(path.join(f.root, 'output/notice.md'), '直したお知らせ');
+  assert.equal(recordWork(f.root, f.record, { command, apply: true }).status, 'synced');
+});
+test('the bundled scan runs before commit and again on the commit to be pushed, message included', t => {
+  const f = fixture(t, true);
+  const git = args => execFileSync('git', args, { cwd: f.root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  git(['init', '-b', 'main']); git(['config', 'user.name', 'ASDD test']); git(['config', 'user.email', 'asdd@example.invalid']);
+  const remote = path.join(f.root, 'remote.git'); git(['init', '--bare', remote]); git(['remote', 'add', 'origin', remote]);
+  const command = (cmd, args, input) => {
+    if (cmd === 'gh') return f.command(cmd, args, input);
+    if (args[0] === 'remote') return 'https://github.com/example/project.git';
+    return git(args);
+  };
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'asdd-scan-')), savedPath = process.env.PATH;
+  t.after(() => { process.env.PATH = savedPath; fs.rmSync(bin, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(bin, 'gitleaks'), `#!/usr/bin/env perl
+my %o; my $c = shift; while (@ARGV) { my $n = shift; $o{$n} = $n =~ /^--(?:redact|no-banner)$/ ? 1 : shift; }
+my @r; my $n = 0; while (<STDIN>) { $n++; push @r, qq({"RuleID":"github-pat","StartLine":$n}) if /gh[p]_[A-Za-z0-9]{36}/; }
+open(my $f, '>', $o{'--report-path'}) or die; print {$f} '[' . join(',', @r) . ']'; close $f; exit(@r ? $o{'--exit-code'} : 0);
+`, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+  // Assembled here so that this file itself holds nothing shaped like a secret.
+  const value = ['gh', 'p_', 'aB3'.repeat(12)].join(''), notice = path.join(f.root, 'output/notice.md');
+  fs.writeFileSync(notice, `下書き\n${value}\n`);
+  const stopped = recordWithScan(f.root, f.record, { command, apply: true });
+  assert.equal(stopped.status, 'unsynced'); assert.match(stopped.error, /output\/notice\.md:2/); assert.equal(stopped.commit, null);
+  assert.ok(!stopped.error.includes(value));
+  fs.writeFileSync(notice, '直したお知らせ');
+  const titled = { ...f.record, title: `お知らせ ${value}` };
+  for (const attempt of ['first', 'retry']) {
+    const held = recordWithScan(f.root, titled, { command, apply: true });
+    assert.equal(held.status, 'unsynced', attempt); assert.match(held.error, /push していません.*Issue に送信済み[^]*コミットメッセージ:1/);
+    assert.ok(held.commit); assert.equal(held.pushed, false); assert.ok(!held.error.includes(value));
+    assert.equal(git(['ls-remote', '--heads', 'origin']), '');
+  }
+  git(['update-ref', '-d', 'HEAD']); git(['reset', '-q']);
+  // A pass must still say which content the scan could not read.
+  fs.writeFileSync(notice, `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 1\n`);
+  const saved = recordWithScan(f.root, f.record, { command, apply: true });
+  assert.equal(saved.status, 'synced'); assert.match(saved.scanNotes, /検査していないもの[^]*notice\.md（Git LFS の本体）/);
+  assert.notEqual(git(['ls-remote', '--heads', 'origin']), '');
 });
 test('real git saves only selected artifacts; push failure resumes without a second commit', t => {
   const f = fixture(t, true);

@@ -630,6 +630,51 @@ rm -rf "$_c55_wdir/start.lock"
 expect_rc 2 "55-K: 生存中 PID の start.lock は 60 秒経過扱いでも過剰回収せず rc=2"
 expect_has 'start-lock:' "55-K: start-lock 待機中の理由を名指し"
 
+# 55-K2: 競合した mkdir が、作れていないのに rc 0 で終わる環境（uutils。Issue `#3438`）でも、先に取られたロックを取った
+# ことにしない。ロックを作る 4 か所を 1 つずつ通す
+# shellcheck source=../../lib/blind-mkdir.sh
+. "$TESTS_DIR/lib/blind-mkdir.sh"
+_c55_bl="$_c55_fx/blind-mkdir"
+ff_blind_mkdir_write "$_c55_bl" || bad "55-K2: mkdir の代役を作れない"
+# 残骸を片付けた直後に、別のプロセスが先に取る / 回収用ロックを取る間に、元の持ち主が start.lock を放す
+printf '%s\n' '#!/bin/sh' '/bin/rm "$@"; rc=$?' \
+  'case "$*" in *start.lock.reclaim.*) /bin/mv "$C55_LK_DIR/next.lock" "$C55_LK_DIR/start.lock" 2>/dev/null ;; esac' 'exit "$rc"' > "$_c55_bl/rm"
+printf '%s\n' '#!/bin/sh' '[ ! -e "$C55_LK_DIR/drop" ] || /bin/rm -rf "$C55_LK_DIR/start.lock" "$C55_LK_DIR/drop"' 'exec /bin/date "$@"' > "$_c55_bl/date"
+chmod +x "$_c55_bl/rm" "$_c55_bl/date"
+_c55_lk_put() { # <ロックの名前> <live|dead>
+  local pid="$$" ls="Thu Jan  1 00:00:00 1970"
+  if [ "$2" = live ]; then ls="$(ff_gate_ps_lstart "$pid")" || bad "55-K2: ps で開始時刻を読めない"; else pid="$_c55_dead"; fi
+  mkdir -p "$_c55_wdir/$1" && printf 'token=%s\npid=%s\nlstart=%s\nstarted=1\n' "$2" "$pid" "$ls" > "$_c55_wdir/$1/info"
+}
+_c55_lk_try() { # 取得を 1 回試し、「rc・start.lock の持ち主・回収用ロックの持ち主」を _c55_lk へ入れる
+  local rc=0
+  ( export C55_LK_DIR="$_c55_wdir"; PATH="$_c55_bl:$PATH" FF_RUN_ALL_WAIT_DIR="$_c55_wdir"; ff_gate_wait_lock_acquire ) || rc=$?
+  _c55_lk="$rc:$(_ff_gate_lock_read_tok "$_c55_wdir/start.lock/info"):$(_ff_gate_lock_read_tok "$_c55_wdir/start-reclaim.lock/info")"
+  rm -rf "$_c55_wdir"/start.lock* "$_c55_wdir"/start-reclaim.lock* "$_c55_wdir/next.lock"
+}
+_c55_lk_check() { # <ラベル> <期待>
+  if [ "$_c55_lk" = "$2" ]; then ok "55-K2: $1"; else bad "55-K2: $1（期待 [$2]・実際 [$_c55_lk]）"; fi
+}
+rm -rf "$_c55_wdir"/start.lock* "$_c55_wdir"/start-reclaim.lock*
+_c55_lk_put start.lock live
+_c55_lk_try
+_c55_lk_check "生存中の start.lock を取ったことにしない" 1:live:
+_c55_lk_put start.lock dead; _c55_lk_put start-reclaim.lock live
+_c55_lk_try
+_c55_lk_check "生存中の回収用ロックを取ったことにしない" 1:dead:live
+_c55_lk_put start.lock dead; _c55_lk_put next.lock live
+_c55_lk_try
+_c55_lk_check "残骸の回収の直後に先に取られた start.lock を取ったことにしない" 1:live:
+# 確かめてから作るまでに外部のコマンドが挟まらないので、競合を代役で起こせない。外部の mkdir を使わないことを見る
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$C55_LK_DIR/mkdir.log"' 'exec /bin/mkdir "$@"' > "$_c55_bl/mkdir"
+_c55_lk_put start.lock dead; : > "$_c55_wdir/drop"
+_c55_lk_try
+case "$_c55_lk" in
+  0:?*:) _c55_lk="取れた:$(grep -c 'start[a-z-]*\.lock' "$_c55_wdir/mkdir.log" || true):$(grep -c '^-p' "$_c55_wdir/mkdir.log" || true)" ;;
+esac
+_c55_lk_check "回収用ロックを取る間に放された start.lock を、外部の mkdir を使わずに取る" 取れた:0:1
+rm -f "$_c55_wdir/mkdir.log"
+
 suite_cases_source "$SCRIPT_DIR/cases" startup-wait-recovery.sh
 rm -rf "$_c55_fx"
 fi

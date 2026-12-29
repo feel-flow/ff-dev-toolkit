@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Windows looks in the working folder before PATH. The runtime starts git, gh and bash inside the target
+// repository, so without this a git.exe committed there would run instead. Every entry point loads this file.
+process.env.NoDefaultCurrentDirectoryInExePath ??= '1';
+
 export const DOCUMENTS = Object.freeze({
   MASTER: 'docs/MASTER.md', PROJECT: 'docs/01-context/PROJECT.md',
   DOMAIN: 'docs/02-design/DOMAIN.md', ARCHITECTURE: 'docs/02-design/ARCHITECTURE.md',

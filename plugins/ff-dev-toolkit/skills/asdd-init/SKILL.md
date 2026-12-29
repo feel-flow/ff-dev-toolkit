@@ -41,11 +41,11 @@ fi
 ## 入力と確認方法
 
 - 引数なし: 既存状態を調べ、初期構築または差分による再設定を進める。
-- `--check`: 設定・生成物・有効機能の整合を読み取り専用で確認する。修正・設定変更・GitHub更新・インストールはしない。
+- `--check`: 設定・生成物・有効機能と、権限の初期設定の不足・全権限のモードの既定化を読み取り専用で確認する。修正・設定変更・GitHub更新・インストールはしない。
 - ターゲットは現在のプロジェクト。サブディレクトリからは最寄りの `.asdd/config.json` またはGitルートを確認し、その絶対パスを `ASDD_PROJECT_ROOT` に固定する。他リポジトリの親設定を継承しない。
 - 必要な環境はNode.jsと、読み込んだプラグイン内の `scripts/asdd/cli.mjs`。手編集を保持する差分マージにはGit、GitHub連携には認証済み `gh` とGitが必要。Gitを実行できない場合は環境の不足として報告し、文書内容の衝突と混同しない。利用できない機能は未設定として報告する。
 
-<!--df80d0c33d85e455-->
+<!--333f015a9a7d904c-->
 分類: 非操作: 機能依存の説明であり GitHub 操作をこの段で実行しない。MCP 接続だけで記録 CLI の GitHub 機能が動いたと扱わず未設定を報告する
 
 ## 1. 事実を調べる
@@ -101,6 +101,8 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" node "${FF_DEV_TOOLKIT_ROOT}/script
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" node "${FF_DEV_TOOLKIT_ROOT}/scripts/asdd/cli.mjs" --root "$ASDD_PROJECT_ROOT" --config "$ASDD_CONFIRMED_CONFIG" --apply
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" node "${FF_DEV_TOOLKIT_ROOT}/scripts/asdd/cli.mjs" --root "$ASDD_PROJECT_ROOT" --check
 ```
+
+この反映は、選んだAIツールの権限の初期設定も書く（Claude Codeは `.claude/settings.json`、Codex CLIは `.codex/config.toml` と `.codex/rules/asdd.rules`）。認証情報の読み取りを拒否し、削除・外部への送信・デプロイ・課金の前に人の承認を求める設定で、`hooks=false` でも効く。書く前に、preview の `changes[].added` を「AIが読めなくなるもの」「承認を求めるようになる操作」として見せる。既存の設定は消さず、足りない分だけを足す。`permissions.proposals` に出た設定は自動で書き換えないので、足す行を示してユーザーに確認する。`permissions.notices` は、既存の `allow` を優先して承認の対象にしなかった操作と、広い `allow` に承認を足したので今後は確認が入る操作なので、区別してそのまま伝える。反映後に、Codex CLIではフォルダの信頼（trust）が済むまで設定が読まれないことと、止められない範囲を伝える。設定値・外し方・限界は[権限の初期設定](references/configuration.md#権限の初期設定)を読む。
 
 手編集との衝突はユーザーの内容を保ち、解決案を示す。設定の直接書換え、無条件上書き・削除、全面的なコピーで生成器の保護を迂回しない。生成結果の文書間の矛盾、未決の重要事項、根拠のない技術バージョンも読む。
 

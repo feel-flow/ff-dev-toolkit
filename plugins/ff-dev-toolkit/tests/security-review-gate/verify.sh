@@ -18,7 +18,10 @@
 #      食い違いでは止めない。未導入は unverified と「未確認」の 1 行、他ホストの印と併存すれば unknown
 #   M. 針が当たらない入力: 分類・設定を読めない回はすべて unknown（no へ倒さない）で、unknown は
 #      ゲートの対象から外れない（none にならない）
+#   P. 主担当の既定（ネイティブ）と外部 CLI 用の構成の区別: REVIEW_LANES の値は変えず、REVIEW_LANES_SCOPE と
+#      REVIEW_PRIMARY_LINE で読み分けられる。ホストの判定は計画側（review_session_host）と一致する
 #   R. 記入例を両経路の判定に渡し、専用・代替の完了、空差分、判定不能を確認する。
+# 空振り検出（Issue 3427）: REVIEW_LANES_SCOPE の行を消す変異は 10 件、REVIEW_PRIMARY_LINE の行を消す変異と REVIEW_LANES の full の値を変える変異は各 9 件、計画側の review_session_host を改名する変異は取り出し不能の 1 件を含む 9 件、計画側が印 2 つを受け入れる変異は 1 件、計画側が CLAUDECODE の値を見ない変異は 2 件が赤。印の組み合わせの集合を空にすると件数照合が 1 件赤。無変異対照 120 件は緑（2026-12-28 Linux、実測）。
 # 空振り検出: R9c〜R13 は理由だけ・未記入・古い HEAD・別の起点・矛盾を rc 1、R15 は基点不明を unknown と実測。
 #
 # 規定の正本は docs-template/05-operations/deployment/self-review.md「レビュー担当の選択と
@@ -230,6 +233,64 @@ OUT="$(cd "$CWD" && env -u FF_DEV_TOOLKIT_ROOT -u CLAUDE_PLUGIN_ROOT -u GROK_PLU
   && [ "$(kv REVIEW_SECURITY_REPORT_LINE)" = "専用セキュリティゲート: 未確認（判定不能: 決定木のルータがありません）" ] \
   && ok "B7 ルータが無い配置は unknown / unverified と「未確認」の 1 行で exit 2" \
   || bad "B7 ルータ不在: rc=$RC gate=[$(kv REVIEW_SECURITY_GATE)] line=[$(kv REVIEW_SECURITY_REPORT_LINE)]"
+[ "$(kv REVIEW_LANES_SCOPE)" = "host" ] && [ "$(kv REVIEW_PRIMARY_LINE)" = "主担当レビュー: 判定不能（決定木のルータがありません）" ] \
+  && ok "B8 ルータが無い配置も、レーンの範囲と主担当の行を欠かさず判定不能と書く" \
+  || bad "B8 ルータ不在: scope=[$(kv REVIEW_LANES_SCOPE)] line=[$(kv REVIEW_PRIMARY_LINE)]"
+
+echo "security-review-gate P: 主担当ホストの既定と、外部 CLI 用の構成の区別"
+# REVIEW_LANES の値は変えずに、外部 CLI 用の構成であることと主担当を並べて出す（Issue 3427）。
+# 主担当の判定は scripts/lib/multi-agent-advice.sh の review_session_host と 2 か所にあるので、
+# 同じ印から同じ答え（判定不能は向こうが空、こちらが unknown）になることも照合する
+ADVICE_LIB="${PLUGIN_ROOT}/scripts/lib/multi-agent-advice.sh"
+SESSION_HOST_FN="$(awk '/^review_session_host\(\) \{$/ { p = 1 } p { print } p && /^}$/ { exit }' "$ADVICE_LIB")"
+case "$SESSION_HOST_FN" in
+  "review_session_host() {"*"}") ok "P0 review_session_host を取り出せる" ;;
+  *) bad "P0 ${ADVICE_LIB} から review_session_host を取り出せない（一致の照合が成立しない）" ;;
+esac
+session_host() { # <NAME=値...> → review_session_host の答え（空は unknown）
+  local got
+  got="$(env -u CLAUDECODE -u CODEX_THREAD_ID -u GROK_AGENT -u ANTIGRAVITY_AGENT "$@" \
+    bash -c "set -euo pipefail; ${SESSION_HOST_FN}"$'\n''review_session_host')" || { printf 'error'; return 0; }
+  printf '%s' "${got:-unknown}"
+}
+P_LANES_NOTE="。REVIEW_LANES は外部 CLI 経路（multi-review.sh --route）の構成で、主担当を切り替えない"
+P_UNKNOWN="判定不能（ホストの印が無いか 2 つ以上ある）"
+P_COUNT=0
+while IFS='|' read -r p_name p_marks p_host; do
+  [ -n "$p_name" ] || continue
+  P_COUNT=$((P_COUNT + 1))
+  if [ "$p_host" = unknown ]; then p_text="$P_UNKNOWN"; else p_text="${p_host} のネイティブレビュー（既定）"; fi
+  # shellcheck disable=SC2086 # 印は空白区切りの NAME=値 の並びとして渡す
+  run_gate $p_marks -- --files src/lib/util.ts --lines 40
+  # shellcheck disable=SC2086 # 同上（X=1 は印が空の回に env へ渡す無関係な変数）
+  p_session="$(session_host X=1 $p_marks)"
+  if [ "$RC" -eq 0 ] && [ "$(kv REVIEW_LANES)" = "codex:1+claude:4" ] && [ "$(kv REVIEW_LANES_SCOPE)" = "external-cli" ] \
+    && [ "$(kv REVIEW_PRIMARY_HOST)" = "$p_host" ] && [ "$(kv REVIEW_PRIMARY_LINE)" = "主担当レビュー: ${p_text}${P_LANES_NOTE}" ] \
+    && [ "$p_session" = "$p_host" ]; then
+    ok "P1 full（${p_name}）: 構成は外部 CLI 用、主担当は ${p_host} と読み分けられ、計画側の判定とも一致する"
+  else
+    bad "P1 full（${p_name}）: rc=$RC lanes=[$(kv REVIEW_LANES)] scope=[$(kv REVIEW_LANES_SCOPE)] host=[$(kv REVIEW_PRIMARY_HOST)] line=[$(kv REVIEW_PRIMARY_LINE)] 計画側=[${p_session}]"
+  fi
+done <<'P_CASES'
+Codex|CODEX_THREAD_ID=t-1|codex-cli
+Claude Code|CLAUDECODE=1|claude-code
+grok|GROK_AGENT=1|grok-cli
+Google Antigravity|ANTIGRAVITY_AGENT=1|antigravity-cli
+印なし||unknown
+印が 2 つ|CLAUDECODE=1 CODEX_THREAD_ID=t-1|unknown
+印の値が 1 でない|CLAUDECODE=0 ANTIGRAVITY_AGENT=0|unknown
+無効な印と有効な印|CLAUDECODE=0 CODEX_THREAD_ID=t-1|codex-cli
+P_CASES
+[ "$P_COUNT" -eq 8 ] && ok "P1 の印の組み合わせ 8 件をすべて回した" || bad "P1 の印の組み合わせが 8 件ではない: ${P_COUNT}"
+run_gate CODEX_THREAD_ID=t-1 -- --files docs/guide.md --lines 3
+[ "$(kv REVIEW_ROUTE)" = "fast" ] && [ "$(kv REVIEW_LANES)" = "parent-read+codex:1" ] && [ "$(kv REVIEW_LANES_SCOPE)" = "external-cli" ] \
+  && ok "P2 fast も外部 CLI 用の構成と示し、REVIEW_LANES の値は変えない" \
+  || bad "P2 fast: route=[$(kv REVIEW_ROUTE)] lanes=[$(kv REVIEW_LANES)] scope=[$(kv REVIEW_LANES_SCOPE)]"
+: > "$TEST_TMP/empty-p.txt"
+run_gate CODEX_THREAD_ID=t-1 -- --files-from "$TEST_TMP/empty-p.txt"
+[ "$(kv REVIEW_ROUTE)" = "none" ] && [ "$(kv REVIEW_LANES_SCOPE)" = "host" ] && [ "$(kv REVIEW_PRIMARY_LINE)" = "主担当レビュー: codex-cli のネイティブレビュー（既定）" ] \
+  && ok "P3 none はレーンの範囲が host で、外部 CLI 用の構成の注記を付けない" \
+  || bad "P3 none: route=[$(kv REVIEW_ROUTE)] scope=[$(kv REVIEW_LANES_SCOPE)] line=[$(kv REVIEW_PRIMARY_LINE)]"
 
 echo "security-review-gate C: 主担当 codex-cli の専用ゲート（Codex Security の security-diff-scan）"
 # 導入済みの Codex Security プラグインを模す CODEX_HOME と、導入していない CODEX_HOME

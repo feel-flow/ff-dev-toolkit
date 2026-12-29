@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: Refs 群の工数の実測の行（Issue `#3424`、RM1〜RM5）。finish-precheck.sh / finish-precheck-refs-and-head.sh の単独変異 17 種がすべて赤 — Refs 群の収集の呼び出しを消すと RM の 10 件すべて、CLOSED の除外・ブロック有無の除外を外すとそれぞれ RM4 と RM1e、別リポジトリを捨てる・取りに行くとそれぞれ RM3 だけ、未記入だけに絞ると RM1b と RM1e、読めない Issue で止める・黙って落とすとそれぞれ RM5 だけ、Refs の計上先を導かない・Closes にも計上先を広げるとそれぞれ RM2b だけ、change_class の行を消すと 8 件、CR を落とさない・マーカーを部分一致で読む・終了マーカーも求める・state を OPEN の一致で見る・state の大文字化を外す・リポジトリ名を小文字にしないとそれぞれ RM1e だけ（2026-12-27 WSL Ubuntu、準備のケースと RE / RM の節だけを切り出して実測、対照は 53/0、変異の bash 構文検査は全件 rc 0）。
 # 空振り検出: 赤の検査だけを回し直した記録の報告（Issue `#3394`、D1r / D3r）。finish-precheck.sh の FRESH_REPORT への検査名の追記を no-op にする単独変異で、一致の D1r と変更ベースの D3r だけが赤（鮮度の節だけを切り出して実測。2026-12-25 macOS / bash 3.2）。
 # 空振り検出: 行単位のルータへ渡せないパスの判定不能（Issue `#3300`、security-record-cases.sh の R12e / R12f / 対照 R12g）。対照は 711/0。scripts/lib/finish-precheck-security-record.sh の ff_security_diff から CR の判定を外すと R12e だけ、LF の判定を外すと R12f だけが赤（いずれも 710/1）、CR の判定を Git for Windows の bash が置換の本文で CR を落とした形（`*"$cr"*` → `**`）に変えると R12g を含む赤 301 行（C1 / C4 ほか git の差分を読む全ケース）。CR・LF のパスは mktree と commit-tree でコミットだけを作るので作業ツリーへ書き出さない（2026-12-20 WSL Ubuntu の bash で実測）。
 # 空振り検出: R6c は差分取得不能でも理由だけの行がある場合を blocked、R7 は API 0 件でも Git の対象パスを検出。R10 は比較元欠落・旧 HEAD・矛盾が両入口で rc 1、マージコマンドなしと実測。
@@ -525,6 +526,7 @@ cat >"$BIN/gh" <<'STUB'
 #   STUB_CHECKS_TIMEOUT=1 … watch が通信エラーで失敗（実値は PR JSON に従う）
 #   STUB_CHECKS_TIMEOUT_ONCE=<path> … 最初の watch だけ通信エラーで失敗
 #   STUB_PR_JSON_AFTER=<path> … pr checks の待機中に PR が編集された体で、STUB_PR_JSON を差し替える
+#   STUB_ISSUE_MISSING_NUMBERS=" 10 " … 空白で挟んだ番号の issue view が失敗（--json comments は通る。Closes の番号に使うと rc 2）
 #   STUB_ISSUE_COMMENTS_FILE=<path> … issue view --json comments が返す JSON（未設定は 0 件）
 #   STUB_ISSUE_COMMENTS_MISSING=1   … issue view --json comments だけ失敗（本文の取得は通る）
 #   STUB_CLASSIC=200|true|false|404|500 / STUB_RULESETS=true|false|500 … api の保護判定
@@ -618,6 +620,9 @@ case "$1 $2" in
       echo "Could not resolve to an issue" >&2
       exit 1
     fi
+    case "${STUB_ISSUE_MISSING_NUMBERS:-}" in
+      *" ${3##*/} "*) echo "Could not resolve to an issue" >&2; exit 1 ;;
+    esac
     stub_issue_state="${STUB_ISSUE_STATE:-OPEN}"
     if [ -n "${STUB_ISSUE_STATE_DIR:-}" ] && [ -f "${STUB_ISSUE_STATE_DIR}/${3##*/}.state" ]; then
       stub_issue_state="$(cat "${STUB_ISSUE_STATE_DIR}/${3##*/}.state" | tr -d '\r\n')"
@@ -3971,7 +3976,7 @@ fi
 _re_before=$((PASS + FAIL))
 _ff_finish_refs_effort_head_sync_cases
 _re_count=$((PASS + FAIL - _re_before))
-if [ "$_re_count" -ge 18 ]; then
+if [ "$_re_count" -ge 29 ]; then
   ok "RE0: Refs 継続報告・head 待機・鮮度赤分岐ケース群を実行した（${_re_count} 件）"
 else
   bad "RE0: Refs 継続報告・head 待機・鮮度赤分岐ケース群が空または不足（${_re_count} 件）"

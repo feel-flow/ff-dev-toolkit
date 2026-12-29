@@ -41,7 +41,8 @@
 #      （例: `再プローブ: PREFLIGHT=<verdict>（<タイムゾーン付き ISO 8601 時刻>）`）があることを
 #      確かめ、欠落・書式/時刻不正・古い・head 時刻不明なら止める（Issue `#2893`）。未実施の
 #      記録が無い PR では 1 行も出さず従来どおり進む
-#   3. Closes 群の各 Issue について hook の実測記録（scripts/effort-report.sh --issue-metrics）を
+#   3. Closes 群と、Refs 群のうち OPEN で ff-effort ブロックを持つ同じリポジトリの Issue（Issue `#3424`）
+#      について hook の実測記録（scripts/effort-report.sh --issue-metrics）を
 #      読み、書き戻し用の値（wall-clock / 読み込みバイト / レビュー巡回数 / ゲート分 / 変更クラス）を出す
 #   4. checks の有無で分岐する: statusCheckRollup が非空なら `gh pr checks --watch --fail-fast`
 #      で完了と成功を待つ。watch の非 0 後は checks の実値を読み直し、失敗があれば rc 1、
@@ -136,10 +137,13 @@
 #   KEYWORD_CONFLICT=<origin>\t<issue>\t<text> / KEYWORD_SUGGEST=…（抵触があるとき）
 #   MERGE_MESSAGE_SOURCE=default（--subject / --body を省略し、既定値を組み立てて 2b を当てたときだけ）
 #   MERGE_MESSAGE_GATE=not-required|required|ok|conflict
-#   EFFORT_<N>_<key>=<値>（effort-report.sh --issue-metrics の kv をそのまま）
+#   EFFORT_<N>_<key>=<値>（effort-report.sh --issue-metrics の kv をそのまま。Closes 群の Issue と、
+#     Refs 群のうち OPEN で ff-effort ブロックを持つ Issue。Refs 群の行の有無では止めない）
 #   EFFORT_<N>_measured_on=<M>（PR のブランチの Issue M が Closes にあり、N に自分の実測が 1 つも無いとき。
-#     N の 4 指標は出さない。N に実測があれば従来どおり EFFORT_<N>_<key> を出す）
+#     Refs 群の N では、M が上の対象の Refs にあるときも出す。
+#     N の実測 5 指標は出さない。N に実測があれば従来どおり EFFORT_<N>_<key> を出す）
 #   EFFORT_<N>_change_class=docs-only|small|other（決定木の根の判定から導く）
+#   EFFORT_SKIPPED=owner/repo#N（理由）（別リポジトリの Issue、または本文と状態を読めない Refs の Issue。この行では止めない）
 #   CHECKS=none|passed|failed|unavailable  CHECKS_REPORT=<報告へ貼る文言>
 #   PRECHECK_GITHUB_SOURCE=ccr-rest / PR_BASE_OID=<SHA> / PR_METADATA_SHA256=<タイトルと本文の SHA-256>（REST 経路）
 #   REVIEW_THREADS_SOURCE=graphql|ccr-rest|unavailable  REVIEW_THREADS=<総数>

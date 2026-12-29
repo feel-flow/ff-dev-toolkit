@@ -1,16 +1,17 @@
 # 工数実績の書き戻し（`ff-effort` ブロック）と乖離帯の較正
 
-`/close-issue` 手順 5a・6 の詳細。本線は「ブロックがあれば実績を書き戻し、帯の外なら乖離の原因を書く」だけを持ち、規則の全文はここに置く。閉じる Issue に `ff-effort` ブロックが無い回は読まなくてよい。
+`/close-issue` 手順 5a・6 の詳細。本線は「ブロックがあれば実績を書き戻し、帯の外なら乖離の原因を書く」だけを持ち、規則の全文はここに置く。対象の Issue（閉じる Issue と、`Refs` で残す Issue）のどれにも `ff-effort` ブロックが無い回は読まなくてよい。
 
 ## 書き戻す値
 
 - **AI 実績は観測事実つきで申告する**。人時換算そのものは AI の判断だが、根拠となる観測可能な事実（`gh pr view "$PR_NUMBER" --json additions,deletions,commits,reviews` の差分行数・コミット数・レビュー往復回数・品質ゲートの実行回数）を必ず併記する。事実を伴わない数字は報告として不完全に扱う — 検証できない数字は KPI の母集団を汚す
 - **単位はブロックの宣言に従う**。`- effort_unit: h` 行のあるブロックは `N.Nh`（小数第 1 位まで、最小 1.0h。bundle の内訳は下の例外に従う）、宣言の無い旧ブロックは起票時と同じ `N.Nd`（1d = 8h）で書く。宣言と食い違う単位で書くと集計器が `excluded_unit_mismatch` として母集団から外す
 - **hook の実測を自己申告値と並記する**（`effort_ai_actual` を置き換えない）。値は `finish.sh precheck` の `EFFORT_<Issue番号>_*` 行（`scripts/effort-report.sh --issue-metrics <Issue番号>` の読み出し。記録は `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/` から作業中のリポジトリの行だけを読む）: `wallclock_actual_h` を `effort_wallclock_actual: N.Nh`（ブランチ作成からこの書き戻し時点 = マージ直前まで）、`instruction_bytes` を `effort_instruction_bytes: N`、`review_rounds` を `effort_review_rounds: N`（レビュー巡回カウンタの記録から、その Issue のブランチで起動したレビューの異なる HEAD の個数 = 巡）、`gate_minutes` を `effort_gate_minutes: N`（`tests/run-all.sh` が終了時に記録したうち、正規ゲート起動 `mode=fast` / `full` / `changed` の所要秒だけを合算して分にしたもの。`mode=explicit` 等の明示引数実行は合算しない。回数は `gate_runs`）、`change_class` を `effort_change_class:`（`docs-only` / `small` / `other`）として書く。記録置き場が無い・読めない・hook を `FF_DEV_TOOLKIT_SKIP=effort-metrics` で止めている等で値が `(unmeasured)` のときは、そのまま `(unmeasured)` と書く（0 と書かない・マージは止めない）。この 5 行は Issue 単位の累積値なので、1 Issue に複数 PR でも加算せず最新の値で置き換える。加えて `review_rounds_reported` を `effort_review_rounds_reported: N` として書く（実施した巡。読める `ff-review-conducted` が 1 つでもあるとき、巡回カウンタの HEAD と実施記録の HEAD の和集合。記録が無い・壊れているときは `(unmeasured)`）。hook の `effort_review_rounds` をこのキーへ写さない。Toolkit 以外の巡は、その HEAD ごとに `scripts/record-conducted-review.sh --source` を 1 回呼んでから書き戻す。この行も Issue 単位の累積値なので、複数 PR でも加算せず最新の値で置き換える
+- **Refs 群でも同じ行が出る**。PR 本文が `Refs` で参照する Issue のうち、同じリポジトリの OPEN で `ff-effort` ブロックを持つものには、Closes 群と同じ `EFFORT_<Issue番号>_*`（`change_class` を含む）が出るので、継続報告の書き戻しでも同じ手順で写す（`--issue-metrics` を直接読まない・`change_class` を差分の印象で書かない）。行が出ることは書き戻しの指示ではない — この PR で作業していない Issue（追跡用の親など）へは写さない。CLOSED とブロック不在の Issue には行が出ない。別リポジトリの Issue は `EFFORT_SKIPPED=` に出る。`closingIssuesReferences` がある PR で `Refs` の Issue の本文か状態を読めなかった回も `EFFORT_SKIPPED=` に出て、マージは止めない — 読める状態に直して precheck を再実行し、出た行を写す。`closingIssuesReferences` が空の PR（`Refs` だけの PR・既定ブランチ以外へ向けた PR）では、継続報告の照合が先に同じ Issue を読むので、読めない回は rc 2 で止まる。記録は PC ごとに持つので、別の PC で書いた実測が本文にあり、今回の行が `(unmeasured)` か `measured_on` のときは、本文の値を残す
 - **人間の実績は書かない**（`effort_human_actual` という項目は作らない）。人間は実際には作業しないため実績は原理的に取れず、人間側は永久に予定（反実仮想）である
 - **乖離率はブロックに書かない**。`effort_ai_planned`（加算予定行があればその合計を足した値）と `effort_ai_actual` から導出できる値であり、下の「1 Issue に複数 PR」の実績の加算で静かに stale になる。乖離率は完了報告コメントと集計器がその都度計算する（加算予定は下の「[加算予定](#加算予定effort_ai_planned_added)」）
 
-<!--35f241eb9b26b87b-->
+<!--ab1bd64c83dba98f-->
 MCP: 取得値: MCP で同じ PR の additions / deletions / 全 commits / reviews を取得。形式: 各実値を保つ JSON と実行済み gate / review の記録。渡し先: 工数実績の観測事実と effort_evidence へ渡す（この段で merge はしない）。不足時: MCP 必須 field 不足は未確認と記し、根拠を取れるまで実績の算定を停止する。
 
 - **サブエージェントを使った回の観測事実に `task-notification` の `duration_ms` を加える**。並行・直列を問わずサブエージェントを使った回は、hook の wall-clock だけでは担当ごとの作業時間が分からない（hook の実測が `(unmeasured)` の回を含む）。ホストの完了通知（`task-notification`）に含まれる `duration_ms` を完了済みの担当ごとに足して `effort_evidence` に並べ、統括の分を「約」として分けて書く。**API の上限・エラー・中断などで途中で止まった回の通知は数えない**

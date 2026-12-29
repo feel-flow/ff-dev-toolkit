@@ -125,12 +125,14 @@ if (!ffGuardAssertPluginRoot(import.meta.url)) process.exit(2);
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, relativePath, projectPath } from './config.mjs';
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const stringify = value => `${JSON.stringify(value, null, 2)}\n`;
 const COMMAND_TIMEOUT_MS = 60_000;
+const SECRET_SCAN = fileURLToPath(new URL('../secret-scan.sh', import.meta.url));
 const COMMAND_BUFFER_BYTES = 16 * 1024 * 1024;
 const GITHUB_PAGE_SIZE = 100;
 const SEARCH_RESULT_LIMIT = 1_000;
@@ -346,6 +348,7 @@ function pendingHistory(record, event, command, defaultBranch) {
       throw new Error('Unpublished history outside this recording event; review and synchronize it separately');
     }
   }
+  return base;
 }
 // Read an inherited Git boolean environment value with Git's own rules (yes/on/0/empty...).
 const gitEnvBool = (command, name) => command('git', ['-c', `ff.asddEnv=${process.env[name] ?? ''}`, 'config', '--type=bool', '--get', 'ff.asddEnv']) === 'true';
@@ -400,7 +403,21 @@ function preflight(root, record, github, command) {
   }
   return event;
 }
-export function recordWork(root, record, { apply = false, command = (cmd, args, input) => run(root, cmd, args, input) } = {}) {
+// The staged files are scanned before they become a commit, and the commit itself (message included) before it is
+// pushed. The scan prints rule names and locations only, never the matched value, so its message may be shown as is.
+// A pass still names what it could not read (Git LFS bodies, encrypted key files) and what was allowed: `notes`.
+// Git starts the shell: on Windows a bare `bash` may be WSL's, which cannot read the paths handed to it.
+function runSecretScan(root, args) {
+  const result = spawnSync('git', ['-c', 'alias.ff-secret-scan=!bash', 'ff-secret-scan', SECRET_SCAN.replaceAll('\\', '/'), ...args],
+    { cwd: root, encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS });
+  if (result.status === 0) return { notes: result.stdout.split('\n').filter(line => line.startsWith('  ')).join('\n') };
+  const lines = (result.stderr ?? '').split('\n');
+  const from = lines.findIndex(line => line.startsWith('✗'));
+  return { finding: from >= 0 ? lines.slice(from).join('\n').trim()
+    : `秘密情報の検査を実行できませんでした（合格ではありません）: ${result.error?.code ?? `exit ${result.status}`}` };
+}
+export function recordWork(root, record, { apply = false, command = (cmd, args, input) => run(root, cmd, args, input),
+  secretScan = runSecretScan } = {}) {
   record = validateRecord(record);
   const github = settings(root);
   const event = preflight(root, record, github, command);
@@ -482,6 +499,14 @@ export function recordWork(root, record, { apply = false, command = (cmd, args, 
       }
       const staged = listStaged();
       if (staged.length) {
+        const { finding } = secretScan(root, ['--staged']);
+        if (finding) {
+          // Leave nothing staged: a later commit must not pick the finding up, and the retry starts clean.
+          let left = '';
+          try { command('git', ['reset', '-q', '--', ...specs]); }
+          catch { left = '\n対象のファイルがステージに残っています。コミットする前に、ステージから外してください'; }
+          throw new Error(`履歴を保存していません。${finding}${left}`);
+        }
         command('git', ['commit', '-m', `chore: #${issue.number} ${record.title.replace(/[\r\n]/g, ' ')}`, '-m', `ASDD event ${event}`]);
         progress.commit = command('git', ['rev-parse', 'HEAD']);
         progress.pushed = false;
@@ -500,7 +525,11 @@ export function recordWork(root, record, { apply = false, command = (cmd, args, 
       if (progress.commit) {
         const branch = command('git', ['symbolic-ref', '--short', 'HEAD']);
         const repo = decodeResponse(command('gh', ['repo', 'view', github.repository, '--json', 'isPrivate,defaultBranchRef']));
-        pendingHistory(record, event, command, repo.defaultBranchRef?.name ?? branch);
+        const base = pendingHistory(record, event, command, repo.defaultBranchRef?.name ?? branch);
+        const { finding, notes } = secretScan(root, ['--commits', ...(base ? ['--base', base] : [])]);
+        // The commit subject is the record's title, which the Issue already holds.
+        if (finding) throw new Error(`コミットは手元に残し、push していません。件名と記録の本文は、Issue に送信済みです。そこに同じ値があれば、漏れたものとして扱ってください。${finding}`);
+        if (notes) progress.scanNotes = notes; else delete progress.scanNotes;
         phase = 'history-push';
         command('git', ['push', 'origin', `HEAD:refs/heads/${branch}`]);
         progress.pushed = true;

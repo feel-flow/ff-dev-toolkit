@@ -392,6 +392,17 @@ grep -n "return " src/render.ts
 
 3. staged の `tests/<名>/verify.sh` に対する `<名>-selftest/verify.sh` の単体実行（手順 8 の判定器 `precommit_suites_scan` があわせて導出・実行する）。高速モードと同じ接尾辞・consumer の実在から導出し、名簿や `tests/lib` の依存推測は持たない。selftest 名・単体コマンド・緑/赤の結果を報告に残すまで違反なしとしない。対が無い回は対象なし、未実行・SKIP・取得失敗・内容不一致は未検査として commit へ進まない。詳細は `/pre-commit-check` の「変更 suite の対の selftest」を参照する。
 
+**秘密情報の検査は、コミットの前と push の前の 2 回行う**。コミットの前は `/pre-commit-check` がステージ済みの変更を、push の前は `/verify-gate` が、まだ既定ブランチに無いコミットと未コミットの変更を検査する。`/verify-gate` を使わないプロジェクトでは、AI エージェントが push の前に下のコマンドを実行する（`FF_DEV_TOOLKIT_ROOT` は [plugin root 固定契約](./multi-cli-review-orchestration.md#ff-dev-toolkit-plugin-root-prerequisite) で解決する）。
+
+```bash
+FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/secret-scan.sh"
+```
+
+- 判定には [gitleaks](https://github.com/gitleaks/gitleaks) を使う。入っていない環境では合格にせず、入れ方を出して止まる
+- 見つかったら、差分から消す前に失効と再発行を行い、[キー一覧](./key-inventory.md) に記録する。漏れた値は、差分から消しても使われうる
+- テスト用のダミー値は、その行のコメントに `gitleaks:allow` と理由を書いて許可する。コミット済みなら、印の無い行が履歴に残るので、push の前にそのコミットを作り直す。許可した箇所は差分に残るので、レビューで確かめる。リポジトリの `.gitleaks.toml` と `.gitleaksignore` は、この検査では読まない
+- この検査は、AI エージェントがスキルを使ったときに動く。人が直接 push する経路も止めるには、ホスティング側の push 保護や CI でのスキャンを併用する
+
 **プリフライトは全件ゲートを置き換えない**。公開前の全件検証を運用する場合、通常 PR の完了条件には変更ベースの差分ゲート（`COVERS_DIFF` 記録または PR CI）を指定し、全件検証は公開前に残す。安全境界の変更も、影響する検査を決められれば差分ゲートでよい（全件にする条件は [workflow-principles.md](./workflow-principles.md)「検証強度のリスク層別化（3 層モデル）」）。
 
 ```bash
@@ -583,6 +594,12 @@ gh pr create \
 - 単体テスト: 42件 全てパス
 - カバレッジ: 85.3%
 
+## テストで確かめられない変更
+- 何を変えたか: ログイン失敗時の案内文
+- なぜ変えたか: 次に何をすればよいかが伝わらないため
+- 影響する範囲: ログイン画面を使う全員
+- 戻し方: この PR を revert する（データの移行は無い）
+
 ## セルフレビュー結果
 （ステップ6 の完了後に gh pr edit --body-file で追記）
 
@@ -609,6 +626,7 @@ Closes #${ISSUE_NUM}
 - 1 つの PR は 1 つの機能に集中する。変更ファイル数は 10 以内を推奨し、大きな変更は複数の Issue / PR に分ける
 - 変更ファイルと行番号を明記
 - テスト結果を含める
+- 「テストで確かめられない変更」の節に、何を変えたか・なぜか・影響する範囲・戻し方を書く。無ければ「該当なし」と書き、空欄にしない（空欄だと、無いのか書き忘れたのかをレビュアーが区別できない）
 - セルフレビュー結果を含める（ステップ6 の完了後に追記する。PR 作成時点では枠だけでよい）
 - 契約針の差し替え・文言更新が中心の PR は、上の「変異表を回してから PR を作る」の手順で結果表を本文に含めて作る
 - **PR 本文にフォローアップ Issue の番号を書くなら、その起票を PR 作成より前に済ませる**。GitHub は Issue と PR で採番列を共有するため、「次に発行されるはずの番号」を推測して書くと PR 自身がその番号を取る。後で起票する場合は番号を書かず `<!-- follow-up issue: TBD -->` のプレースホルダを置き、起票直後に `gh pr edit --body-file` で埋める（順序制約の詳細は `skills/out-of-scope-issue/references/filing.md` §3.3）

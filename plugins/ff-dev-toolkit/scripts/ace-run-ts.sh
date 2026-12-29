@@ -329,6 +329,10 @@ _probe() { # <argv...> -> 0 なら使える
   return 1
 }
 
+# Windows の npx などは cmd を通して tsx を起動し、cmd は PATH より先に作業フォルダを探す。
+# 対象リポジトリに置かれた tsx.exe や node.exe を、本物の代わりに動かさない。
+export NoDefaultCurrentDirectoryInExePath=1
+
 RUNNER=()
 RUNNER_PNPM_NO_INSTALL=0
 

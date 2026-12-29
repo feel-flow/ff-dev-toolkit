@@ -1031,7 +1031,7 @@ finalize_resume_cache() {
 
 # ── Output Directory Lock（Issue `#402`） ──
 # レポート・staging は固定パスなので、同じ output-dir の 2 run を許すと後発 run の
-# clear_planned_outputs が先行 run の生成物を削除する。mkdir の原子性を lock として使い、
+# clear_planned_outputs が先行 run の生成物を削除する。フォルダの作成（ff_lock_mkdir）を lock として使い、
 # 同時実行はタスク起動前に fail-loud で止める。PID の生存確認による自動 stale 回収は
 # PID 再利用と確認→削除の race があるため行わない。異常終了後の lock は利用者が実行中
 # process が無いことを確認してから明示的に削除する。
@@ -1116,7 +1116,7 @@ output_lock_exit() {
 
 acquire_output_lock() {
   OUTPUT_LOCK_DIR="${OUTPUT_DIR}/.multi-agent-run.lock"
-  if ! (umask 077; mkdir "$OUTPUT_LOCK_DIR") 2>/dev/null; then
+  if ! (umask 077; ff_lock_mkdir "$OUTPUT_LOCK_DIR") 2>/dev/null; then
     echo "ERROR: output dir is already in use by another orchestrator (or a stale lock remains)." >&2
     echo "       output: ${OUTPUT_DIR}" >&2
     echo "       lock:   ${OUTPUT_LOCK_DIR}" >&2

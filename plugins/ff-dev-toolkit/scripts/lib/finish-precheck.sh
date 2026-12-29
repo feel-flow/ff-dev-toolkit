@@ -256,6 +256,29 @@ ff_precheck_metrics_unmeasured() {
   return 0
 }
 
+# <owner/repo#N> <計上先の Issue 番号（無ければ空）> — 1 件分の工数の実測の行を出す。Closes 群と Refs 群で共用する。
+# 呼び出し元の repo_l / change_class / plugin_root / repo_root を読む。
+ff_precheck_emit_effort() {
+  local n="${1#*#}" metrics
+  case "$1" in
+    "${repo_l}#"*) ;;
+    *)
+      echo "EFFORT_SKIPPED=${1}（別リポジトリの Issue。記録は作業中のリポジトリの行だけを読む）"
+      return 0 ;;
+  esac
+  assert_bundled_shebang_lf "$plugin_root/scripts/effort-report.sh"
+  metrics="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "$plugin_root/scripts/effort-report.sh" --issue-metrics "$n" --repo-dir "$repo_root" 2>/dev/null \
+    | awk -v n="$n" -F'=' 'NF >= 2 { key = $1; sub(/^[^=]*=/, ""); print "EFFORT_" n "_" key "=" $0 }')" \
+    || metrics="$(printf 'EFFORT_%s_%s=(unmeasured)\n' "$n" wallclock_actual_h "$n" instruction_bytes "$n" review_rounds "$n" review_rounds_reported "$n" gate_minutes)"
+  # 自分のブランチで実測が残っている Issue は計上先へ置き換えない（累積の実測を捨てない）
+  if [[ -n "$2" && "$n" != "$2" ]] && ff_precheck_metrics_unmeasured "$n" "$metrics"; then
+    echo "EFFORT_${n}_measured_on=${2}"
+  else
+    printf '%s\n' "$metrics"
+  fi
+  echo "EFFORT_${n}_change_class=${change_class}"
+}
+
 cmd_precheck() {
   local PR_NUMBER="" MERGE_SUBJECT="" MERGE_BODY="" have_subject=0 have_body=0 GATE_RECORD="" have_gate_record=0
   local MERGE_METHOD="squash" have_method=0
@@ -690,7 +713,7 @@ cmd_precheck() {
   ff_precheck_security_record "$PR_JSON" "$base_ref" "$head_oid" "$PR_BODY"
   ff_precheck_cross_model_reprobe "$PR_JSON" "$base_ref" "$head_oid" "$PR_BODY" "$head_ref"
 
-  # ── 3. 工数の実測（Closes 群の同一リポジトリ Issue） ──
+  # ── 3. 工数の実測（Closes 群と Refs 群の同一リポジトリ Issue） ──
   local change_class repo_l measured_on=""
   ff_precheck_change_class
   repo_l="$(printf '%s' "$TARGET_REPO" | tr '[:upper:]' '[:lower:]')"
@@ -707,23 +730,21 @@ cmd_precheck() {
   esac
   while IFS= read -r tok; do
     [[ -n "$tok" ]] || continue
-    case "$tok" in
-      "${repo_l}#"*)
-        local n="${tok#*#}" metrics
-        assert_bundled_shebang_lf "$plugin_root/scripts/effort-report.sh"
-        metrics="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "$plugin_root/scripts/effort-report.sh" --issue-metrics "$n" --repo-dir "$repo_root" 2>/dev/null \
-          | awk -v n="$n" -F'=' 'NF >= 2 { key = $1; sub(/^[^=]*=/, ""); print "EFFORT_" n "_" key "=" $0 }')" \
-          || metrics="$(printf 'EFFORT_%s_%s=(unmeasured)\n' "$n" wallclock_actual_h "$n" instruction_bytes "$n" review_rounds "$n" review_rounds_reported "$n" gate_minutes)"
-        # 自分のブランチで実測が残っている Issue は計上先へ置き換えない（累積の実測を捨てない）
-        if [[ -n "$measured_on" && "$n" != "$measured_on" ]] && ff_precheck_metrics_unmeasured "$n" "$metrics"; then
-          echo "EFFORT_${n}_measured_on=${measured_on}"
-        else
-          printf '%s\n' "$metrics"
-        fi
-        echo "EFFORT_${n}_change_class=${change_class}" ;;
-      *) echo "EFFORT_SKIPPED=${tok}（別リポジトリの Issue。記録は作業中のリポジトリの行だけを読む）" ;;
-    esac
+    ff_precheck_emit_effort "$tok" "$measured_on"
   done <<<"$CLOSES_UNION"
+  # Refs 群（open のまま残す Issue）にも同じ行を出す（Issue `#3424`）。計上先はブランチの Issue が
+  # Refs の対象にある回も指す（継続報告で本文が書き戻される）。Closes 群の行はこの追加で変えない。
+  local refs_effort_toks="" refs_measured_on="$measured_on"
+  ff_precheck_refs_effort_collect "$repo_l"
+  if [[ -z "$refs_measured_on" && -n "$_branch_issue_value" ]]; then
+    case $'\n'"$refs_effort_toks" in
+      *$'\n'"${repo_l}#${_branch_issue_value}"$'\n'*) refs_measured_on="$_branch_issue_value" ;;
+    esac
+  fi
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+    ff_precheck_emit_effort "$tok" "$refs_measured_on"
+  done <<<"$refs_effort_toks"
 
   # ── 4. checks の有無で分岐する（待つか、ローカルゲートを根拠にするか） ──
   # PR トリガーの CI を持たないリポジトリでは `gh pr checks --watch` が `no checks reported` で

@@ -96,6 +96,7 @@ expect_has '^FIXTURE-PASS-SELFTEST-EXECUTED$' "明示引数では名指しした
 expect_has '^suites: total=2 run=2 passed=2 failed=0 skipped=0 not-run=0$' "明示引数の集計に除外が無い"
 expect_has '^checks-skipped: total=0 suites=0$' "部分skipが無い実行も0件を明示する（旧 case 3）"
 expect_lacks '^⚡' "明示引数（環境変数なし）で高速モードの文言を出さない"
+expect_lacks "^ℹ️  通常 PR のマージ前は " "モード指定なしでも名指しでは既定の案内を出さない"
 expect_has '^All ff-dev-toolkit fixture checks passed\.$' "明示引数（環境変数なし）の全 pass も全体 pass を名乗る（除外が掛かっていない実行だから）"
 
 # 全件実行の明示指定（FF_RUN_ALL_FULL=1）でも同じであること。明示引数へ除外が掛からないのは
@@ -104,6 +105,7 @@ RUN_FULL=1 run_runner "$FIXTURES/pass/verify.sh" "$FIXTURES/pass-selftest/verify
 expect_has '^FIXTURE-PASS-SELFTEST-EXECUTED$' "FF_RUN_ALL_FULL=1 でも名指しした -selftest が実行される"
 expect_lacks '^⚡' "FF_RUN_ALL_FULL=1 で高速モードの文言を出さない"
 expect_lacks '解釈できない値です' "FF_RUN_ALL_FULL=1 は正当な値なので警告しない"
+expect_lacks "^ℹ️  通常 PR のマージ前は " "名指しでは既定の案内を出さない"
 expect_lacks "^${FULL_NOTICE_HEAD}" "明示引数の FF_RUN_ALL_FULL=1 では全件モードの用途の注意を出さない（既定一覧に限る）"
 
 echo ""
@@ -272,6 +274,15 @@ expect_has "^== ${_fast_orphan_name} ==" "対を持たない selftest（${_fast_
 expect_tree_fast "本体 + 対なし selftest がすべて実行される（実体からの導出値と一致）"
 expect_lacks '^All ff-dev-toolkit fixture checks passed\.$' "既定（高速モード）は全体 pass を名乗らない"
 expect_lacks "^${FULL_NOTICE_HEAD}" "既定（高速モード）では全件モードの用途の注意を出さない"
+expect_has '^ℹ️  通常 PR のマージ前は FF_RUN_ALL_CHANGED=1 bash .*run-all[.]sh で変更範囲を検査できます。' "26-A: 指定なしでは変更範囲のコマンドを表示"
+if [ "$(printf '%s\n' "$RUN_OUT" | grep -c '^ℹ️  通常 PR のマージ前は ' || true)" = 1 ]; then
+  ok "26-A: 既定の案内は 1 行だけ"
+else
+  bad "26-A: 既定の案内がないか重複"
+fi
+run_tree -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL FF_RELEASE_GATE_HEAD=0123456789abcdef0123456789abcdef01234567
+expect_lacks '^ℹ️  通常 PR のマージ前は ' "26-A2: 公開の検査中は既定の案内を出さない"
+expect_tree_fast "26-A2: 公開の印だけでは検査対象を変えない"
 
 # 26-B: 全件実行の明示指定（FF_RUN_ALL_FULL=1）— 登録されている suite が全部走る。「全件実行した」
 # ことを ⚡ の**不在**でしか判別できないと、リリース前・公開同期前の全件実行（ADR-034 決定 2）の報告が
@@ -285,6 +296,7 @@ expect_lacks '^⚡' "FF_RUN_ALL_FULL=1 で高速モードの文言を出さな�
 expect_has '^All ff-dev-toolkit fixture checks passed\.$' "全件実行の全 pass は従来の全体 pass を名乗る"
 # 公開同期の gate 段の外から FF_RUN_ALL_FULL=1 で既定一覧を回した回は、リリース・公開同期の前に限ることと
 # 通常 PR の起動方法を 1 行で出す（Issue `#3004`）。実行は止めない（上の rc=0 と全件の集計）。
+expect_lacks '^ℹ️  通常 PR のマージ前は ' "26-B: 全件指定に既定の案内を重ねない"
 expect_has "^${FULL_NOTICE_HEAD}（ADR-086 / ADR-094）。通常 PR のマージ前ゲートは FF_RUN_ALL_CHANGED=1 bash .*run-all\\.sh で足ります。このまま全件で続行します$" \
   "26-B: gate 段の外の FF_RUN_ALL_FULL=1 は用途の注意と通常 PR の起動方法を 1 行で出す"
 if [ "$(printf '%s\n' "$RUN_OUT" | grep -c "^${FULL_NOTICE_HEAD}" || true)" = 1 ]; then

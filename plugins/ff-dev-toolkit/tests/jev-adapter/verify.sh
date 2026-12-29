@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 作業フォルダの探索を止める 1 行を外すと I38 が赤。読み込まない対照が unset でない回も赤（2026-12-28 WSL 実測）。
 #
 # Jev 判定アダプタ（scripts/jev/jev-judge.sh）と offline 評価ハーネス（scripts/jev/jev-eval.sh）
 # の契約検査。実網には出ない — PATH の先頭へ偽 `curl` を置き、呼び出しの形（`-K -` で
@@ -1004,6 +1005,15 @@ else
     [ "$RC" -eq 2 ] && ok "I16 --out だけ（入力の指定なし）は exit 2" || bad "I16 rc=$RC"
     gen2 --close-issue-cache "$SYNCACHE" --out "$WORK/j3" --bogus 1
     [ "$RC" -eq 2 ] && grep -q 'bogus' <<<"$ERR" && ok "I17 未知のオプションは exit 2 で名指し" || bad "I17 rc=$RC err=$ERR"
+    # Windows で作業フォルダの gh.exe を動かさない指定が、生成器を読み込むと入る（読み込まない対照では入らない）。
+    # ランナーも同じ指定を入れるので、読み込む直前に外して生成器の分だけを見る
+    printf '%s\n' 'delete process.env.NoDefaultCurrentDirectoryInExePath; if (process.argv[2]) await import(process.argv[2]);' \
+      'console.log(`lookup=${process.env.NoDefaultCurrentDirectoryInExePath ?? "unset"}`);' > "$WORK/lookup.mts"
+    lookup() { FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$RUNNER" "$WORK/lookup.mts" "$@" 2>&1; }
+    GEN2_URL="$(node -e 'console.log(require("node:url").pathToFileURL(process.argv[1]).href)' "$GEN2")"
+    LOOKUP_CONTROL="$(lookup)"; LOOKUP_GEN2="$(lookup "$GEN2_URL")"
+    grep -qx 'lookup=unset' <<<"$LOOKUP_CONTROL" && grep -qx 'lookup=1' <<<"$LOOKUP_GEN2" \
+      && ok "I38 生成器を読み込むと、作業フォルダのプログラムを探さない指定が入る" || bad "I38 対照=$LOOKUP_CONTROL 生成器=$LOOKUP_GEN2"
     # Node の execFileSync("gh") は Windows では PATHEXT で .exe を探すので、PATH 先頭の拡張子なしの
     # bash スタブを素通りして本物の gh.exe（利用者の認証）を起動する（ACE-2025-2。Issue `#2022` で実際に
     # GraphQL へ届いた）。Windows（Git Bash / Cygwin）では偽 gh の検査を理由付きで飛ばし、本物の gh を

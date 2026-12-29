@@ -1114,6 +1114,7 @@ else
     "$SCRIPT_DIR/guard-branch-name/verify.sh"
     # 同じ番号の open PR またはリモートブランチがあるときのブランチ作成と PR 作成を止める。
     "$SCRIPT_DIR/guard-issue-collision/verify.sh"
+    "$SCRIPT_DIR/issue-collision-pr/verify.sh"
     # 未アサインの open Issue に対するブランチ作成（git switch -c / checkout -b / worktree add -b）を止める。
     "$SCRIPT_DIR/guard-issue-assign/verify.sh"
     # リポジトリ宣言（.github/ff-merge-wrapper.json）またはユーザー台帳に基づき、
@@ -1557,6 +1558,8 @@ else
     # build_prompt は perspective を 1 本しか読まないため規則は各ファイル持ちで、drift を
     # この suite が縛る。純粋な静的検査で一時領域も git も要らず、skip 経路を持たない。
     "$SCRIPT_DIR/review-severity-scope/verify.sh"
+    # push の前に秘密情報を止める検査（scripts/secret-scan.sh。Issue `#3432`）。gitleaks は代役を使う。
+    "$SCRIPT_DIR/secret-scan/verify.sh"
     # レビュー実行中の作業ツリー凍結の契約（Issue #818）: オーケストレータ（親）が
     # 読解中のツリーを書き換えない規定を、git-workflow.md ステップ6 の節スコープと
     # 消費側 2 文書で固定する。機械検査の無いホストのサブエージェント経路では手順書の
@@ -1738,6 +1741,8 @@ REQUIRED_SUITES=(
   # 説明文の有無によらず、レビューが Issue の受け入れ条件を自動投入する契約。
   # 一時領域不足で skip すると、その検出力が黙って消える。
   review-ac-context
+  # 秘密情報の検査（Issue `#3432`）を振る舞いで検証する唯一の suite。skip すると、検査が緑へ倒れても気づけない。
+  secret-scan
   # 緩めた本文差分述語（チェックボックス + ff-effort ブロックだけを許可）の behavioral
   # 検証を持つ唯一の suite。jq 不在で丸ごと skip されると、安全ゲートが本当に
   # マーカー外の編集を弾くかを誰も見なくなる（Issue #1136）。
@@ -4298,7 +4303,13 @@ fi
 # 回した回だけ 1 行で知らせ、実行は止めない（GitHub Actions の全件でも出るが、害はない）。gate 段は FF_RELEASE_GATE_HEAD を渡して起動するので、それが
 # 空でない回は出さない（黙らせる目的でこの変数を設定させない — 鮮度系 suite の判定基準も変わる）。
 # FULL_EXPLICIT だけを見る: FAST=0・不正値・契約面に触れた変更ベースの自動全件は、通常 PR の正当な経路。
-if [[ "$FULL_EXPLICIT" == "1" && "$USING_DEFAULT_SCRIPTS" == "1" && -z "${FF_RELEASE_GATE_HEAD:-}" ]]; then
+# モード指定なしの既定一覧にも変更ベースの入口を示す。自動全件や赤の回し直しには出さない。
+_default_notice_cmd=""
+if [[ "$USING_DEFAULT_SCRIPTS" == 1 && "$RERUN_RED" == 0 && -z "${FF_RELEASE_GATE_HEAD:-}" &&
+      -z "${FF_RUN_ALL_FULL:-}${FF_RUN_ALL_FAST:-}${_ff_orig_changed}" ]]; then
+  _default_notice_cmd="FF_RUN_ALL_CHANGED=1 bash $(printf '%q' "$SELF_PATH")"
+  echo "ℹ️  通常 PR のマージ前は ${_default_notice_cmd} で変更範囲を検査できます。このまま既定の検査を続けます" >&2
+elif [[ "$FULL_EXPLICIT" == "1" && "$USING_DEFAULT_SCRIPTS" == "1" && -z "${FF_RELEASE_GATE_HEAD:-}" ]]; then
   _full_notice_cmd="FF_RUN_ALL_CHANGED=1 bash $(printf '%q' "$SELF_PATH")"
   echo "ℹ️  FF_RUN_ALL_FULL=1 の全件実行はリリース・公開同期の前に回すものです（ADR-086 / ADR-094）。通常 PR のマージ前ゲートは ${_full_notice_cmd} で足ります。このまま全件で続行します" >&2
 fi
@@ -6126,7 +6137,7 @@ ff_emit_rerun_red_guidance() {
     record="$(cd "$SCRIPT_DIR" && bash "$SCRIPT_DIR/../scripts/record-gate-head.sh" --print-path 2>/dev/null)" || record=""
   fi
   if [[ -z "$record" || "$(sed -n 's/^SUITE_RESULTS=//p' "$record" 2>/dev/null | head -n 1)" != "$SENT_SUITE_RESULTS" ]]; then
-    echo "↻ この回の赤は、赤の検査だけの回し直しでは合格にできません。直してコミットするか、通しで最初から回してください" >&2
+    echo "↻ この回の赤は、赤の検査だけの回し直しでは合格にできません。直してコミットするか、通しで最初から回してください${_default_notice_cmd:+。通常 PR のマージ前は ${_default_notice_cmd} でも検査できます}" >&2
     return 0
   fi
   echo "↻ 同じコミットのまま、赤の検査だけを 1 回だけ回し直して合格にできます（先に検査を名指しで回すと使えなくなります）:" >&2

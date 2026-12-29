@@ -8,6 +8,10 @@
 # 変異検出: reject_rewrite の jq から json_timeout（systemMessage / additionalContext）を外すと、打ち切り×解釈不能 updatedInput のケースが赤（2026-10-27 Linux 実測）。
 # 変異検出: Windows の Git Bash（MSYS / Cygwin）の子の枠 25 秒を外して 10 秒へ戻すと、12 秒かかる子の msys ケースが赤（Issue `#2377`。2026-10-26 WSL 実測）。
 # 変異検出: 打ち切り時にプロセスグループではなく親だけを止める（stop の POSIX 分岐を proc.kill にする）変異と、専用のプロセスグループで起動しない（start_new_session=False）変異は、どちらも回収が親のタイマーの 10 秒枠まで待って経過時間の検査で赤。前者は経過時間の検査を外しても slow.sh の PID が残って赤（Issue `#2603`。2026-11-04 WSL 実測）。生存確認はシグナル 0 で、照会の失敗（権限など）は例外で赤になる。killpg の無い Windows の Python ではこのケースを回さず、字下げした skip 行を出す。
+# 変異検出: 見張りの停止（Issue `#3437`）は、KILL ではなく TERM で止める・見張りの出力をホストから切り離さない・sleep を止めない・親が止められた回に見張りを止めない・
+#   読めなかった結果を「解釈できない」と分けない・その回を検査が欠けたと数えない・その名前を先頭の子に固定する・その名前を登録順の番号で引く・JSON を読めなかった回に
+#   stderr を出さない、の 9 変異がそれぞれ rc=1（bash 5.2 と 3.2。無変異は rc=0。2026-12-28 WSL 実測）。
+# 空振り検出: 同じ検査で、BASH_ENV を読ませない・狙った時点に当たらない（4 通りのそれぞれ）fixture は rc=1（同日の実測）。
 # 変異検出: 時間切れの知らせ（Issue `#3315`）は、名前を出さない・名前を登録順の番号で引く・制限時間を 10 に固定・扱いを常に続行とする・
 #   最後の出口 / 終了コード 2 / 書き換えの拒否で扱いを足さない・時間切れがある回にほかの子の結果を捨てる・置き場所ごと出す・結果を失った子の
 #   名前を出さない・扱いを再検査の前の判定で決める、の 11 変異がそれぞれ rc=1（無変異は rc=0、構文はどれも 0。2026-12-24 macOS 実測）。
@@ -94,6 +98,13 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
             return False
         return True
 
+    def group_alive(pgid):
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):  # macOS は、終わって回収待ちだけのグループを PermissionError にする
+            return False
+        return True
+
     def stop(proc):
         if not posix:
             proc.kill()
@@ -103,19 +114,40 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
         except ProcessLookupError:
             pass
 
-    def run(hooks, payload='{}', ostype=None, limit=15):
-        child_env = env if ostype is None else {**env, 'OSTYPE': ostype}
+    def run(hooks, payload='{}', ostype=None, limit=15, extra=None, settled=False):
+        child_env = {**env, **(extra or {}), **({} if ostype is None else {'OSTYPE': ostype})}
         proc = subprocess.Popen([BASH, runner.as_posix(), *(Path(h).as_posix() for h in hooks)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=child_env, cwd=temp, start_new_session=posix)
         try:
             stdout, stderr = proc.communicate(payload, timeout=limit)
+            if settled and posix:
+                # 入口が終わった後に、同じグループのプロセスが残っていない（killpg の無い Windows では見ない）
+                deadline = time.monotonic() + 3
+                while group_alive(proc.pid):
+                    assert time.monotonic() < deadline, '集約入口が終わった後に、子のプロセスが残っている'
+                    time.sleep(0.02)
         except BaseException:
             stop(proc)
             proc.communicate()
             raise
         stop(proc)
         return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+    def parsed(result):
+        # 入口の標準出力が JSON でない回は、原因を読めるよう終了コードと stderr を一緒に出す（Issue `#3437`）。
+        try:
+            return json.loads(result.stdout)
+        except ValueError as error:
+            raise AssertionError(f'集約入口の出力が JSON でない: rc={result.returncode} '
+                                 f'stdout={result.stdout!r} stderr={result.stderr!r}') from error
+
+    try:
+        parsed(subprocess.CompletedProcess([], 7, '', '原因の行'))
+    except AssertionError as error:
+        assert 'rc=7' in str(error) and '原因の行' in str(error), error
+    else:
+        raise AssertionError('空の出力を JSON として読めたことにしている')
 
     def stub(name, body):
         path = temp / (name + '.sh')
@@ -150,25 +182,25 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     for missing in (temp / 'absent', temp / 'empty.sh'):
         result = run([missing, deny])
         assert '読み込めません' in result.stderr
-        assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+        assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
     extended = decision('deny', '拡張付き拒否')
     extended['suppressOutput'] = True
     extended['hookSpecificOutput']['additionalContext'] = 'context'
     result = run([output('extended', extended)])
-    assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
 
     ask = output('ask', decision('ask', '確認'))
     allow = output('allow', decision('allow', '許可'))
     result = run([warning, allow, deny, warning2, ask, deny2])
     assert result.returncode == 0, result.stderr
-    value = json.loads(result.stdout)
+    value = parsed(result)
     assert value['systemMessage'] == '注意1\n注意2'
     assert value['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert all(s in value['hookSpecificOutput']['permissionDecisionReason']
                for s in ('拒否1', '拒否2', '確認', '許可'))
-    assert json.loads(run([allow, ask]).stdout)['hookSpecificOutput']['permissionDecision'] == 'ask'
-    assert json.loads(run([allow]).stdout) == decision('allow', '許可')
-    assert json.loads(run([warning]).stdout) == {'systemMessage': '注意1'}
+    assert parsed(run([allow, ask]))['hookSpecificOutput']['permissionDecision'] == 'ask'
+    assert parsed(run([allow])) == decision('allow', '許可')
+    assert parsed(run([warning])) == {'systemMessage': '注意1'}
     for code in (1, 2, 7):
         failure = stub('failure', f'echo failure >&2\nexit {code}')
         result = run([failure, deny])
@@ -177,12 +209,81 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
         if code == 2:
             assert '拒否1' in result.stderr
         else:
-            assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+            assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
     # 結果ファイルを失った子も名前で知らせ、ほかの子の拒否を失わない。
     vanish = stub('vanish', 'rm -f "$TMPDIR"/ff-bash-hooks.*/0.out')
     result = run([vanish, deny])
     assert 'hook 1（vanish.sh）の結果を読み込めません' in result.stderr, result.stderr
-    assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    # 結果ファイルが在ることを確かめた後、jq が読む前に失われた回も、「解釈できない」にせず名前で知らせる（Issue `#3437`）。
+    # 起動できない子を先頭に置き、番号と名前が、登録順ではなく起動した子のものになることも見る。
+    actual_jq = shutil.which('jq')
+    assert actual_jq, 'fixture に必要な jq が無い'
+    lost = temp / 'lost-result'
+    lost.mkdir()
+    (lost / 'jq').write_bytes(('#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in */1.out) rm -f "$a" ;; esac; done\nexec '
+                               + shlex.quote(Path(actual_jq).as_posix()) + ' "$@"\n').encode('utf-8'))
+    (lost / 'jq').chmod(0o700)
+    result = run([temp / 'absent', deny, allow], extra={'PATH': str(lost) + os.pathsep + env['PATH']})
+    assert 'hook 2（allow.sh）の結果を読み込めません' in result.stderr and '解釈できない' not in result.stderr, result.stderr
+    assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    # 見張りの停止（Issue `#3437`）。fork の直後の見張りは親の trap を持ち、そこへ TERM が届くと、親の後始末を実行して結果を
+    # 消すか、TERM を捨てて制限時間いっぱい残る。回数に頼らず毎回その状態を作るため、BASH_ENV の DEBUG trap で見張りを留め、
+    # 親が止めるのを待つ。inherited は親の trap を持つ回、ignored は TERM が捨てられる回、sleeper は sleep を起動した後・PID を
+    # 書く前の回（残った sleep がホストの出力を握らない）。parent は見張りを留めず、親が待ちに入ったことだけを記録する。
+    probe = temp / 'hold-timer.env'
+    probe.write_bytes(r'''
+probe_exit='' probe_term=''
+trap() {
+  case " $* " in *' EXIT '*) probe_exit="$1" ;; esac
+  case " $* " in *' TERM '*) probe_term="$1" ;; esac
+  builtin trap "$@"
+}
+probe_step() {
+  [ ! -s "$PROBE_LOG" ] && [ "${#pids[@]}" -gt 0 ] || return 0
+  case "$PROBE_TARGET:$BASH_SUBSHELL:$BASH_COMMAND" in
+    inherited:1:*) builtin trap "$probe_exit" EXIT; builtin trap "$probe_term" TERM ;;
+    ignored:1:*) builtin trap '' HUP INT TERM ;;
+    sleeper:1:echo*) ;;
+    parent:0:wait*) echo parent > "$PROBE_LOG"; return 0 ;;
+    *) return 0 ;;
+  esac
+  echo "$PROBE_TARGET" > "$PROBE_LOG"
+  while :; do sleep 0.05; done
+}
+set -T
+builtin trap probe_step DEBUG
+'''.encode('utf-8'))
+
+    def after(name, ready, body):
+        # ready が成り立ってから body へ進む（成り立たなくても 5 秒で進み、後の検査で赤にする）
+        return stub(name, f'for _ in $(seq 100); do {ready} && break; sleep 0.05; done\n' + body)
+
+    def run_probed(target, hook, **options):
+        held = temp / f'held-{target}'
+        start = time.monotonic()
+        result = run([hook], extra={'BASH_ENV': probe.as_posix(), 'PROBE_TARGET': target, 'PROBE_LOG': held.as_posix(),
+                                    **options.pop('extra', {})}, **options)
+        assert held.exists() and held.read_text().strip() == target, f'{target}: 狙った時点に当たっていない'
+        assert time.monotonic() - start < 8, f'{target}: 見張りを止めた後に、制限時間いっぱい待っている'
+        assert result.returncode == 0, (target, result)
+        return result
+
+    late_deny = 'printf "%s\\n" ' + shlex.quote(json.dumps(decision('deny', '見張りの後の拒否')))
+    timer_ready = '[ -s "$TMPDIR"/ff-bash-hooks.*/timer.pid ]'
+    for target in ('inherited', 'ignored', 'sleeper'):
+        result = run_probed(target, after('deny-while-held', '[ -s "$PROBE_LOG" ]', late_deny))
+        assert not result.stderr and parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny', (target, result)
+    # 普段の回は、見張りの sleep も残さない
+    result = run([after('deny-after-start', timer_ready, late_deny)], settled=True)
+    assert not result.stderr and parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny', result
+    # 親だけが止められた回も、動いている hook・見張り・一時領域を残さない（bash 3.2 は、止めた hook を stderr に 1 行知らせることがある）。
+    # 記録は wait の直前なので、wait に入り終えるまで少し置いてから止める
+    area = temp / 'stopped-parent'
+    area.mkdir()
+    result = run_probed('parent', after('stop-parent', '[ -s "$PROBE_LOG" ] && ' + timer_ready, 'sleep 0.2\nkill -TERM "$PPID"\nexec sleep 60'),
+                        extra={'TMPDIR': area.as_posix()}, settled=True)
+    assert not result.stdout and not list(area.iterdir()), (result, list(area.iterdir()))
     # 入力は子ごとに別のファイルで渡す（Issue `#3315`。同じファイルを全員で読むと bash 3.2 の read が互いを待たせる）。
     # 所要ではなく、渡したファイルの別と中身で見る。写しは子を起動する前に子の数の 4 倍まとめて作り（余分は起動の前に消す）、1 本でも作れない回
     # （一時領域の空き不足など）は写しを残さず、共有のファイルで全員を調べる。
@@ -197,7 +298,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     def received(files, copies, sample=sample):
         digest = hashlib.sha256(sample.encode('utf-8')).hexdigest()
         result = run([*readers, deny], sample)
-        assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny', result
+        assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny', result
         rows = [Path(f'{seen}.{i}').read_text().split() for i in range(3)]
         assert [row[2] for row in rows] == [digest] * 3, '子に届いた入力が元と違う'
         assert not posix or len({tuple(row[:2]) for row in rows}) == files, rows
@@ -233,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     note = ('この呼び出しは 1 つも実行されていません（同じ呼び出しの前段で作るつもりだった'
             'ファイル・書き込みも存在しません）。生成と、ガードに当たる反映は別の呼び出しに分けて'
             '再実行してください。')
-    reason = json.loads(run([deny, ask, deny2]).stdout)['hookSpecificOutput']['permissionDecisionReason']
+    reason = parsed(run([deny, ask, deny2]))['hookSpecificOutput']['permissionDecisionReason']
     assert reason.splitlines() == [note, '確認', '拒否1', '拒否2'] and reason.count(note) == 1, reason
     blocked = stub('blocked', 'echo 止めた >&2\nexit 2')
     for hooks in ([blocked], [blocked, deny], [blocked, warning],
@@ -247,10 +348,10 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     for body in ('echo invalid', 'echo null', 'echo "[]"', 'echo "{\\"unknown\\":true}"'):
         result = run([stub('invalid', body), deny])
         assert result.returncode == 0 and '除外' in result.stderr
-        assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+        assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
     # 子の完了順でメッセージの順序が変わらず、他の子の exit にも巻き込まれない。
     delayed = stub('delayed', 'sleep 0.1\nprintf "%s" \'{"systemMessage":"遅い"}\'')
-    assert json.loads(run([delayed, warning]).stdout)['systemMessage'] == '遅い\n注意1'
+    assert parsed(run([delayed, warning]))['systemMessage'] == '遅い\n注意1'
     # 子へ umask を上書きせず、タイムアウトした1本だけを無視して拒否を届ける。
     mode = stub('mode', 'umask >&2')
     direct = subprocess.run([BASH, mode.as_posix()], capture_output=True, text=True)
@@ -297,7 +398,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
             time.sleep(0.05)
         assert not alive(pid), '打ち切った集約入口の子（slow.sh）が残っている'
     else:
-        print('  ○ skip: killpg の無い Windows の Python のため、集約入口を打ち切った後に子が残らないことは未検査')
+        print('  ○ skip: killpg の無い Windows の Python のため、集約入口を打ち切った後に子が、終わった後に見張りの sleep が残らないことは未検査')
     start = time.monotonic()
     # 読めない子を先頭に置き、起動番号が登録順とずれても、名前は実際に起動した子のものになる。
     # 2 本が時間切れになっても、間の警告と拒否を失わない。
@@ -311,7 +412,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     assert result.stderr.count(notice) == 1 and result.stderr.count(notice2) == 1, result.stderr
     # 入力の中身と、フックの置き場所は知らせに出さない
     assert 'SECRETISH' not in result.stdout + result.stderr and temp.name not in result.stdout, result
-    value = json.loads(result.stdout)
+    value = parsed(result)
     assert value['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert value['systemMessage'] == '\n'.join(('注意1', notice, notice2, stopped)), value
     assert value['hookSpecificOutput']['additionalContext'] == '\n'.join((notice, notice2, stopped)), value
@@ -334,23 +435,27 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
             ([slow], [slow, ask, warning], [slow_first, rewrite_first], [slow_first, rewrite_first, deny_later]))
     assert 9 <= time.monotonic() - start < 14
     assert result.returncode == 0 and result.stderr.count(notice) == 1
-    assert json.loads(result.stdout) == {
+    assert parsed(result) == {
         'systemMessage': notice + '\n' + went_on,
         'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': notice + '\n' + went_on},
     }
     assert note not in result.stdout and note not in result.stderr
-    value = json.loads(ask_result.stdout)
+    value = parsed(ask_result)
     assert value['hookSpecificOutput']['permissionDecision'] == 'ask', value
     assert value['systemMessage'] == '\n'.join(('注意1', notice, asked)), value
     assert value['hookSpecificOutput']['additionalContext'] == notice + '\n' + asked, value
-    value = json.loads(adopted.stdout)
+    value = parsed(adopted)
     assert value['hookSpecificOutput']['updatedInput']['command'] == 'printf candidate', value
     assert timed_out(1, 'slow-first') in value['systemMessage'] and only(value['systemMessage'], went_on), value
     assert only(value['hookSpecificOutput']['additionalContext'], went_on), value
-    value = json.loads(denied_later.stdout)
+    value = parsed(denied_later)
     assert value['hookSpecificOutput']['permissionDecision'] == 'deny', value
     assert '再検査の拒否' in value['hookSpecificOutput']['permissionDecisionReason'], value
     assert only(value['systemMessage'], stopped) and only(value['hookSpecificOutput']['additionalContext'], stopped), value
+    # 再検査の拒否を読む前に失った回は、書き換えを採用しない（Issue `#3437`。失った結果は、検査が欠けた回として数える）。
+    result = run([rewrite_first, deny_later], bash_payload, extra={'PATH': str(lost) + os.pathsep + env['PATH']})
+    assert result.returncode == 2 and not result.stdout, result
+    assert 'hook 2（deny-later.sh）の結果を読み込めません' in result.stderr, result
     # 制限時間は、その OS で実際に使った値を出す。25 秒を待たないよう、その値の sleep だけを 1 秒に縮める。
     actual_sleep = shutil.which('sleep')
     assert actual_sleep, 'fixture に必要な sleep が無い'
@@ -365,7 +470,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
         result = run([slow], ostype='msys')
     finally:
         env['PATH'] = saved_path
-    assert json.loads(result.stdout)['systemMessage'] == timed_out(1, 'slow', 25) + '\n' + went_on, result
+    assert parsed(result)['systemMessage'] == timed_out(1, 'slow', 25) + '\n' + went_on, result
     # 終了コード 2 と打ち切りが重なる回: JSON へは重ねず、stderr の診断行と未実行注記だけ。
     start = time.monotonic()
     result = run([slow, blocked, warning], ostype='linux-gnu')
@@ -381,7 +486,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     assert 9 <= time.monotonic() - start < 14
     assert result.returncode == 0
     assert '除外' in result.stderr and result.stderr.count(notice) == 1
-    assert json.loads(result.stdout) == {
+    assert parsed(result) == {
         'systemMessage': notice + '\n' + went_on,
         'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': notice + '\n' + went_on},
     }
@@ -393,7 +498,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     assert 9 <= time.monotonic() - start < 14
     assert result.returncode == 0
     assert result.stderr.count(notice) == 1
-    value = json.loads(result.stdout)
+    value = parsed(result)
     assert value['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert '解釈できない' in value['hookSpecificOutput']['permissionDecisionReason']
     # 集約入口自身の拒否も、注記を先頭に・停止文の 3 行を末尾に置く（Issue `#2712`）
@@ -416,7 +521,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     assert 9 <= time.monotonic() - start < 14
     assert result.returncode == 0
     assert result.stderr.count(notice) == 1
-    value = json.loads(result.stdout)
+    value = parsed(result)
     assert value['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert '競合する入力書き換え' in value['hookSpecificOutput']['permissionDecisionReason']
     assert value['systemMessage'] == notice + '\n' + stopped
@@ -429,7 +534,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
                        'hookEventName': 'PreToolUse', 'updatedInput': {'command': 'printf candidate'}}})))
     result = run([rewrite, silent], payload)
     assert result.returncode == 0 and not result.stderr, result
-    assert json.loads(result.stdout)['hookSpecificOutput']['updatedInput']['command'] == 'printf candidate'
+    assert parsed(result)['hookSpecificOutput']['updatedInput']['command'] == 'printf candidate'
     for name, body, diagnostic in (
         ('error', 'exit 7', '終了コード 7'),
         ('invalid', 'printf "invalid\\n"', 'hook 出力を除外'),
@@ -462,7 +567,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     finally:
         env['PATH'] = old_path
     assert result.returncode == 0, result
-    decision_output = json.loads(result.stdout)['hookSpecificOutput']
+    decision_output = parsed(result)['hookSpecificOutput']
     assert decision_output['permissionDecision'] == 'deny' and 'updatedInput' not in decision_output, result
     assert '再検査結果を読み込めません' in decision_output['permissionDecisionReason'], result
     # Windows の Git Bash（MSYS / Cygwin）では子の枠が 25 秒（Issue `#2377`）。12 秒かかる子も打ち切らない
@@ -471,7 +576,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     result = run([late, warning], ostype='msys', limit=40)
     assert 11 <= time.monotonic() - start < 25
     assert result.returncode == 0 and '時間内' not in result.stderr
-    assert json.loads(result.stdout)['systemMessage'] == '遅い子\n注意1'
+    assert parsed(result)['systemMessage'] == '遅い子\n注意1'
     assert not list(temp.glob('ff-bash-hooks.*')), '一時入力が残っている'
 
     payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
@@ -482,15 +587,15 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     payload['tool_input']['command'] = 'npm test | tail -20; echo "EXIT=$?"'
     result = run(args[2:], json.dumps(payload))
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
-    real_lines = json.loads(result.stdout)['hookSpecificOutput']['permissionDecisionReason'].splitlines()
+    assert parsed(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    real_lines = parsed(result)['hookSpecificOutput']['permissionDecisionReason'].splitlines()
     assert real_lines[0] == note and real_lines[-3].startswith('止めた層: ガード'), real_lines
     assert real_lines[-2].startswith('止めた規則: exit-code-misread（tests/lib/exit-code-guard.sh）— '), real_lines
     assert real_lines[-1].startswith('次の一手: '), real_lines
     payload['tool_input']['command'] = 'gh api repos/o/r/issues/1/sub_issues -f sub_issue_id=123'
     result = run(args[2:], json.dumps(payload))
     assert result.returncode == 0, result.stderr
-    sub_out = json.loads(result.stdout)
+    sub_out = parsed(result)
     assert 'systemMessage' in sub_out and 'permissionDecision' not in sub_out.get('hookSpecificOutput', {}), sub_out
     # 引用符・日本語・タブ・\・改行（CRLF と行の継続）の多い 64 KB の入力も、判定まで届く（Issue `#3315`。直す前は bash 3.2 で
     # 40 秒を超え、集約入口に検査の途中で打ち切られていた）。違反は本文の後ろに引用符を挟んで置き、全文を調べないと
@@ -614,7 +719,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     payload['tool_input']['command'] = 'printf left | tail -1 && printf right'
     result = run(args[2:], json.dumps(payload))
     assert result.returncode == 0, result.stderr
-    value = json.loads(result.stdout)['hookSpecificOutput']
+    value = parsed(result)['hookSpecificOutput']
     assert value.get('updatedInput') and not value.get('permissionDecision'), value
 print('✅ bash-hook-batch: 登録・大入力・拒否優先・全警告・未実行注記・時間切れの名前と制限時間と扱い・子失敗・子ごとの入力・実ガード検証・長い入力の判定・CR の除去・全フックの長い入力 passed')
 sys.exit(0 if all(capped.values()) else 3)

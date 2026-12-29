@@ -84,10 +84,24 @@ is_running() {
   for active in $(jobs -pr); do [ "$active" != "$1" ] || return 0; done
   return 1
 }
+stop_timer() {
+  # 見張りは KILL で止める（Issue `#3437`）。fork の直後の子はまだ親の trap を持ち、そこへ TERM が届くと、見張りが
+  # cleanup を実行して読む前の結果を消すか、TERM が捨てられて制限時間いっぱい残る。KILL は trap を通らない。
+  # 見張りの sleep は一緒に止まらないので、見張りが書いた PID で止める。
+  local sleeper=""
+  [ -n "$timer" ] || return 0
+  {
+    kill -KILL "$timer"
+    wait "$timer"
+    read -r sleeper < "$batch_dir/timer.pid"
+    [ -z "$sleeper" ] || kill -KILL "$sleeper"
+  } 2>/dev/null || true
+  timer=""
+}
 cleanup() {
   # ホストの timeout / 中断時も、まだ待ち終えていない子だけを停止する。
   local pid line
-  if [ -n "$timer" ]; then kill "$timer" 2>/dev/null || true; wait "$timer" 2>/dev/null || true; fi
+  stop_timer
   for pid in "${pids[@]}"; do
     if is_running "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
   done
@@ -160,14 +174,14 @@ expire_children() {
   done
 }
 trap expire_children USR1
+# 出力は切り離す。PID を書く前に見張りが止まると sleep が残り、ホストが出力の終わりを待ち続けるため。
 (
-  trap - EXIT
   sleep "$child_limit" &
-  sleeper=$!
-  trap 'kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null; exit 0' HUP INT TERM
-  wait "$sleeper"
-  kill -USR1 "$$" 2>/dev/null
-) &
+  echo "$!" > "$batch_dir/timer.pid"
+  wait "$!"
+  : > "$batch_dir/timer.pid" # 終わった sleep の PID は再利用され得るので、残さない
+  kill -USR1 "$$"
+) > /dev/null 2>&1 &
 timer=$!
 blocking=0
 outputs=()
@@ -200,9 +214,7 @@ for ((index=0; index<hook_count; index++)); do
     outputs[${#outputs[@]}]="$batch_dir/$index.out"
   fi
 done
-kill "$timer" 2>/dev/null || true
-wait "$timer" 2>/dev/null || true
-timer=""
+stop_timer
 if [ "${#expired_notes[@]}" -gt 0 ]; then
   timeout_note="$(IFS=$'\n'; printf '%s' "${expired_notes[*]}")"
 else
@@ -276,6 +288,11 @@ if jq -es '
   then false else length > 0 end
 ' "$output" >/dev/null 2>&1; then
   valid[${#valid[@]}]="$output"
+elif [ ! -r "$output" ]; then
+  # 待ち終えた時点では在った結果を、読む前に失った回。中身の不正（下）とは分けて、どの hook かを知らせる。
+  slot="${output##*/}"; slot="${slot%.out}"
+  echo "ff-dev-toolkit: hook $((slot + 1))（${names[$slot]}）の結果を読み込めません" >&2
+  incomplete=1
 else
   if jq -es 'any(.[]; .hookSpecificOutput? | type == "object" and has("updatedInput"))' "$output" >/dev/null 2>&1; then
     reject_rewrite 'ff-dev-toolkit: 書き換え hook の出力を解釈できないため停止しました。'

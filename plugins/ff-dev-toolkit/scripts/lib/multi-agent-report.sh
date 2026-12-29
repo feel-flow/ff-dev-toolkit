@@ -24,6 +24,17 @@ pair_reviewers_report_line() {
   printf '\n**Reviewers:** %s' "$PAIR_REVIEWERS_NOTE"
 }
 
+# 主担当ホストのネイティブレビューが、このレポートに含まれないことを残す行（Issue `#3427`）。
+# stderr の案内は実行を見ていた人しか読まない。後からレポートだけを読む側が、外部 CLI の完走を
+# ネイティブ完了と読まないようにする。書式と「対象外では 1 バイトも足さない」は Reviewers 行と同じ。
+native_review_gap_report_line() {
+  local host
+  host="$(displaced_native_host)"
+  [[ -n "$host" ]] || return 0
+  printf '\n**Native Review:** not included — external CLI lanes only (session host: %s, main lane: %s)' \
+    "$host" "$REVIEW_MAIN"
+}
+
 generate_review_report() {
   local final_report_file="${OUTPUT_DIR}/integrated-report.md"
   local report_file
@@ -35,7 +46,7 @@ generate_review_report() {
 # Multi-CLI Review — Integrated Report
 
 **Generated:** $(date -u +"%Y-%m-%dT%H:%M:%SZ")
-**Mode:** ${MODE}$(pair_reviewers_report_line)
+**Mode:** ${MODE}$(pair_reviewers_report_line)$(native_review_gap_report_line)
 **Strategy:** ${STRATEGY}
 **Base Branch:** ${BASE_BRANCH}
 

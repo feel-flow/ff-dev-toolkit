@@ -497,7 +497,7 @@ ff_mw_gh_api() { # <gh api args...>
   local raw="" rc=0
   raw="$(ff_run_bounded "$alarm" env -u GH_REPO -u GH_HOST GH_PROMPT_DISABLED=1 gh "$@" </dev/null 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 127 ]; then
-    ff_mw_add_note "時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため merge wrapper 照会を省略しました。"
+    ff_mw_add_note "時間の上限を掛ける手段（perl / GNU 版の timeout）が無いか、gh を起動できないため merge wrapper 照会を省略しました。"
     return 2
   fi
   if [ "$rc" -eq 142 ]; then

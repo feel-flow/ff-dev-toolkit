@@ -221,7 +221,7 @@ is_claude_code_host() {
 # deny と updatedInput（書き換えそのもの）は頻度を絞らない。判定不能・helper 不在の通知（どれも
 # 「zsh 展開ガード:」で始まる）は壊れていることを隠さないよう毎回出す。
 # 出した記録は ${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/notices/<session_id>/<agent_id|main>/<種類>
-# のディレクトリで、mkdir の成否で初回を決める（並行した呼び出しでも初回は 1 つに決まる）。サブエージェントは
+# のディレクトリで、mkdir の成否で初回を決める（並行した呼び出しでも初回は 1 つに決まる。uutils の mkdir では、まれに 2 つとも出す）。サブエージェントは
 # 親と session_id を共有するが文脈は別なので、hook 入力の agent_id ごとに数える。
 # session_id が無い・記録のキーに使えない・記録を作れないときは、従来どおり毎回出す（黙らせる側へ倒さない）。
 # 集約入口（run-bash-hooks.sh）から呼ばれた回は、作った記録を FF_BASH_HOOKS_NOTICE_LOG へ 1 行ずつ渡す。

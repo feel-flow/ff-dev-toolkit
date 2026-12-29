@@ -46,7 +46,7 @@ version sortによる版の選び直しや、sidecarを使った別実体への�
 
 ### 0. 担当と経路の確定（PR 作成後に実行）
 
-本スキルは **PR 作成後**に実行する。担当は [レビュー担当の選択と利用制限時の継続](../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続)（正本）に従い、本書は複製しない（主担当は実装ホスト）。**Claude Code / Codex / grok / Google Antigravity は最初に[主担当ホストのネイティブセルフレビュー](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)で経路を選び**、ネイティブ時は固定対象・観点・read-only 制約を渡して親が対象 SHA・完了状態を照合する（手順 1・2 不要。追加レビューが有効かつ利用可能な別 CLI が在れば下の環境チェックから主担当以外の別 CLI［Claude / Codex / Grok 等］を 1 本選ぶ）。ネイティブ時も手順 0b の `review-route.sh` を 1 回実行し、`REVIEW_SECURITY_GATE` に従い専用セキュリティゲートを同じ巡で実行する。開始不能・中断時は理由と同じ差分の独立した代替レビュー結果を残す。どちらも HEAD と比較元を照合する（[正本](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)）。実行経路を変える変更は、初回レビューの前に[自己点検の一覧](../../docs-template/05-operations/deployment/self-review.md#6-実行経路を変える変更の自己点検初回レビューの前)を当てる。
+本スキルは **PR 作成後**に実行する。担当は [レビュー担当の選択と利用制限時の継続](../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続)（正本）に従い、本書は複製しない（主担当は実装ホスト）。**Claude Code / Codex / grok / Google Antigravity は最初に[主担当ホストのネイティブセルフレビュー](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)で経路を選び**、ネイティブ時は固定対象・観点・read-only 制約を渡して親が対象 SHA・完了状態を照合する（追加レビューが有効かつ利用可能な別 CLI が在れば下の環境チェックから主担当以外の別 CLI［Claude / Codex / Grok 等］を 1 本選ぶ）。ネイティブ時も手順 0b の `review-route.sh` を 1 回実行し、`REVIEW_SECURITY_GATE` に従い専用セキュリティゲートを同じ巡で実行する。開始不能・中断時は理由と同じ差分の独立した代替レビュー結果を残す。どちらも HEAD と比較元を照合する。実行経路を変える変更は、初回レビューの前に[自己点検の一覧](../../docs-template/05-operations/deployment/self-review.md#6-実行経路を変える変更の自己点検初回レビューの前)を当てる。
 
 外部 CLI の環境チェック:
 
@@ -64,7 +64,12 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/review-route.sh" --git --base <base>
 ```
 
-レーン構成は[正本](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#モード)参照。手順 1・2 へ `--route <REVIEW_ROUTE の値>` を付ける（`fast`/`full` と `--mode`/`--cli`/`--perspective` の併用は exit 2）。契約針差し替え中心の PR は変異ハーネス結果表を PR 本文へ載せる（[Git Workflow ステップ 5](../../docs-template/05-operations/deployment/git-workflow.md#ステップ5-pull-request作成)）。
+`REVIEW_LANES` は外部 CLI 経路の構成。`full` は変更規模で、主担当を変えない（[正本](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#モード)）:
+
+- **ネイティブ経路（既定）**: 手順 0 で進め、1・2 と `--route` を使わない。
+- **外部 CLI 経路（明示・ネイティブ不可時）**: 手順 1・2 へ `--route <REVIEW_ROUTE の値>` を付ける（`fast`/`full` は `--mode`/`--cli`/`--perspective` と併用不可）。「ネイティブレビュー: 未実施」は完走してもネイティブ完了ではない。
+
+契約針差し替え中心の PR は変異ハーネス結果表を PR 本文へ載せる。
 
 ### 1. プラン確認（--dry-run）
 
@@ -92,7 +97,7 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 
 ### レビュー待ち時間の使い方
 
-ゲートは「変更対象の単体検証 → PR 作成 → レビュー収束 → 最終ゲート 1 回」の順。任意で、既定（高速）の `run-all.sh` を PR head へ detach した**別 worktree** で `FF_RUN_ALL_WAIT=1` 並走してよい（指摘 0 件の見込みが高い回向け。全レビュー終端後すぐ修正可、`FF_RUN_ALL_FULL=1` は並走不可。手順: [ステップ 6](../../docs-template/05-operations/deployment/git-workflow.md#ステップ6-セルフレビューpr作成後重要)）。baseline の赤と指摘は 1 fix commit へ束ね、HEAD が動いたら最終ゲートを省かない。
+ゲートは「変更対象の単体検証 → PR 作成 → レビュー収束 → 最終ゲート 1 回」の順。任意で、既定（高速）の `run-all.sh` を PR head へ detach した**別 worktree** で `FF_RUN_ALL_WAIT=1` 並走してよい（全レビュー終端後すぐ修正可、`FF_RUN_ALL_FULL=1` は並走不可。手順: [ステップ 6](../../docs-template/05-operations/deployment/git-workflow.md#ステップ6-セルフレビューpr作成後重要)）。baseline の赤と指摘は 1 fix commit へ束ね、HEAD が動いたら最終ゲートを省かない。
 
 **許可側**: `gh` 経由の GitHub 側作業（Issue 本文の AC 更新・PR 本文の更新・follow-up の起票・完了報告の下書き）は作業ツリーを触らないので回してよい。**禁止側**: 編集は溜めず、**レビュー終端後に直したらすぐ commit し、次の回転を dirty な作業ツリーで起動しない**（CLI は DISCARDED になり、レビューエージェント（`git diff <base>...HEAD` を見る）は PR の内容としては未解消のままと判定する）。
 
@@ -101,7 +106,7 @@ MCP: 取得値: MCP で同じ Issue / PR の最新 body / updated_at を取得�
 
 走行中の deny の例外は **通る書き込み先は 3 つ: 作業ツリーの外（scratchpad / `mktemp -d` / `/tmp`）・`.review-results/`・gitignore 済みのパス**（解除: deny 理由の `rm` / `FF_REVIEW_LOCK_ACK=1` / `FF_DEV_TOOLKIT_SKIP=review-in-flight`。待ち作業詳細: [references/waiting-work.md](references/waiting-work.md)）。
 
-**利用不可・失敗時（exit 0 の単一縮退も含む）**: 自動 fallback なし、`Status: incomplete` は未確認。利用制限時は復旧待ち・予約より先に [失敗時の担当選択](../../docs-template/05-operations/deployment/self-review.md#失敗時の担当選択) に従う。取りこぼしレーン回収は `FF_REVIEW_SUBAGENT_LOCK_MAX_AGE_SECONDS`（14400 秒）/ `FF_REVIEW_SUBAGENT_LOCK_PENDING_SECONDS`（1800 秒）。主担当の🔑/💳は 2a、他は主担当のみで完了、未完了は証跡ありなら同出力先、pair 主失敗＋残総合は別主、他は `--exclude-cli`、無しは `--resume`。
+**利用不可・失敗時（exit 0 の単一縮退も含む）**: 自動 fallback なし（未インストール時のプラン構築のみ）、`Status: incomplete` は未確認。利用制限時は復旧待ち・予約より先に [失敗時の担当選択](../../docs-template/05-operations/deployment/self-review.md#失敗時の担当選択) に従う。取りこぼしレーン回収は `FF_REVIEW_SUBAGENT_LOCK_MAX_AGE_SECONDS`（14400 秒）/ `FF_REVIEW_SUBAGENT_LOCK_PENDING_SECONDS`（1800 秒）。主担当の🔑/💳は 2a、他は主担当のみで完了、未完了は証跡ありなら同出力先、pair 主失敗＋残総合は別主、他は `--exclude-cli`、無しは `--resume`。
 
 ### 3. 結果分析と修正提案
 
@@ -145,7 +150,7 @@ fixへ着手する前に、[自動レビューbotの完了確認](../../docs-tem
 
 ## 重要ルール
 
-- ステップ 1 の `--dry-run` 確認なしにステップ 2 を実行しない。fallback は CLI 未インストール時のプラン構築のみ。
+- ステップ 1 の `--dry-run` 確認なしにステップ 2 を実行しない。
 - 設定のカスタマイズ: `.claude/agent-config.yaml` は同梱設定より優先（有効キーの正本: [実際に読まれるキー](../../docs-template/05-operations/deployment/multi-cli-agent-orchestration.md#実際に読まれるキー)）。
 - モデルを明示指定するときは [references/model-selection.md](references/model-selection.md) を読む。
 - 常駐ツールが書き込むリポジトリでリビジョンガードが毎回発火するときは [references/ignore-paths.md](references/ignore-paths.md) を読む。

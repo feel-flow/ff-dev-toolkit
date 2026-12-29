@@ -13,7 +13,7 @@
 #   維持したまま hooks/hooks.codex.json を明示的な空定義（{"hooks": {}}）にする。
 #   一方 ff-dev-hooks 側には hooks/hooks.json を置かず、Claude Code での二重登録を防ぐ。
 #
-# 空振り検出: 隔離コピーへの 12 独立変異（(a) toolkit .codex-plugin/plugin.json 不在 / (b) toolkit hooks フィールド削除（フォールバック二重登録） / (c) toolkit hooks.codex.json 非空化（二重登録） / (d) hooks.json から onFailure:block 削除 / (e) ff-dev-hooks .codex-plugin/plugin.json 不在 / (f) ff-dev-hooks version 不一致 / (g) ff-dev-hooks hooks パス改変 / (h) ff-dev-hooks hooks/hooks.json 混入（Claude Code 二重登録） / (i) ff-dev-hooks hooks.codex.json への onFailure:block 混入 / (j) ff-dev-hooks hooks.codex.json の timeout 改変ドリフト / (k) ff-dev-hooks hooks.codex.json 破損 JSON / (l) ff-dev-hooks compat.json 破損）、AC 3 変異対照（../ff-dev-toolkit 参照でマーカー生成）、および sync-ff-dev-hooks --check の 3 独立ドリフト変異（symlink 混入 / 依存ファイル欠落 / 内容改変）がすべて赤（rc=1）になり、無変異対照は全件緑（2026-12-21 macOS 実測）。
+# 空振り検出: 隔離コピーへの 12 独立変異（(a) toolkit .codex-plugin/plugin.json 不在 / (b) toolkit hooks フィールド削除（フォールバック二重登録） / (c) toolkit hooks.codex.json 非空化（二重登録） / (d) hooks.json から onFailure:block 削除 / (e) ff-dev-hooks .codex-plugin/plugin.json 不在 / (f) ff-dev-hooks version 不一致 / (g) ff-dev-hooks hooks パス改変 / (h) ff-dev-hooks hooks/hooks.json 混入（Claude Code 二重登録） / (i) ff-dev-hooks hooks.codex.json への onFailure:block 混入 / (j) ff-dev-hooks hooks.codex.json の timeout 改変ドリフト / (k) ff-dev-hooks hooks.codex.json 破損 JSON / (l) ff-dev-hooks compat.json 破損）、AC 3 変異対照（../ff-dev-toolkit 参照でマーカー生成）、および sync-ff-dev-hooks --check の 3 独立ドリフト変異（symlink 混入 / 依存ファイル欠落 / 内容改変）がすべて赤（rc=1）になり、無変異対照は全件緑（2026-12-21 macOS 実測）。診断の起動から -I を外すと、置いた json.py が動いて赤になる（2026-12-29 Windows 実測）。起動行が見つからない回も赤になる。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: .claude-plugin/plugin.json .codex-plugin/plugin.json .mcp.codex.json hooks/hooks.json hooks/hooks.codex.json hooks/*.sh hooks/*.mjs hooks/*.py scripts/check-codex-hooks-setup.sh LICENSE scripts/asdd/config.mjs scripts/check-closing-keywords.sh scripts/check-review-roster-drift.sh scripts/decision-tree/* scripts/effort-report.sh scripts/jev/jev-decide.sh scripts/jev/jev-judge.sh scripts/jev/questions/root.json scripts/lib/* tests/lib/* skills/setup-github-labels/SKILL.md skills/create-issue/SKILL.md docs-template/05-operations/deployment/github-setup.md /plugins/ff-dev-hooks/ /scripts/sync-ff-dev-hooks.sh
@@ -566,6 +566,51 @@ assert_setup_status "unapproved（2 フック中 1 件のみ承認）" "$TMP/cx-
 make_codex_fixture "$TMP/cx-bad-toml" "4.2.1" empty approved "4.2.1"
 printf '[plugins."broken\n' > "$TMP/cx-bad-toml/config.toml"
 assert_setup_status "incompatible（破損 config.toml）" "$TMP/cx-bad-toml" "incompatible" 1
+
+# 作業フォルダに置かれた json.py を標準の json の代わりに動かさず、画面向けの診断を最後まで表示する。
+# UnicodeEncodeError で落ちた回も not-installed と同じ rc=1 になるので、rc だけでなく表示の中身を見る。
+# PYTHON* は外して起動する（PYTHONSAFEPATH は隔離の抜けを、PYTHONUTF8 などは文字コードの失敗を隠す）。
+make_planted_dir() { # $1: dir
+  mkdir -p "$1"
+  cat > "$1/json.py" <<'PY'
+import os
+import sys
+
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "planted-ran"), "w").close()
+sys.exit(7)
+PY
+}
+
+run_setup_in() { # $1: cwd $2: script → $TMP/planted.out / $TMP/planted.err
+  (cd "$1" && env -u PYTHONSAFEPATH -u PYTHONUTF8 -u PYTHONIOENCODING \
+    bash "$2" --codex-home "$TMP/cx-not-installed") > "$TMP/planted.out" 2> "$TMP/planted.err"
+}
+
+make_planted_dir "$TMP/planted"
+planted_rc=0
+run_setup_in "$TMP/planted" "$SETUP_CHECK" || planted_rc=$?
+planted_ran=no
+if [ -e "$TMP/planted/planted-ran" ]; then planted_ran=yes; fi
+if [ "$planted_rc" -eq 1 ] && [ "$planted_ran" = no ] \
+  && grep -qF 'status=not-installed' "$TMP/planted.out" && grep -qF '次の一手:' "$TMP/planted.out"; then
+  ok "診断が作業フォルダの json.py を動かさず、結果を表示する"
+else
+  bad "診断が作業フォルダの json.py を動かした、または結果を表示しない: rc=${planted_rc} ran=${planted_ran} err=$(cat "$TMP/planted.err")"
+fi
+
+# 対照: 隔離の指定を外した複製では、置いた json.py が動く（上の検査が空振りしていない）
+make_planted_dir "$TMP/planted-mut"
+sed 's/^python3 -I -X utf8 - /python3 - /' "$SETUP_CHECK" > "$TMP/setup-mut.sh"
+if cmp -s "$SETUP_CHECK" "$TMP/setup-mut.sh"; then
+  bad "対照変異: 診断の起動行（python3 -I -X utf8 -）が見つからない"
+else
+  run_setup_in "$TMP/planted-mut" "$TMP/setup-mut.sh" || true
+  if [ -e "$TMP/planted-mut/planted-ran" ]; then
+    ok "対照変異: 隔離の指定を外すと、置いた json.py が動く"
+  else
+    bad "対照変異: 隔離の指定を外しても、置いた json.py が動かない（検査の空振り）"
+  fi
+fi
 
 # compat hook 単体: 正常時無出力・二重登録・非互換・enabled=false キャッシュ無視
 COMPAT_PAYLOAD='{"hook_event_name":"SessionStart","session_id":"codex-3307-compat","cwd":"'"$EMPTY_CWD"'","model":"gpt-6.2-sol","permission_mode":"default"}'

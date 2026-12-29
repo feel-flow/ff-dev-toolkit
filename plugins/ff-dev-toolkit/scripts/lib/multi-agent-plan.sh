@@ -91,6 +91,7 @@ detect_available_clis() {
       echo "ERROR: every installed CLI was excluded — nothing would run." >&2
       [[ -n "$EXCLUDE_CLIS_FLAG" ]] && echo "       --exclude-cli: ${EXCLUDE_CLIS_FLAG}" >&2
       [[ -n "$EXCLUDE_CLIS_CONFIG" ]] && echo "       config exclude_clis (${EXCLUDE_CLIS_CONFIG_SOURCE}): ${EXCLUDE_CLIS_CONFIG}" >&2
+      show_native_review_gap
       exit 1
     fi
     echo "" >&2
@@ -98,6 +99,7 @@ detect_available_clis() {
     echo "  npm install -g @anthropic-ai/claude-code" >&2
     echo "  npm install -g @openai/codex" >&2
     echo "  npm install -g @xai-official/grok" >&2
+    show_native_review_gap
     exit 1
   fi
 }
@@ -355,6 +357,8 @@ build_pair_plan() {
         echo "ERROR: main reviewer '${REVIEW_MAIN}' is not installed." >&2
         echo "       Install it, or pick another with --set-reviewers." >&2 ;;
     esac
+    # 主担当ホストが別に居る回は、主レーンの CLI を入れることが次の一手ではない
+    show_native_review_gap
     return 1
   fi
 
@@ -1107,6 +1111,7 @@ show_plan() {
       echo "       For cross-model coverage: --mode cross-model --perspective ${PERSPECTIVE_FILTER:-code-review}" >&2
     fi
   fi
+  show_native_review_gap
   echo "" >&2
 }
 

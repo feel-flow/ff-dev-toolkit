@@ -60,7 +60,7 @@
 # run-all-depends: scripts/multi-agent.sh scripts/lib/multi-agent-*.sh
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-*.sh scripts/lib/knowledge-read-acl.ps1 scripts/lib/l4-declarations.tsv
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/review/
-# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh
+# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh tests/lib/blind-mkdir.sh
 # run-all-not-depends: /docs/04-quality/TESTING.md ヘッダの案内（git 障害時の切り分け手順の参照先）。中身は読まない
 # run-all-not-depends: mcp/package.json 偽の npm 配置（fixture）に書く @openai/codex の package.json の名前。プラグインのものは読まない
 
@@ -72,6 +72,8 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 # fixture リポジトリの identity を呼び出し元へ漏らさない（Issue #1348 / #1368）
 # shellcheck source=../lib/git-fixture.sh
 . "$SCRIPT_DIR/../lib/git-fixture.sh"
+# shellcheck source=../lib/blind-mkdir.sh
+. "$SCRIPT_DIR/../lib/blind-mkdir.sh"
 
 MULTI_AGENT="$PLUGIN_ROOT/scripts/multi-agent.sh"
 
@@ -711,6 +713,21 @@ if [ "$UPDATE_CALLS" = "brew upgrade codex HOMEBREW_NO_AUTO_UPDATE=1" ] && log_h
   ok "update/brew: Homebrew の実体（Caskroom）なら brew の自動 update を止めて brew upgrade codex で更新する"
 else
   bad "update/brew: calls='${UPDATE_CALLS}'"; show_log
+fi
+# 別の実行がロックを持っている間は更新しない。mkdir は既に在るフォルダでも rc 0 で終わる代役にする
+# （競合した uutils の mkdir と同じ結果。Issue `#3438`）
+if ff_blind_mkdir_write "$U/tools"; then
+  mkdir "$U/ff-codex-auto-update.lock"
+  run_update_case "$U/bin-npm" 1.1.0 1.2.0
+  if [ -z "$UPDATE_CALLS" ] && log_has "another run is updating it right now" && [ -d "$U/ff-codex-auto-update.lock" ] && [ "${RUN_RC}" -eq 0 ]; then
+    ok "update/lock: 別の実行が更新している間は、mkdir が rc 0 を返しても更新せずにレビューを回す"
+  else
+    bad "update/lock: calls='${UPDATE_CALLS}' rc=${RUN_RC} lock=$([ -d "$U/ff-codex-auto-update.lock" ] && echo 残 || echo 無)"; show_log
+  fi
+  rmdir "$U/ff-codex-auto-update.lock" 2>/dev/null || true
+  rm -f "$U/tools/mkdir"
+else
+  bad "update/lock: mkdir の代役を作れない"
 fi
 run_update_case "$U/bin-npm" 1.1.0 1.2.0 --dry-run
 if [ -z "$UPDATE_CALLS" ] && log_has "update needed" && log_has "(dry-run: not updating)"; then

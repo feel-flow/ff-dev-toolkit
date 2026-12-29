@@ -15,6 +15,9 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+# Windows looks in the working folder before PATH: a program planted in the target repository would run instead.
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 SCHEMA = 1
 TOKENS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 METRICS = ("duration_ms", "duration_api_ms", "num_turns", "cost_estimate_usd") + TOKENS

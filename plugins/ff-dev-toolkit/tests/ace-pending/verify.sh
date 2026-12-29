@@ -10,6 +10,8 @@ HERE="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PLUGIN="$(CDPATH='' cd -P -- "$HERE/../.." && pwd -P)"
 # shellcheck source=../lib/git-fixture.sh
 . "$PLUGIN/tests/lib/git-fixture.sh"
+# shellcheck source=../lib/blind-mkdir.sh
+. "$PLUGIN/tests/lib/blind-mkdir.sh"
 CLI="$PLUGIN/scripts/ace-pending.sh"
 LOOKUP="$PLUGIN/scripts/knowledge-lookup.sh"
 for file in "$CLI" "$LOOKUP" "$PLUGIN/scripts/lib/ace-pending-functions.sh"; do
@@ -188,6 +190,12 @@ if [ ! -r "$PENDING" ]; then expect_rc '読めない候補storeは赤' 2 lookup 
 chmod 600 "$PENDING"
 mkdir "$PENDING.lock"
 expect_rc '同じstoreの更新中は拒否' 2 defer
+# 競合した mkdir が rc 0 で終わる環境（uutils。Issue `#3438`）でも、取られているロックを取れたことにしない
+ff_blind_mkdir_write "$TMP/blind-mkdir" || bad 'mkdir の代役を作れない'
+blind_mkdir() { PATH="$TMP/blind-mkdir:$PATH" "$@"; }
+expect_rc 'mkdir が rc 0 を返しても、更新中のstoreは拒否' 2 blind_mkdir defer
+contains "$TMP/err" '別の候補更新が進行中' '拒否の理由はロック'
+if [ -d "$PENDING.lock" ]; then ok '相手のロックを消さない'; else bad '相手のロックを消した'; mkdir "$PENDING.lock"; fi
 rmdir "$PENDING.lock"
 same "$PENDING" "$TMP/saved" '並走の候補を壊さない'
 
@@ -443,6 +451,30 @@ case "${OSTYPE:-}" in
     contains "$TMP/err" '--playbookは絶対pathで指定してください' 'MSYS 以外の拒否は絶対パスの案内を出す'
     ;;
 esac
+
+echo '== run-subagent.sh の二重起動の抑止 =='
+# 写しは docs-template と、このリポジトリの scripts/ace の 2 つ。公開側（同期スクリプトが無い）には前者だけがある
+subagent_scripts=("$PLUGIN/docs-template/scripts/ace/run-subagent.sh")
+[ ! -f "$PLUGIN/../../scripts/sync-dev-toolkit-to-public.sh" ] || subagent_scripts+=("$PLUGIN/../../scripts/ace/run-subagent.sh")
+mkdir -p "$TMP/subagent"
+ff_git_fixture_init "$TMP/subagent"
+SUBAGENT_LOCK="$TMP/subagent/.ace-capture/instance.lock"
+subagent() { (cd -- "$TMP/subagent" && PATH="$TMP/blind-mkdir:$PATH" ACE_GARDEN_WALL_PATHS=docs ACE_CLAUDE_CMD=true bash "$1"); }
+for script in "${subagent_scripts[@]}"; do
+  if [ ! -f "$script" ]; then bad "対象がありません: $script"; continue; fi
+  mkdir -p "$SUBAGENT_LOCK"
+  expect_rc 'mkdir が rc 0 を返しても、別のプロセスのロックがあれば起動しない' 0 subagent "$script"
+  contains "$TMP/err" '別プロセスが実行中のためスキップします' '起動しなかった理由を出す'
+  if [ -d "$SUBAGENT_LOCK" ]; then ok '別のプロセスのロックを消さない'; else bad '別のプロセスのロックを消した'; fi
+  rm -rf "$TMP/subagent/.ace-capture"
+  # 対照: ロックが無ければ取って先へ進む（ブランチ develop の無いリポジトリなので、worktree を作る段で止まる）
+  subagent "$script" >"$TMP/out" 2>"$TMP/err" || true
+  if ! grep -q '別プロセスが実行中' "$TMP/err" && [ -d "$TMP/subagent/.ace-capture/worktrees" ]; then
+    ok '対照: ロックが無ければ先へ進む'
+  else
+    bad '対照: ロックが無いのに止まった'; cat "$TMP/err"
+  fi
+done
 
 echo '== スキルの保存/再評価/同一commit導線 =='
 contains "$PLUGIN/skills/ace-curate/SKILL.md" '新規PRの候補が0件でも保留を同じ新規性ゲートへ掛け直す' '候補0でもPhase 2が再評価する'

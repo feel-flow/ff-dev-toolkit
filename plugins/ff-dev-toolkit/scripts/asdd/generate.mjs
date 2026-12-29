@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { DOCUMENTS, FEATURES, projectPath, validateConfig, loadConfig } from './config.mjs';
+import { planPermissions, checkPermissions } from './permissions.mjs';
 
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const json = value => `${JSON.stringify(value, null, 2)}\n`;
@@ -47,6 +48,19 @@ export function render(config, date) {
     let body;
     if (id === 'MASTER') {
       body = `## 目的と使い方\n\n${config.project.name}\n\n${config.project.purpose}\n\nやりたいことや「今どうなっている？」を会話で伝えてください。ASDD設定は \`.asdd/config.json\` を参照します。\n\n## 構成\n\n- 利用スタイル: ${config.style}\n- 段階: ${config.stage}\n- 進め方: ${config.workflow}\n${FEATURES.map(f => `- ${f}: ${config.features[f] ? '選択済み（利用準備は --check で確認）' : '無効'}`).join('\n')}\n\n## 確認済みの事実\n\n${decisionText(config.decisions.filter(d => d.status === 'fact'))}\n\n## 合意済みの決定\n\n${decisionText(agreed)}\n\n## 提案中\n\n${decisionText(config.decisions.filter(d => d.status === 'proposed'))}\n\n## 未決事項\n\n${decisionText(config.decisions.filter(d => d.status === 'unresolved'))}\n\n## 共通ルール\n\n- 重要な未決事項を推測で確定せず、推奨案と理由を示して合意する。既に合意・委任された範囲は再質問しない。\n- 提案中・未決の内容を必須ルールや完了として扱わない。「初期構築が完了」「実装可能」「利用・公開可能」「配布・公開完了」を区別し、「配布・公開完了」は配布先・公開先で反映を確認したときだけ報告する（配布・公開しない構成では判定対象外）。\n- 秘密情報を出力・コミットせず、既存の組織ルールと手編集を保持する。公開・送信・破壊的操作は現在の承認範囲を確認する。\n- テスト目標・例外処理・定数化等はプロジェクトの合意に従う。一律のカバレッジ数値やResult型を要求しない。\n- 技術選定は公式の最新LTS／本番推奨安定版を確認し、確認日・情報源・互換性・サポート期限を記録する。未確認を最新確認済みと呼ばない。\n\n## 関連文書・作業\n\n${config.documents.filter(d => d !== 'MASTER').map(d => `- [${titles[d]}](./${DOCUMENTS[d].slice(5)})`).join('\n') || '必要な観点はこの案内とIssueに記録し、必要になった時点で文書へ分けます。'}\n\n${config.github ? `[作業一覧](https://github.com/${config.github.repository}/issues)` : 'GitHub記録先は未設定です。外部への自動記録は行いません。'}`;
+      if (config.style === 'citizen') {
+        body += `
+
+## アプリを公開する前に
+
+AI と作ったアプリを公開するときは、次の3点を担当者と確認します。
+
+- 一般公開する機能と保護する機能を分け、保護する機能は認証を受けた人が権限の範囲でだけ使えますか。
+- 別のチームのデータを見たり変えたりできないように分かれていますか。
+- 意図しない外部公開がなく、共有先が予定どおりですか。
+
+一つでも満たさない、または確認できない場合は公開を止めます。「アプリの公開前の確認を手伝って」と伝えると、担当の AI が ff-dev-toolkit の docs-template/04-quality/ON_DEMAND_CHECKS.md「アプリを公開する」に沿って案内します。`;
+      }
     } else {
       body = `## この文書の役割\n\n${titles[id]}を、確認済みの事実と合意した内容から整理します。\n\n## 現在の状態\n\n未決。初期化で文書の入口を作成した段階です。この観点の内容・完成条件は対話で確認します。\n\n## 関連する決定\n\n[プロジェクト案内](../MASTER.md)の合意済みの決定・未決事項を参照してください。推奨候補を必須方針に読み替えないでください。`;
     }
@@ -54,7 +68,7 @@ export function render(config, date) {
   }
   // Claude Code v2.1.277+ / Codex CLI ともに共通入口 AGENTS.md を読む（ADR-099）。
   if (config.tools.length > 0) {
-    files['AGENTS.md'] = `# AGENTS.md\n\n作業前に [プロジェクト案内](docs/MASTER.md) と \`.asdd/config.json\` を読み、合意した設定に従ってください。詳細ルールは案内から関連文書へ到達します。\n\n- 初期構築・再設定は asdd-init、日常の依頼・記録・再開・状況確認は asdd-work を使用します。\n- 未決事項を推測で埋めず、必要な判断には推奨候補と理由を示します。合意・委任済み事項は繰り返し質問しません。\n- 無効なACE・振り返り・複数AIレビューを実行・催促しません。\n- 市民開発では業務の言葉で説明し、GitHub操作を利用者の前提知識にしません。\n- 記録と履歴保存は合意した範囲のみ。秘密情報・無関係な変更を保存せず、既存の組織ルールやブランチ保護を保持します。\n`;
+    files['AGENTS.md'] = `# AGENTS.md\n\n作業前に [プロジェクト案内](docs/MASTER.md) と \`.asdd/config.json\` を読み、合意した設定に従ってください。詳細ルールは案内から関連文書へ到達します。\n\n- 初期構築・再設定は asdd-init、日常の依頼・記録・再開・状況確認は asdd-work を使用します。\n- 未決事項を推測で埋めず、必要な判断には推奨候補と理由を示します。合意・委任済み事項は繰り返し質問しません。\n- 無効なACE・振り返り・複数AIレビューを実行・催促しません。\n- 市民開発では業務の言葉で説明し、GitHub操作を利用者の前提知識にしません。\n- コミットの前に pre-commit-check、push の前に verify-gate（使わないプロジェクトでは ff-dev-toolkit の scripts/secret-scan.sh）で、秘密情報の検査を通します。見つかった回と検査を実行できなかった回は、先へ進みません。\n- 記録と履歴保存は合意した範囲のみ。秘密情報・無関係な変更を保存せず、既存の組織ルールやブランチ保護を保持します。\n`;
   }
   return files;
 }
@@ -147,7 +161,9 @@ export function plan(root, config, { adopt = {} } = {}) {
   // Deselected files are retained. Losing ownership must never delete user material.
   const retained = Object.keys(previous.files).filter(file => !Object.hasOwn(files, file));
   for (const change of changes) expectedHashes[change.file] = digest(change.content);
-  return { previous, files, changes, conflicts, retained, adopted, expectedHashes };
+  // Agent permissions are user-edited files: additive only, never tracked in managed.json.
+  const permissions = planPermissions(root, config);
+  return { previous, files, changes, conflicts, retained, adopted, expectedHashes, permissions };
 }
 function write(root, file, value) {
   const target = projectPath(root, file);
@@ -163,6 +179,7 @@ export function apply(root, config, options) {
   try {
     const result = plan(root, config, options);
     if (result.conflicts.length) throw new Error(`手編集との競合。差分を確認してください: ${result.conflicts.join(', ')}`);
+    if (result.permissions.conflicts.length) throw new Error(result.permissions.conflicts.join('\n'));
     const next = { schemaVersion: 1, created: result.previous.created, files: { ...result.previous.files }, originals: { ...result.previous.originals, ...result.files }, preserved: { ...result.previous.preserved } };
     for (const file of result.adopted) next.preserved[file] = true;
     for (const file of Object.keys(next.preserved)) delete next.originals[file];
@@ -179,8 +196,10 @@ export function apply(root, config, options) {
       next.files[file] = result.expectedHashes[file];
     }
     write(root, '.asdd/managed.json', json(next));
+    for (const change of result.permissions.changes) write(root, change.file, change.content);
+    const { proposals, notices } = result.permissions;
     const shadowing = config.tools.includes('claude') ? findShadowingClaudeFiles(root) : [];
-    return { changed: result.changes.map(c => c.file), retained: result.retained, adopted: result.adopted, shadowing };
+    return { changed: [...result.changes, ...result.permissions.changes].map(c => c.file), retained: result.retained, adopted: result.adopted, shadowing, permissions: { proposals, notices } };
   } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
 }
 // multiReview needs no project file: multi-agent.sh runs on the bundled default when
@@ -237,6 +256,8 @@ export function check(root, { probeMultiReview: probe = probeMultiReview } = {})
     const shadowing = findShadowingClaudeFiles(root);
     if (shadowing.length) errors.push(`Legacy Claude entry shadows AGENTS.md (${shadowing.join(', ')}): migrate its rules into AGENTS.md and retire it, or keep a standalone "@AGENTS.md" import line in CLAUDE.md for legacy compatibility`);
   }
+  const permissions = checkPermissions(root, config);
+  errors.push(...permissions.errors);
   const requirements = { ace: 'docs/08-knowledge/PLAYBOOK.md', ci: '.github/workflows' };
   const capabilities = {};
   for (const feature of FEATURES) {
@@ -247,5 +268,5 @@ export function check(root, { probeMultiReview: probe = probeMultiReview } = {})
   const pending = config.decisions.filter(d => ['proposed', 'unresolved'].includes(d.status)).map(d => d.topic);
   // Generated document shells still require substantive human/agent review, even with no pending decisions.
   const unfinished = config.documents.filter(id => content(root, DOCUMENTS[id])?.includes('未決。初期化で文書の入口'));
-  return { mode: 'asdd2', initialized: errors.length === 0, implementationReady: errors.length || pending.length || unfinished.length ? false : 'not-assessed', releaseReady: 'not-assessed', pending, unfinished, preserved: Object.keys(previous.preserved ?? {}), capabilities, errors };
+  return { mode: 'asdd2', initialized: errors.length === 0, implementationReady: errors.length || pending.length || unfinished.length ? false : 'not-assessed', releaseReady: 'not-assessed', pending, unfinished, preserved: Object.keys(previous.preserved ?? {}), capabilities, notices: permissions.notices, errors };
 }

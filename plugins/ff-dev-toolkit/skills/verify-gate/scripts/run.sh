@@ -6,6 +6,7 @@ toolkit_root="$(cd -- "$script_dir/../../.." && pwd -P)"
 skill_file="$script_dir/../SKILL.md"
 recorder="$toolkit_root/scripts/record-gate-head.sh"
 path_helpers="$toolkit_root/scripts/lib/abs-path.sh"
+secret_scan="$toolkit_root/scripts/secret-scan.sh"
 manifest="$toolkit_root/.claude-plugin/plugin.json"
 
 invalid_toolkit() {
@@ -18,6 +19,9 @@ if [[ -L "$toolkit_root/scripts" || ! -f "$recorder" || ! -r "$recorder" ||
       -L "$toolkit_root/scripts/lib" || -L "$path_helpers" ||
       ! -f "$path_helpers" || ! -r "$path_helpers" ]]; then
   invalid_toolkit '品質ゲートの記録器を確認できません'
+fi
+if [[ ! -f "$secret_scan" || ! -r "$secret_scan" || ! -s "$secret_scan" || -L "$secret_scan" ]]; then
+  invalid_toolkit '秘密情報の検査を確認できません'
 fi
 
 path_kind() (
@@ -166,6 +170,13 @@ if [[ "$start_dirty" != unverified && -n "${FF_GATE_RECORD_IGNORE_UNTRACKED:-}" 
 fi
 printf 'GATE_RECORD_START_DIRTY=%s\n' "$start_dirty" >&2
 
+# 秘密情報の検査は、どの入口でもゲートより先に行う。検出（1）でも、検査を実行できなかった回（2）でも、
+# ゲートを起動せずに止める。
+run_gate() {
+  bash "$secret_scan" >&2 || exit "$?"
+  exec pnpm "$@"
+}
+
 # 通常 PR の専用入口は導入先が scripts で選択する。明示引数はそのまま従来の入口へ渡す。
 for arg in "$@"; do
   if [[ "$arg" == --toolkit-pr && "$#" != 1 ]]; then
@@ -183,10 +194,10 @@ if [[ "${1:-}" == --toolkit-pr ]]; then
       process.stdout.write(pr ? "verify:gate:pr" : "verify:gate")
     ')" || { echo "package.json の PR 用ゲートを判定できません" >&2; exit 2; }
     case "$gate" in
-      verify:gate:pr) exec pnpm run verify:gate:pr ;;
+      verify:gate:pr) run_gate run verify:gate:pr ;;
       verify:gate) ;;
       *) exit 2 ;;
     esac
   fi
 fi
-exec pnpm verify:gate "$@"
+run_gate verify:gate "$@"

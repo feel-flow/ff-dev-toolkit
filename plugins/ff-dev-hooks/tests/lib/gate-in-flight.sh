@@ -1094,6 +1094,17 @@ ff_gate_scan_other_release_procs() { # -> sets GATE_OTHER_RELEASE_PROCS, rc 0=ok
   [ "$unavailable" -eq 0 ]
 }
 
+# 排他のフォルダを作る。自分が作れた回だけ rc 0。外部の mkdir の rc は排他に使えない: uutils coreutils（Ubuntu 26.04 の
+# 既定）の mkdir は、別のプロセスが先に作った競合でも rc 0 で終わることがある（0.10.0 で実測。Issue `#3438`）。
+# perl が無い・起動できない環境では mkdir を使う（GNU / BSD の mkdir は排他になる。uutils が既定の Ubuntu には perl が
+# 必ず入る）。17 は「perl は動いたが作れなかった」の印で、perl 自身の失敗（126・127・1・2 など）と分ける
+_ff_gate_lock_mkdir() { # <dir>
+  local rc=0
+  perl -e 'mkdir $ARGV[0] or exit 17' -- "$1" || rc=$?
+  case "$rc" in 0 | 17) return "$rc" ;; esac
+  mkdir -- "$1"
+}
+
 _ff_gate_lock_write_info() { # <dir> <token>
   local dir="${1:-}" tok="${2:-}" lstart="" now="" tmp=""
   lstart="$(ff_gate_ps_lstart "$$" 2>/dev/null || true)"
@@ -1184,7 +1195,7 @@ ff_gate_wait_lock_acquire() { # -> 0=acquired, 1=busy, 2=unsafe/error
 
   # 無競合の高速経路: start.lock が無ければ reclaim ロックを取らずに直接取得する
   [ ! -L "$ldir" ] || return 2
-  if mkdir "$ldir" 2>/dev/null; then
+  if _ff_gate_lock_mkdir "$ldir" 2>/dev/null; then
     token="$$.$(date +%s 2>/dev/null || echo 0).${RANDOM:-0}"
     if _ff_gate_lock_write_info "$ldir" "$token"; then
       GATE_WAIT_LOCK_DIR="$ldir"
@@ -1202,7 +1213,7 @@ ff_gate_wait_lock_acquire() { # -> 0=acquired, 1=busy, 2=unsafe/error
   while [ "$r_attempt" -lt 2 ]; do
     r_attempt=$((r_attempt + 1))
     [ ! -L "$rldir" ] || return 2
-    if mkdir "$rldir" 2>/dev/null; then
+    if _ff_gate_lock_mkdir "$rldir" 2>/dev/null; then
       rtok="$$.$(date +%s 2>/dev/null || echo 0).${RANDOM:-0}"
       if _ff_gate_lock_write_info "$rldir" "$rtok"; then
         GATE_WAIT_RECLAIM_LOCK_DIR="$rldir"
@@ -1229,7 +1240,7 @@ ff_gate_wait_lock_acquire() { # -> 0=acquired, 1=busy, 2=unsafe/error
 
   # reclaim ロックの中で start.lock を再検査し、取得済みなら直ちに start.lock まで作成してから解放する
   if [ ! -e "$ldir" ] && [ ! -L "$ldir" ]; then
-    if mkdir "$ldir" 2>/dev/null; then
+    if _ff_gate_lock_mkdir "$ldir" 2>/dev/null; then
       token="$$.$(date +%s 2>/dev/null || echo 0).${RANDOM:-0}"
       if _ff_gate_lock_write_info "$ldir" "$token"; then
         GATE_WAIT_LOCK_DIR="$ldir"
@@ -1283,7 +1294,7 @@ ff_gate_wait_lock_acquire() { # -> 0=acquired, 1=busy, 2=unsafe/error
   fi
   rm -rf -- "$moved" 2>/dev/null || true
 
-  if mkdir "$ldir" 2>/dev/null; then
+  if _ff_gate_lock_mkdir "$ldir" 2>/dev/null; then
     token="$$.$(date +%s 2>/dev/null || echo 0).${RANDOM:-0}"
     if _ff_gate_lock_write_info "$ldir" "$token"; then
       GATE_WAIT_LOCK_DIR="$ldir"

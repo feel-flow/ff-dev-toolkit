@@ -9,6 +9,8 @@
 #   時間切れと数える・経過時間（SECONDS）の差で見分ける・fd 3 / fd 4 をコマンドへ渡す・手段が無いと上限なしで起動する。
 #   guard-merge-closing-keyword.sh に perl を必須へ戻すのも赤。
 #   直す前の形（perl の alarm の後に exec）では、timeout を外した PATH の stall-without-timeout が 9 秒かかって赤。
+# 変異検出: GNU 版でない timeout の代役（uutils 0.10.0 で実測した形）を PATH に置いた回（Issue `#3438`）は、GNU 版かを見ない・探す名前を
+#   timeout だけにする変異で赤（4 件・2 件）。直す前の実装は、Ubuntu 26.04 の実機で「上限を過ぎた回」の 4 件が赤（2026-12-28 実測）。
 # 空振り検出: guard-issue-collision.sh の照会が応答しない回（collision-stall-cases.sh）は、代役が 1 度も起動していない回と、結果が 10 件そろわない回も赤にする。
 # 変異検出: 直す前の guard-issue-collision.sh の判定（timeout だけ、または perl の alarm の後に exec、または上限なし）では、照会 5 種 × timeout の有無の
 #   10 件が、どれも戻るまで 20 秒かかって赤になる（2026-12-25 macOS / Bash 3.2 実測。代役は SIGALRM と SIGTERM を無視する）。
@@ -778,7 +780,7 @@ stall_case() { # <ラベル> <PATH>
   if [ "$gone" -eq 0 ]; then ok "$1-leaves-no-process"; else bad "$1-leaves-no-process rc=$gone"; fi
 }
 stall_case stall-default-path "$PATH"
-if NOTMO_PATH="$(ff_path_without "$tmp/no-timeout" timeout gtimeout gh)"; then
+if NOTMO_PATH="$(ff_path_without "$tmp/no-timeout" timeout gtimeout gnutimeout gh)"; then
   stall_case stall-without-timeout "$tmp/bin:$NOTMO_PATH"
 else
   bad "stall-without-timeout: timeout を外した PATH を作れない"

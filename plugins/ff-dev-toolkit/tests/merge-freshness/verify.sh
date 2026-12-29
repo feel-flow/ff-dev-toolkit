@@ -60,7 +60,7 @@
 # run-all-depends: scripts/check-merge-freshness.sh scripts/record-gate-head.sh tests/run-all.sh
 # run-all-depends: scripts/lib/finish-precheck.* scripts/lib/abs-path.* .claude-plugin/plugin.json
 # run-all-depends: skills/close-issue/SKILL.md skills/close-issue/references/merge-gate.md
-# run-all-depends: skills/verify-gate/SKILL.md skills/verify-gate/scripts/run.sh
+# run-all-depends: skills/verify-gate/SKILL.md skills/verify-gate/scripts/run.sh scripts/secret-scan.sh
 # run-all-depends: docs-template/05-operations/deployment/git-workflow.md /docs/05-operations/DEPLOYMENT.md
 # run-all-not-depends: scripts/finish.sh 説明の言及（鮮度分岐の実体は scripts/lib/finish-precheck.sh を読む）。実行しない
 # run-all-not-depends: tests/run-all/verify.sh 説明の言及（mktemp の扱いの出典）

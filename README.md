@@ -93,8 +93,8 @@ Claude（Web / デスクトップ）の管理画面にある「GitHubから同�
 | `/assess-impact` | 変更の影響度評価 |
 | `/create-issue` | 仕様バリデーション付き Issue 作成（種別・優先度ラベルは実在確認のうえ付与） |
 | `/refine-issue` | 既存 Issue の仕様精緻化 |
-| `/pre-commit-check` | コミット前チェック |
-| `/verify-gate` | 「品質ゲートを回して」で、対応プロジェクトの `pnpm verify:gate` に読み込んだ toolkit のパスを渡し、HEAD の記録を確認 |
+| `/pre-commit-check` | コミット前チェック（秘密情報の混入の検査を含む） |
+| `/verify-gate` | 「品質ゲートを回して」で、差分に秘密情報が無いことを確かめてから、対応プロジェクトの `pnpm verify:gate` に読み込んだ toolkit のパスを渡し、HEAD の記録を確認 |
 | `/close-issue` | マージ直前の AC 照合ゲート（チェックボックス更新 + 完了報告コメント） |
 | `/merge-cleanup` | PR マージ後のクリーンアップ一括実行（base ブランチ復帰・[gone] ブランチ / worktree 削除・リモート取り残しのガード付き自動削除） |
 | `/sweep-orphan-transcripts` | 既存の孤児 Claude Code トランスクリプトの一覧・アーカイブ回収（既定 dry-run、`--apply` で実行） |
@@ -334,7 +334,7 @@ Codex の Bash 相当ツールでの実発火は未実測。
 
 - 復旧は検査済みの非空 subject / body と同じ repo・PR・head を固定したコマンドで案内する。前段を含む呼び出し全体が未実行である点に注意する。
 - その merge だけを通すには直前へ `FF_MERGE_CLOSING_ACK=1`、全体の無効化は `FF_DEV_TOOLKIT_SKIP=merge-closing`。工数ガードの ACK とは独立する。
-- 依存は gh / jq / awk と、gh の照会に上限を掛ける Perl（無ければ `timeout` / `gtimeout`）。上限は各照会 1 秒（gh の起動だけで約 1 秒かかる Windows の Git Bash では各照会 3 秒・最初の照会から 8 秒まで）。不在時は自動インストールせず、`systemMessage` と `additionalContext` で未検査を知らせて通す。照会は1呼び出し4回まで・全体の時間枠の中までで、以後の merge は未検査と通知する。 command / 実効message / body-file は8KiB、照会応答は64KiB、Refsは32件まで。復旧の置換は4巡までで、既知の抵触は停止を保ち、復旧できなければ手動precheckを案内する。各上限超過も理由付きで知らせる。
+- 依存は gh / jq / awk と、gh の照会に上限を掛ける Perl（無ければ GNU 版の `timeout`）。上限は各照会 1 秒（gh の起動だけで約 1 秒かかる Windows の Git Bash では各照会 3 秒・最初の照会から 8 秒まで）。不在時は自動インストールせず、`systemMessage` と `additionalContext` で未検査を知らせて通す。照会は1呼び出し4回まで・全体の時間枠の中までで、以後の merge は未検査と通知する。 command / 実効message / body-file は8KiB、照会応答は64KiB、Refsは32件まで。復旧の置換は4巡までで、既知の抵触は停止を保ち、復旧できなければ手動precheckを案内する。各上限超過も理由付きで知らせる。
 - プレビューは取得時点の snapshot。queue（admin bypassなし）は message 指定を無視し、遅延 auto merge は将来の既定を保証できないため、いずれも理由付きで通す。`--disable-auto` / `--merge` / `--rebase` は対象外。取得不能（gh の失敗・時間枠・上限を掛ける手段の不在・不完全な応答）、queue、遅延 auto、stdin や先行生成の body-file は推測せず理由を知らせて通す。実行される gh pr merge で、先行する cwd の変更・未解決の変数・wrapper・global flag のために件名を検査できないときは停止する。説明文字列、heredoc、コメントの中の同じ綴りは実行ではないので止めない。書き直しは、先行の cd や未解決の値を含めない単独の gh pr merge。通す場合は同じ merge の直前の FF_MERGE_CLOSING_ACK=1。MCP merge は対象外。全ホストの実セッション発火を保証するものではない。
 
 **マージラッパー強制ガード（`guard-merge-wrapper.sh`）** — 対象リポジトリの既定ブランチ直下にある宣言 `.github/ff-merge-wrapper.json`（またはユーザーローカル台帳 `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/merge-wrappers.json`）に基づき、リポジトリ外のセッション（親オーケストレータ等）からの直接 `gh pr merge` と GitHub MCP `merge_pull_request` を実行前に止めてラッパー（例: `scripts/merge-pr.sh`）の正規手順を案内する。対象 `(host, owner/repo)` は `--repo` / `-R`・PR URL・`GH_REPO` / `GH_HOST`・cwd と先行 `cd` の git remote（`origin` 優先、無ければ先頭リモート）から解決し、次の 4 段で判定する: (1) ユーザーローカル台帳 → (2) ローカル checkout の `origin/HEAD:.github/ff-merge-wrapper.json`（読み取り専用高速経路。PR ブランチの作業ツリーは読まない）→ (3) `${FF_DEV_TOOLKIT_STATE_DIR}/cache/merge-wrapper/` キャッシュ（`required` は 24h、`none` は 1h、`umask 077`）→ (4) `gh api -i` による REST 取得（404 時は `GET /repos/<owner>/<repo>` でリポジトリ可視性を二段判別し、200 以外の応答では `none` としてキャッシュしない）。期限切れの `required` キャッシュが残っている間に API 失敗・タイムアウト・認証不一致が起きた場合は stale キャッシュで停止を維持し、キャッシュが無い照会不能時は止めずに理由を `systemMessage` + `additionalContext` で知らせる。
@@ -435,7 +435,8 @@ Codex の Bash 相当ツールでの実発火は未実測。
 ## 前提
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code)（プラグインの第一ターゲット。Codex CLI / Claude Cowork / grok CLI / GitHub Copilot CLI も Claude 形式 marketplace 互換で利用可。詳細は下記「他のツールで使う」）
-- Perl（共有版 claim と CHANGELOG の不可視 Unicode 検査・exact-path hard link に必要。フック（更新の確認を除く）が `gh` や `git ls-remote` へ照会するときに時間の上限を掛けるためにも使い、不在時は `timeout` / `gtimeout` で代える。どれも無ければ照会を省き、操作を止めうるガードはその旨を通知する。macOS/多くの Linux に同梱）
+- [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 以降（`/pre-commit-check`・`/verify-gate`・`/asdd-work` の履歴保存が、秘密情報の検査に使う。無い環境では合格にせず、入れ方を出して止まる）
+- Perl（共有版 claim と CHANGELOG の不可視 Unicode 検査・exact-path hard link に必要。フック（更新の確認を除く）が `gh` や `git ls-remote` へ照会するときに時間の上限を掛けるためにも使い、不在時は GNU 版の `timeout`（`gnutimeout`・`gtimeout` の名前も探す）で代える。どちらも無ければ照会を省き、操作を止めうるガードはその旨を通知する。macOS/多くの Linux に同梱）
 - Node.js >= 22（MCP サーバー spec-docs の実行に必要。18/20 は EOL のためサポート外）
 - マルチAI CLI オーケストレーション（`/multi-*`）を使う場合のみ: Codex CLI / Grok CLI / Copilot CLI のいずれか（オプション。Copilot CLI は `/multi-review` では従量課金のためオプトイン）
 

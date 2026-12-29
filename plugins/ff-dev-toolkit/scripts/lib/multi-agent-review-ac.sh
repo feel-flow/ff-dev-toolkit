@@ -817,6 +817,8 @@ commit_review_ac() {
   # Called only after the unchanged delegation-input guard has accepted this input.
   python3 -I - "$OUTPUT_DIR" "$REVIEW_AC_TMP" "$REVIEW_AC_REPOSITORY" "$REVIEW_AC_BRANCH" <<'PY'
 import hashlib, json, os, pathlib, subprocess, sys, tempfile
+# Windows looks in the working folder before PATH: a program planted in the target repository would run instead.
+os.environ.setdefault('NoDefaultCurrentDirectoryInExePath', '1')
 out, tmp, repo, branch = map(str, sys.argv[1:])
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 payload = dict(version=1, head=head, repository=repo, branch=branch,

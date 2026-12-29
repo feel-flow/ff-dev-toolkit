@@ -865,7 +865,7 @@ fi
 case "$label_rc" in
   0) ;;
   142) late_skip "gh label list の応答が時間の上限（${LABEL_LIMIT_SEC} 秒）までに返らなかったため、${label_unchecked}" ;;
-  127) late_skip "時間の上限を掛ける手段（perl / timeout / gtimeout）が無いか、gh を起動できないため、${label_unchecked}" ;;
+  127) late_skip "時間の上限を掛ける手段（perl / GNU 版の timeout）が無いか、gh を起動できないため、${label_unchecked}" ;;
   *) mcp_skip "$label_list_failed" ;;
 esac
 # 空の出力（1 件も無いリポジトリと絞り込み不発を区別できない）と上限到達

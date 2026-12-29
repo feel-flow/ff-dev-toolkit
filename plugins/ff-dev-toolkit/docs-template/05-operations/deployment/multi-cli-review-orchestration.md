@@ -578,7 +578,7 @@ ff_require_toolkit_root && ff_require_consumer_root && FF_DEV_TOOLKIT_ROOT="${FF
 | `distributed` | 各CLIが異なるパースペクティブを担当（デフォルト） |
 | `cross-model` | 全CLIで同じパースペクティブを実行して比較         |
 
-**変更クラス別のレーン数（`--route fast|full|none`）**: 外部 CLI プランは決定木の根の答え（`scripts/review-route.sh` の `REVIEW_ROUTE`）を `multi-review.sh --route` へ渡し、レーン構成を明示する。`fast`（docs のみ、または 10 行以下）は親が diff を直読し、Codex 1 レーン（`comprehensive-review`）だけ起動、`full` は 5 レーン（主 `claude-code` の `code-review` / `error-handler-hunt` / `test-analysis` / `comment-analysis` + 副 `codex-cli` の `comprehensive-review`）、`none` はホストが判定する（渡した引数どおり）。`fast` / `full` とレーン構成の明示（`--mode` / `--cli` / `--perspective` / `--exclude-cli` / `--exclude-perspective`）の併用は exit 2。本節は CLI プランの正本であり、主担当ホストのネイティブセルフレビューと追加 CLI 単独実行にはこのレーン構成を強制しない。完了報告は `REVIEW_REPORT_LINE`、`none` では判定理由も残す。
+**変更クラス別のレーン数（`--route fast|full|none`）**: 外部 CLI プランは決定木の根の答え（`scripts/review-route.sh` の `REVIEW_ROUTE`）を `multi-review.sh --route` へ渡し、レーン構成を明示する。`fast`（docs のみ、または 10 行以下）は親が diff を直読し、Codex 1 レーン（`comprehensive-review`）だけ起動、`full` は 5 レーン（主 `claude-code` の `code-review` / `error-handler-hunt` / `test-analysis` / `comment-analysis` + 副 `codex-cli` の `comprehensive-review`）、`none` はホストが判定する（渡した引数どおり）。`fast` / `full` とレーン構成の明示（`--mode` / `--cli` / `--perspective` / `--exclude-cli` / `--exclude-perspective`）の併用は exit 2。本節は CLI プランの正本であり、主担当ホストのネイティブセルフレビューと追加 CLI 単独実行にはこのレーン構成を強制しない。`fast` / `full` は変更規模の経路で、主担当を切り替える指示ではない。`review-route.sh` は `REVIEW_LANES_SCOPE=external-cli`（`REVIEW_LANES` は外部 CLI 経路の構成）と `REVIEW_PRIMARY_LINE`（ホストの既定担当）を並べて出す。委譲なしの `--route full` で主 `claude-code` がセッションのホストと違う回（Codex / grok / Google Antigravity）は、計画の直後に実際の主・副、ネイティブレビュー未実施、推奨手順を stderr へ出し（`--dry-run` と本実行の両方。CLI が無い・除外したなどで計画を組めず止まる回にも出す。計画と終了コードは変えない）、統合レポートに `**Native Review:** not included` の行を残す。この行がある結果は、全レーンが完走してもネイティブレビューの完了に数えない。ホストを判定できない回（印が無い・2 つ以上）は出さない。完了報告は `REVIEW_REPORT_LINE`、`none` では判定理由も残す。
 
 ### よくあるカスタマイズ例
 
@@ -1027,7 +1027,7 @@ grok をホストにした場合は別の動機がある: `grok -p`（headless�
 
 対象はホスト自身のレーン 1 本だけ。他レーンを同じ経路へ流すと「複数の**違う**モデルを同じ diff に当てる」という本ツールの目的が黙って失われる（レポート上は観点が埋まったまま、実体はホスト 1 モデルの多重実行になる）。ホストと違うモデルのレーンを指定しないこと（`--delegate-to-host=codex-cli` を Claude ホストで使う等）。ホスト種別の env は継承されうるので、案内の判定にだけ使い、実行経路は変えない。委譲するレーンの選択は運用の規範。
 
-**`--route full` との組み合わせ**: `multi-review.sh --route full --delegate-to-host=<cli>` は主（4 観点）をホストのレーン、副（`comprehensive-review` のクロスレビュー）を別モデル（`codex-cli`。ホストが Codex なら `claude-code`、未導入なら `grok-cli`）にする。`--route fast` とは併用不可（exit 2）。
+**`--route full` との組み合わせ**: `multi-review.sh --route full --delegate-to-host=<cli>` は主（4 観点）をホストのレーン、副（`comprehensive-review` のクロスレビュー）を別モデル（`codex-cli`。ホストが Codex なら `claude-code`、未導入なら `grok-cli`）にする。`--route fast` とは併用不可（exit 2）。委譲を付けない `--route full` の主は常に `claude-code` で、ホストが違えば[モード](#モード)節の食い違いの案内が出る。
 
 ### 手順（同じコマンドを 2 回）
 

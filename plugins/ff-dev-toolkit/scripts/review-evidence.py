@@ -12,6 +12,9 @@ import sys
 import time
 import uuid
 
+# Windows looks in the working folder before PATH: a program planted in the target repository would run instead.
+os.environ.setdefault('NoDefaultCurrentDirectoryInExePath', '1')
+
 
 # The largest wall-clock step back that begin absorbs (the same 1 s as the tolerance in
 # measurement/claude-measure.py, which does not share this constant).

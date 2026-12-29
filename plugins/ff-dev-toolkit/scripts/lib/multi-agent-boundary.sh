@@ -26,6 +26,18 @@ ff_review_output_next_step() { # <refused-output-root> [marked:true|false]
   printf '         - or move the old directory out of the checkout (the OS may clean temp later), then rerun unchanged: mv -- %q "$(mktemp -d)/"\n' "$1" >&2
 }
 
+# Creates a lock directory; rc 0 only when this call created it. The exit code of an external mkdir is not a
+# lock: uutils coreutils (the default on Ubuntu 26.04) checks for the path first, and when another process creates
+# it in between, mkdir exits 0 without having created anything (measured with 0.10.0, Issue `#3438`). Perl reports
+# the system call itself. When perl is missing or cannot start, mkdir is used (GNU and BSD mkdir are exclusive; Ubuntu
+# always ships perl). 17 means "perl ran but could not create it", apart from perl's own failures (126, 127, 1, 2, ...).
+ff_lock_mkdir() { # <directory>
+  local rc=0
+  perl -e 'mkdir $ARGV[0] or exit 17' -- "$1" || rc=$?
+  case "$rc" in 0 | 17) return "$rc" ;; esac
+  mkdir -- "$1"
+}
+
 ff_review_output_stat() { # <path> <mode|uid>
   local result gnu bsd
   # BSD %Lp drops setuid/setgid/sticky; %Mp carries them. Without it the sticky
@@ -757,7 +769,7 @@ ff_review_output_set_aside_legacy() { # <repo> <built-in-default-output>
   # an older version still writing) then sees the lock and leaves it alone, and
   # the checks above are repeated under the claim: a peer may already have put
   # a new marked (or still empty) root at this name.
-  (umask 077; mkdir -- "${legacy}/.multi-agent-run.lock") 2>/dev/null || return 0
+  (umask 077; ff_lock_mkdir "${legacy}/.multi-agent-run.lock") 2>/dev/null || return 0
   found=false
   for entry in "$legacy"/* "$legacy"/.[!.]* "$legacy"/..?*; do
     [[ -e "$entry" || -L "$entry" ]] || continue

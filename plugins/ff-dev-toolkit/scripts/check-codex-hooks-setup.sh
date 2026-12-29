@@ -51,7 +51,7 @@ command -v python3 >/dev/null 2>&1 || {
   exit 1
 }
 
-python3 - "$CODEX_DIR" "$OUT_JSON" <<'PY'
+python3 -I -X utf8 - "$CODEX_DIR" "$OUT_JSON" <<'PY'
 import json
 import os
 import re

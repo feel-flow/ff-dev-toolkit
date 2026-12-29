@@ -36800,6 +36800,7 @@ import path2 from "path";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+process.env.NoDefaultCurrentDirectoryInExePath ??= "1";
 var KNOWLEDGE_READ_MAX_BYTES = 4 * 1024 * 1024;
 var KnowledgeReadError = class extends Error {
   constructor(code) {

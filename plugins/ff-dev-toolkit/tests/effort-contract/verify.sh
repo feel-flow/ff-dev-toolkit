@@ -1221,6 +1221,8 @@ MTMP="$(mktemp -d)" || { echo "✗ 一時ディレクトリを作成できませ
 # ヘルパで fixture 自身へ書く（呼び出し元リポジトリの設定を汚さない）
 # shellcheck source=../lib/git-fixture.sh
 . "$TESTS_DIR/lib/git-fixture.sh"
+# shellcheck source=../lib/blind-mkdir.sh
+. "$TESTS_DIR/lib/blind-mkdir.sh"
 _mk_repo() { # <dir> → 初期コミット 1 件の fixture リポジトリを作り、共通 git dir を stdout へ
   mkdir -p "$1" && ff_git_fixture_init "$1" >/dev/null 2>&1 \
     && git -C "$1" commit -q --allow-empty -m init >/dev/null 2>&1 \
@@ -1605,6 +1607,51 @@ if [ -r "$RR_LIB" ]; then
   else
     bad "13k: 同時初回記録で子プロセスが失敗した（rc1=${_rc1}, rc2=${_rc2}）"
   fi
+  # (13a) 競合した mkdir が rc 0 で終わる環境（uutils）でも、取られているロックを取れたことにしない（Issue `#3438`）。
+  # 上の (13) は競合が起きた回だけ赤になるので、その結果だけを代役で毎回起こす。待ちの sleep は代役で省く
+  git -C "$REPO_A" checkout -q -b 'feature/#8821-held' >/dev/null 2>&1
+  _held="$RCD_STORE/$(_rr_key 'feature/#8821-held').tsv"
+  if ff_blind_mkdir_write "$MTMP/blind-mkdir" && echo '#!/bin/sh' > "$MTMP/blind-mkdir/sleep" && chmod +x "$MTMP/blind-mkdir/sleep"; then
+    mkdir "$_held.lock"
+    RCR_RC=0
+    PATH="$MTMP/blind-mkdir:$PATH" bash "$RCR" --repo-dir "$REPO_A" --source codex-cli >/dev/null 2>"$MTMP/rcr.err" || RCR_RC=$?
+    if [ "$RCR_RC" = 2 ] && [ -d "$_held.lock" ] && [ ! -e "$_held" ] && grep -q 'ロックを取得できません' "$MTMP/rcr.err"; then
+      ok "13k: mkdir が rc 0 を返しても、取られているロックの記録は書かずに exit 2"
+    else
+      bad "13k: 取られているロックを取れたことにした（rc=${RCR_RC}, lock=$([ -d "$_held.lock" ] && echo 残 || echo 無): $(cat "$MTMP/rcr.err")）"
+    fi
+    rmdir "$_held.lock" 2>/dev/null || true
+  else
+    bad "13k: mkdir の代役を作れない"
+  fi
+  # perl が無い環境と、在っても起動できない環境（版を選んでいない shim など）では、これまでどおり mkdir でロックを取る
+  if _noperl="$(. "$TESTS_DIR/lib/stall-command.sh" && ff_path_without "$MTMP/no-perl" perl)" \
+    && mkdir "$MTMP/broken-perl" && printf '%s\n' '#!/bin/sh' 'exit 126' > "$MTMP/broken-perl/perl" && chmod +x "$MTMP/broken-perl/perl"; then
+    for _perl_path in "$_noperl" "$MTMP/broken-perl:$PATH"; do
+      case "$_perl_path" in "$_noperl") _perl=無い ;; *) _perl=起動できない ;; esac
+      rm -f "$_held"
+      RCR_RC=0
+      RCR_OUT="$(PATH="$_perl_path" bash "$RCR" --repo-dir "$REPO_A" --source codex-cli 2>"$MTMP/rcr.err")" || RCR_RC=$?
+      if [ "$RCR_RC" = 0 ] && [ ! -e "$_held.lock" ]; then out_has "$RCR_OUT" "recorded=1" "13k: perl が${_perl}環境でも記録できる"
+      else bad "13k: perl が${_perl}環境で記録できない（rc=${RCR_RC}: $(cat "$MTMP/rcr.err")）"; fi
+    done
+  else
+    bad "13k: perl が無い・起動できない PATH を作れない"
+  fi
+  # ロックを取る関数は、単独で配る都合で使うファイルごとに写しがある。動きは、上の 3 つの検査がこの記録
+  # スクリプトで代表して見る。ここでは、写しが同じ中身であることを見る（公開側には、後から足す 2 つが無い）
+  _lock_body() { sed -n '/^[a-z_]*lock_mkdir() {/,/^}/p' "$1" 2>/dev/null | sed 1d; }
+  _lock_ref="$(_lock_body "$RCR")"
+  _lock_copies=("$PLUGIN_ROOT/scripts/ace-pending.sh" "$PLUGIN_ROOT/scripts/lib/multi-agent-boundary.sh"
+    "$PLUGIN_ROOT/docs-template/scripts/ace/run-subagent.sh" "$TESTS_DIR/lib/gate-in-flight.sh")
+  [ ! -f "$DEFAULT_ROOT/scripts/sync-dev-toolkit-to-public.sh" ] || _lock_copies+=("$DEFAULT_ROOT/scripts/ace/run-subagent.sh"
+    "$DEFAULT_ROOT/plugins/ff-media-toolkit/scripts/lib/codex-version.sh")
+  _lock_diff=""
+  for _lock_copy in "${_lock_copies[@]}"; do
+    [ "$(_lock_body "$_lock_copy")" = "$_lock_ref" ] || _lock_diff="$_lock_diff ${_lock_copy#"$DEFAULT_ROOT"/}"
+  done
+  if [ -n "$_lock_ref" ] && [ -z "$_lock_diff" ]; then ok "13k: ロックを取る関数の写し ${#_lock_copies[@]} つが同じ中身"
+  else bad "13k: ロックを取る関数の写しを読めないか、中身が違う:${_lock_diff:- $RCR}"; fi
   # (13b) fix/404-page の上限側記録と fix/#404-docs の実施記録が併存しても Issue 404 の和集合へ混ぜない
   _rr_write 'fix/404-page' $'1\t11111111\t100'
   _rcd_write 'fix/#404-docs' '# ff-review-conducted v1' '# issue=404' $'22222222\tcodex-cli\t200'

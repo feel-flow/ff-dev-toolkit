@@ -35,7 +35,7 @@
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-git.sh
 # run-all-depends: scripts/multi-agent.sh scripts/lib/multi-agent-*.sh
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/
-# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh
+# run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh tests/lib/blind-mkdir.sh
 # run-all-depends: scripts/lib/knowledge-read-acl.ps1
 # run-all-not-depends: /AGENTS.md 説明とプロンプト文言の中の名前（リポジトリの AGENTS.md は読まない）
 
@@ -49,6 +49,8 @@ ADAPTERS_DIR="$PLUGIN_ROOT/scripts/adapters"
 # fixture リポジトリの identity を呼び出し元へ漏らさない（Issue #1348 / #1368）
 # shellcheck source=../lib/git-fixture.sh
 . "$SCRIPT_DIR/../lib/git-fixture.sh"
+# shellcheck source=../lib/blind-mkdir.sh
+. "$SCRIPT_DIR/../lib/blind-mkdir.sh"
 
 [ -f "$ADAPTER_COMMON" ] || {
   echo "✗ 対象ファイルが見つかりません: $ADAPTER_COMMON" >&2
@@ -1111,9 +1113,11 @@ if [ ! -f "$LOCK_STARTED" ]; then
 else
   mkdir -p "$LOCK_STAGING"
   printf 'must survive competing run\n' >"$LOCK_STAGING/sentinel.txt"
+  # 後発の run には、既に在るフォルダでも rc 0 で終わる mkdir を渡す（競合した uutils の mkdir と同じ結果。Issue `#3438`）
+  ff_blind_mkdir_write "$TMP/blind-mkdir" || bad "mkdir の代役を作れない"
 
   set +e
-  ( cd "$REPO" && run_isolated PATH="$STUB:$PATH" CODEX_HOME="$TMP/codex-home" \
+  ( cd "$REPO" && run_isolated PATH="$TMP/blind-mkdir:$STUB:$PATH" CODEX_HOME="$TMP/codex-home" \
     bash "$PLUGIN_ROOT/scripts/multi-agent.sh" \
     --task implement --cli codex-cli --perspective feature-implementation \
     --description "second concurrent fixture" --base develop --timeout 30 \
@@ -1129,6 +1133,11 @@ else
   fi
   expect_contains "競合した output-dir と lock path を名指しする" \
     "$(cat "$TMP/orch-lock-second.log")" ".multi-agent-run.lock"
+  if [ -d "$LOCK_OUT/.multi-agent-run.lock" ]; then
+    ok "後発 run が先行 run の lock を消さない"
+  else
+    bad "後発 run が先行 run の lock を消した"
+  fi
   if [ -f "$LOCK_STAGING/sentinel.txt" ]; then
     ok "後発 run が先行 run の staging 成果物を消さない"
   else

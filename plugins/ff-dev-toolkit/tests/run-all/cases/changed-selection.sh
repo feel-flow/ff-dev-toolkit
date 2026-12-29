@@ -490,6 +490,7 @@ expect_has '^🔎 全件実行: 登録されている 4 suite をすべて実行
 expect_has '^↪ 変更ベースの選択（FF_RUN_ALL_CHANGED）から全件実行へ倒しました: 実行基盤の契約面に触れる変更: plugins/ff/hooks/hooks.json（CHANGED_FULL_PLUGIN_PATHS の hooks/hooks.json）' "47-N: 倒した理由に実行基盤側の変更を出す（文書が先）"
 expect_lacks '^🎯 文書契約面に触れる変更' "47-N: 全件へ倒した回は文書契約面の部分実行を名乗らない（文書が先）"
 expect_lacks '^doc-contract: ' "47-N: 全件へ倒した回は束の件数行を出さない（文書が先）"
+expect_lacks '^ℹ️  通常 PR のマージ前は ' "47-N: 変更ベースの自動全件では既定の案内を出さない"
 expect_lacks "^${FULL_NOTICE_HEAD}" "47-N: 契約面に触れた変更ベースの自動全件では全件モードの用途の注意を出さない（通常 PR の正当な経路）"
 _chg_rec_has 'MODE=full' "47-N: 文書 + 実行基盤（文書が先）の記録は full"
 _chg_rec_has 'COVERS_DIFF=' "47-N: 文書 + 実行基盤（文書が先）は COVERS_DIFF を空にする"

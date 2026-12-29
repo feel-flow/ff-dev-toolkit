@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 # 同じ Issue のブランチ作成と PR 作成を実行前に止める。git と gh は stub（実 git 検査もローカル bare remote のみ）で、ネットワークへ出ない。
-# 空振り検出: hook 不在は赤。判定関数を allow 固定にした写しでは陽性の拒否が消えて赤。書き換え案の生成を外した写しでは抽出検査が赤。作成者・worktree 照会を外した写しでは実 git メタ検査が赤。reopen 照会（ff_ic_query_reopen）を空にした写しでは reopen 通知が消えて赤。
-# 変異検出: 本文ファイル（body-file-cases.sh。Issue `#3316`）は、通常ファイルかの検査を外す（BF-M1）と FIFO を開いて判定が止まり、同じ呼び出しでの
-#   書き出しの検査を外す（BF-M2）と古い中身を確かめたことにして黙って通し、読む量の上限を外す（BF-M3）と通知が消え、未確定のパスの検査を外す
-#   （BF-M4）と理由が食い違い、tee の 2 番目以降の出力先を見ない（BF-M7）と黙って通し、上書きする古い中身を 400 行より後ろまで読む（BF-M8）と
-#   送らない番号で止め、--repo の無い作成を数えない（BF-M9）と案内から今のリポジトリが消えて、それぞれ赤になる（suite の中で毎回写しへ当てる。2026-12-24 macOS 実測）。
-# 変異検出: 止まった判定（BF-M1）の子孫を残さない検査は、見張りの停止をグループごとから先頭の bash だけに替えると赤になる。直す前は、
-#   1 回の実行ごとに bash 2 個と head 1 個が残っていた。終了まで回した回と、BF-M1 の最中に TERM / INT / KILL を先頭だけ・グループへ
-#   送った回は、どれも 3 秒以内に 0 個になる（2026-12-24 macOS 実測）。
-# 空振り検出: 語の全体が $'…' の本文ファイルを読まない形へ戻すと、重複の拒否（bf-ansi-c）が「未確認」の通知に変わって赤（2026-12-24 macOS 実測）。
-# 空振り検出: 本文ファイルが無い・切れたリンク・ディレクトリ・FIFO・権限なし・上限超え・未確定のパスは、どれも黙って通さず理由つきの「未確認」に
-#   することを要求する。直す前の判定では、401 行目より後ろの重複・FIFO・ディレクトリ・上限超え・同じ呼び出しで書き換えるファイルを黙って通していた（2026-12-24 実測）。
+# 空振り検出: hook 不在は赤。判定関数を allow 固定にした写しでは陽性の拒否が消えて赤。書き換え案の生成を外した写しでは抽出検査が赤。作成者・worktree 照会を外した写しでは実 git メタ検査が赤。
 # 空振り検出: 早抜けの条件を直す前の形（worktrees でも抜けない）へ戻した写しでは、読み取りだけのコマンドが判定と字句解析へ進んで赤（Issue `#3421`。毎回写しで確かめる）。直す前のコードへこの検査を当てた回も、読み取りだけのコマンドが判定へ進んで赤（2026-12-26 macOS 実測）。
 # 応答しない gh / git の回は tests/guard-merge-wrapper/collision-stall-cases.sh が見る（この suite の時間予算に余裕が無いため）。
 set -euo pipefail
@@ -23,184 +13,7 @@ TARGET="$ROOT/hooks/guard-issue-collision.sh"
 isolate_hook_env "FF_DEV_TOOLKIT_SKIP FF_ISSUE_COLLISION_ACK" "$TARGET"
 unset FF_ISSUE_COLLISION_ACK
 ORIG_PATH="$PATH"
-command -v jq >/dev/null || { echo 'jq required' >&2; exit 1; }
-command -v git >/dev/null || { echo 'git required' >&2; exit 1; }
-[ -s "$TARGET" ] || { echo 'hook missing' >&2; exit 1; }
-[ -s "$ROOT/tests/lib/issue-collision-scan.sh" ] || { echo 'scan missing' >&2; exit 1; }
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/ic-guard.XXXXXX")"
-# TMPDIR が / で終わると mktemp の結果に // が入り、gh 側の作業ディレクトリ（正規化済み）との比較が食い違う
-tmp="$(cd "$tmp" && pwd)"
-repo="$tmp/repo"
-mkdir -p "$repo" "$tmp/bin"
-REACHED_END=0
-cleanup() {
-  local rc=$?
-  rm -rf "$tmp"
-  if [ "$REACHED_END" -ne 1 ] && [ "$rc" -eq 0 ]; then rc=1; fi
-  exit "$rc"
-}
-trap cleanup EXIT
-PASS=0
-# 空白や括弧の直後の番号は公開同期の追加行検査に掛かる。実行時の文字列だけを組む。
-h='#'
-export STUB_LS=$'abc\trefs/heads/feature/#9-other\ndef\trefs/heads/feature/#9-mine\n'
-export STUB_HEAD='feature/#9-mine'
-export STUB_GH_RC=0
-export STUB_GH_BODY='[]'
-export STUB_PWD_FILE="$tmp/pwd"
-export STUB_PROMPT_FILE="$tmp/prompt"
-cat > "$tmp/bin/git" <<'EOF'
-#!/bin/sh
-dir=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -C) dir="$2"; shift 2; continue ;;
-    *) break ;;
-  esac
-done
-case "$*" in
-  *ls-remote*)
-    printf '%s\n' "${GIT_TERMINAL_PROMPT-unset}" > "$STUB_PROMPT_FILE"
-    [ "${STUB_LS_RC:-0}" = 0 ] || exit "$STUB_LS_RC"
-    # 作業ディレクトリごとのリモート一覧（<dir>/.stub-ls）があればそれを返す
-    if [ -n "$dir" ] && [ -f "$dir/.stub-ls" ]; then cat "$dir/.stub-ls"; exit 0; fi
-    printf '%s' "$STUB_LS"; exit 0 ;;
-  *symbolic-ref*)
-    # 作業ディレクトリごとの HEAD（<dir>/.stub-head）があればそれを返す
-    if [ -n "$dir" ] && [ -f "$dir/.stub-head" ]; then cat "$dir/.stub-head"; else printf '%s\n' "$STUB_HEAD"; fi
-    exit 0 ;;
-  *log*)
-    [ "${STUB_LOG_RC:-0}" = 0 ] || exit "$STUB_LOG_RC"
-    if [ -n "$dir" ] && [ -f "$dir/.stub-log" ]; then cat "$dir/.stub-log"; exit 0; fi
-    if [ -n "${STUB_LOG:-}" ]; then printf '%s\n' "$STUB_LOG"; fi
-    exit 0 ;;
-  *'worktree list'*)
-    [ "${STUB_WT_RC:-0}" = 0 ] || exit "$STUB_WT_RC"
-    if [ -n "$dir" ] && [ -f "$dir/.stub-wt" ]; then cat "$dir/.stub-wt"; exit 0; fi
-    if [ -n "${STUB_WT:-}" ]; then printf '%s' "$STUB_WT"; fi
-    exit 0 ;;
-  *'remote get-url origin'*|*'remote.origin.url'*)
-    if [ -n "$dir" ] && [ -f "$dir/.stub-origin-url" ]; then cat "$dir/.stub-origin-url"; exit 0; fi
-    if [ -n "${STUB_ORIGIN_URL:-}" ]; then printf '%s\n' "$STUB_ORIGIN_URL"; fi
-    exit 0 ;;
-esac
-exit 0
-EOF
-cat > "$tmp/bin/gh" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = api ]; then
-  if [ -n "${STUB_GH_API_ARGS_FILE:-}" ]; then
-    printf 'GH_REPO=%s\tGH_HOST=%s\tARGS=%s\n' "${GH_REPO-unset}" "${GH_HOST-unset}" "$*" > "$STUB_GH_API_ARGS_FILE"
-  fi
-  if [ -f "$PWD/.stub-gh-api-rc" ]; then
-    rc="$(cat "$PWD/.stub-gh-api-rc")"
-    [ "$rc" = 0 ] || exit "$rc"
-  elif [ "${STUB_GH_API_RC:-0}" != 0 ]; then
-    exit "$STUB_GH_API_RC"
-  fi
-  if [ -f "$PWD/.stub-gh-api-body" ]; then
-    cat "$PWD/.stub-gh-api-body"
-    exit 0
-  fi
-  printf '%s\n' "${STUB_GH_API_BODY:-[]}"
-  exit 0
-fi
-if [ "${1:-}" = pr ] && [ "${2:-}" = view ]; then
-  if [ -n "${STUB_GH_VIEW_ARGS_FILE:-}" ]; then
-    printf 'PWD=%s\tARGS=%s\n' "$PWD" "$*" > "$STUB_GH_VIEW_ARGS_FILE"
-  fi
-  if [ -f "$PWD/.stub-gh-view-rc" ]; then
-    rc="$(cat "$PWD/.stub-gh-view-rc")"
-    [ "$rc" = 0 ] || exit "$rc"
-  elif [ "${STUB_GH_VIEW_RC:-0}" != 0 ]; then
-    exit "$STUB_GH_VIEW_RC"
-  fi
-  if [ -f "$PWD/.stub-gh-view-body" ]; then
-    cat "$PWD/.stub-gh-view-body"
-    exit 0
-  fi
-  if [ -n "${STUB_GH_VIEW_BODY:-}" ]; then
-    printf '%s\n' "$STUB_GH_VIEW_BODY"
-  else
-    printf '{}\n'
-  fi
-  exit 0
-fi
-if [ -n "${STUB_GH_LIST_ARGS_FILE:-}" ]; then
-  printf 'PWD=%s\tARGS=%s\n' "$PWD" "$*" > "$STUB_GH_LIST_ARGS_FILE"
-fi
-printf '%s\n' "$PWD" > "$STUB_PWD_FILE"
-if [ -f "$PWD/.stub-gh-rc" ]; then
-  rc="$(cat "$PWD/.stub-gh-rc")"
-  [ "$rc" = 0 ] || exit "$rc"
-elif [ "$STUB_GH_RC" != 0 ]; then
-  exit "$STUB_GH_RC"
-fi
-if [ -n "${STUB_GH_SLEEP:-}" ]; then
-  sleep "$STUB_GH_SLEEP"
-fi
-if [ -f "$PWD/.stub-gh-body" ]; then
-  cat "$PWD/.stub-gh-body"
-  exit 0
-fi
-printf '%s\n' "$STUB_GH_BODY"
-exit 0
-EOF
-chmod +x "$tmp/bin/git" "$tmp/bin/gh"
-export PATH="$tmp/bin:$PATH"
-
-run() { # <command> [<hook>]
-  local hook="${2:-$TARGET}"
-  OUT="$(jq -nc --arg c "$1" --arg d "$repo" \
-    '{tool_name:"Bash",hook_event_name:"PreToolUse",tool_input:{command:$c},cwd:$d}' | bash "$hook")"
-}
-deny_expected() {
-  run "$2" "${3:-$TARGET}"
-  printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
-  PASS=$((PASS + 1))
-  printf 'ok deny %s\n' "$1"
-}
-allow_expected() {
-  run "$2" "${3:-$TARGET}"
-  [ -z "$OUT" ]
-  PASS=$((PASS + 1))
-  printf 'ok allow %s\n' "$1"
-}
-note_expected() {
-  run "$2"
-  printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null && {
-    echo "note case denied: $1" >&2
-    exit 1
-  }
-  printf '%s' "$OUT" | jq -e '(.systemMessage | type == "string") and (.hookSpecificOutput.additionalContext | type == "string") and (.hookSpecificOutput | has("permissionDecision") | not)' >/dev/null
-  PASS=$((PASS + 1))
-  printf 'ok note %s\n' "$1"
-}
-
-# 判定ロジックの単体検証ヘルパ（hook 入口の起動コストを毎回払わず、代表ケースは上の hook e2e で検証する）
-. "$ROOT/scripts/lib/bounded-run.sh"
-. "$ROOT/tests/lib/review-shell-lex.sh"
-. "$ROOT/tests/lib/shell-cwd-track.sh"
-. "$ROOT/tests/lib/issue-collision-scan.sh"
-
-judge_deny() {
-  JOUT="$(ff_issue_collision_judge "$2" "$repo")"
-  [ "${JOUT%%$'\n'*}" = deny ] || { echo "judge deny failed for $1: $JOUT" >&2; exit 1; }
-  PASS=$((PASS + 1))
-  printf 'ok deny %s\n' "$1"
-}
-judge_allow() {
-  JOUT="$(ff_issue_collision_judge "$2" "$repo")"
-  [ "$JOUT" = allow ] || { echo "judge allow failed for $1: $JOUT" >&2; exit 1; }
-  PASS=$((PASS + 1))
-  printf 'ok allow %s\n' "$1"
-}
-judge_note() {
-  JOUT="$(ff_issue_collision_judge "$2" "$repo")"
-  [ "${JOUT%%$'\n'*}" = note ] || { echo "judge note failed for $1: $JOUT" >&2; exit 1; }
-  PASS=$((PASS + 1))
-  printf 'ok note %s\n' "$1"
-}
+. "$SCRIPT_DIR/fixture.sh"
 
 deny_expected switch "git switch -c 'feature/#9-new'"
 reason="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
@@ -256,8 +69,6 @@ judge_deny checkoutlate "git checkout origin/develop -b 'feature/#9-new'"
 judge_note fill "gh pr create --fill"
 
 # 自分のブランチ: --head の値、または同じ呼び出しの cd 先の現在ブランチ（HEAD はディレクトリごとの stub）
-wt="$tmp/wt"
-mkdir -p "$wt"
 printf 'feature/#9-mine\n' > "$wt/.stub-head"
 export STUB_HEAD='develop'
 export STUB_LS=$'abc\trefs/heads/feature/#9-mine\n'
@@ -378,10 +189,6 @@ export STUB_GH_BODY='[]'
 
 judge_note unreadable "gh pr create --body-file '$tmp/no-such-body'"
 judge_note unclosed "gh pr create --body 'Closes ${h}9"
-
-# 本文ファイルの読み方と、読めない回の通知（Issue `#3316`）
-# shellcheck source=body-file-cases.sh
-. "$SCRIPT_DIR/body-file-cases.sh"
 
 OUT="$(printf 'not json' | bash "$TARGET")"
 [ -z "$OUT" ]
@@ -666,7 +473,7 @@ EOF" 1
   printf 'ok meta-time-budget-cutoff\n'
 
   # PATH の写しは 1 つだけ作り、perl を残した回の後に perl も外して使い回す（写しを作る時間を抑える）
-  limited_path="$(ff_path_without "$tmp/limited" timeout gtimeout)" || { echo 'cannot build PATH without timeout' >&2; exit 1; }
+  limited_path="$(ff_path_without "$tmp/limited" timeout gtimeout gnutimeout)" || { echo 'cannot build PATH without timeout' >&2; exit 1; }
 
   # timeout / gtimeout が無くても perl があれば期限付き補足照会できる
   if command -v perl >/dev/null 2>&1; then
@@ -688,7 +495,7 @@ EOF" 1
   printf 'ok meta-perl-timeout\n'
   rm -f "$tmp/limited/perl"
 
-  # 時間の上限を掛ける手段（perl / timeout / gtimeout）が無い環境では補足照会を起こさず不明で即返却する
+  # 時間の上限を掛ける手段（perl / GNU 版の timeout）が無い環境では補足照会を起こさず不明で即返却する
   notmo_out="$(
     IC_QTMP="$tmp/notmo-qtmp"
     mkdir -p "$IC_QTMP"
@@ -978,169 +785,6 @@ mut_bline="$(branch_meta_line "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput
 unset STUB_GH_API_RC STUB_GH_API_BODY
 PASS=$((PASS + 2))
 printf 'ok rewrite and metadata mutations detected\n'
-
-# ── gh pr reopen <N> 前の確認（止めない・ACK で黙らせられる・照会失敗は「未確認」） ──
-printf 'issue-collision: gh pr reopen checks\n'
-export STUB_GH_VIEW_ARGS_FILE="$tmp/gh-view.args"
-export STUB_GH_LIST_ARGS_FILE="$tmp/gh-list.args"
-
-# 1. close コメント（closedAt より後の非 minimized コメントには上書きされない / バックスラッシュを二重化しない）と
-#    同じ Issue を参照する別の open PR（Refs / headRefName / 直接 URL / 複数バッククォート後）を note で名指し（止めない・--search を使わない）
-export STUB_GH_VIEW_RC=0
-export STUB_GH_VIEW_BODY="$(jq -nc --arg h "$h" '{
-  number: 10,
-  state: "CLOSED",
-  closedAt: "2026-11-28T10:00:00Z",
-  title: "old attempt",
-  body: ("Closes " + $h + "9"),
-  headRefName: ("feat/" + $h + "9-old"),
-  url: "https://github.com/owner/repo/pull/10",
-  closingIssuesReferences: [],
-  comments: [
-    {author: {login: "bot"}, createdAt: "2026-11-27T01:00:00Z", body: "古いコメント", isMinimized: false},
-    {author: {login: "alice"}, createdAt: "2026-11-28T09:59:58Z", body: "同じ Issue を別の PR に一本化する\nパス C:\\work\\a.sh", isMinimized: false},
-    {author: {login: "bob"}, createdAt: "2026-11-28T10:05:00Z", body: "close 5 分後の通常コメント", isMinimized: false},
-    {author: {login: "noise"}, createdAt: "2026-11-28T10:06:00Z", body: "折りたたまれた雑音", isMinimized: true}
-  ]
-}')"
-export STUB_GH_RC=0
-export STUB_GH_BODY="$(jq -nc --arg h "$h" '[
-  {number: 10, title: "self closed", body: ("Closes " + $h + "9"), headRefName: ("feat/" + $h + "9-old"), closingIssuesReferences: []},
-  {number: 12, title: "一本化先の PR", body: ("Refs:" + $h + "9"), headRefName: "feat/unified", closingIssuesReferences: []},
-  {number: 13, title: "別案ブランチ", body: "本文なし", headRefName: ("feat/" + $h + "9-alt"), closingIssuesReferences: []},
-  {number: 15, title: "直接 URL", body: "Tracking: https://github.com/owner/repo/issues/9", headRefName: "chore/url", closingIssuesReferences: []},
-  {number: 16, title: "二重バッククォート後", body: ("記法 ``<!--`` の後ろ\nCloses " + $h + "1, and " + $h + "9"), headRefName: "chore/bt", closingIssuesReferences: []},
-  {number: 17, title: ("docs: explain `Closes " + $h + "9`"), body: "本文なし", headRefName: "chore/title-code", closingIssuesReferences: []},
-  {number: 14, title: "フェンス内のみ", body: ("```\nCloses " + $h + "9\n```"), headRefName: "chore/doc", closingIssuesReferences: []}
-]')"
-note_expected reopen-e2e "gh pr reopen 10"
-reopen_msg="$(printf '%s' "$OUT" | jq -r '.systemMessage')"
-case "$reopen_msg" in
-  *"PR ${h}10"*'最後の close コメント（@alice / 2026-11-28T09:59:58Z）: 同じ Issue を別の PR に一本化する パス C:\work\a.sh'*"${h}12"*"一本化先の PR"*"${h}13"*"別案ブランチ"*"${h}15"*"直接 URL"*"${h}16"*"二重バッククォート後"*'FF_ISSUE_COLLISION_ACK=1'*) ;;
-  *) echo "reopen note missing expected fields: $reopen_msg" >&2; exit 1 ;;
-esac
-case "$reopen_msg" in
-  *'close 5 分後の通常コメント'*|*'折りたたまれた雑音'*|*'C:\\work'*|*"${h}14"*|*"${h}17"*) echo "reopen note included post-close/minimized/escaped/quoted noise: $reopen_msg" >&2; exit 1 ;;
-esac
-case "$reopen_msg" in
-  *"別の open PR:"*"${h}10"*) echo "reopen note listed self PR as other open PR: $reopen_msg" >&2; exit 1 ;;
-esac
-case "$(cat "$STUB_GH_LIST_ARGS_FILE")" in
-  *'--search'*) echo "reopen gh pr list must not use --search (drops headRefName-only PRs): $(cat "$STUB_GH_LIST_ARGS_FILE")" >&2; exit 1 ;;
-  *'--limit 100'*) ;;
-  *) echo "reopen gh pr list missing --limit 100: $(cat "$STUB_GH_LIST_ARGS_FILE")" >&2; exit 1 ;;
-esac
-PASS=$((PASS + 2))
-
-# 2. ACK（区間先頭）で黙る。プロセス環境の ACK は効かない。SKIP=issue-collision で黙る。--help は黙る。
-allow_expected reopen-ack "FF_ISSUE_COLLISION_ACK=1 gh pr reopen 10"
-FF_ISSUE_COLLISION_ACK=1 note_expected reopen-env-ack-ignored "gh pr reopen 10"
-FF_DEV_TOOLKIT_SKIP=issue-collision allow_expected reopen-skip "gh pr reopen 10"
-judge_allow reopen-help "gh pr reopen --help"
-
-# 3. PR URL・#付き番号・-c コメント・-R repo・cd 先の作業ディレクトリ・前置リダイレクト・-- 経由ターゲット
-judge_note reopen-url "gh pr reopen https://github.com/other/proj/pull/10 -c 'retry'"
-case "$(cat "$STUB_GH_LIST_ARGS_FILE")" in
-  *'--repo other/proj'*) ;;
-  *) echo "reopen URL did not pass --repo to gh pr list: $(cat "$STUB_GH_LIST_ARGS_FILE")" >&2; exit 1 ;;
-esac
-judge_note reopen-hash-num "gh -R org/custom pr reopen '${h}10'"
-case "$(cat "$STUB_GH_VIEW_ARGS_FILE")" in
-  *'--repo org/custom -- 10'*) ;;
-  *) echo "reopen -R / hash-num normalization failed: $(cat "$STUB_GH_VIEW_ARGS_FILE")" >&2; exit 1 ;;
-esac
-judge_note reopen-cd-wt "cd '$wt' && gh pr reopen 10"
-case "$(cat "$STUB_GH_VIEW_ARGS_FILE")" in
-  "PWD=${wt}"$'\t'*) ;;
-  *) echo "reopen cd wt did not track view PWD: $(cat "$STUB_GH_VIEW_ARGS_FILE")" >&2; exit 1 ;;
-esac
-case "$(cat "$STUB_GH_LIST_ARGS_FILE")" in
-  "PWD=${wt}"$'\t'*) ;;
-  *) echo "reopen cd wt did not track list PWD: $(cat "$STUB_GH_LIST_ARGS_FILE")" >&2; exit 1 ;;
-esac
-judge_note reopen-redir "gh pr reopen 2>/dev/null 10"
-case "$(cat "$STUB_GH_VIEW_ARGS_FILE")" in
-  *' -- 10'*) ;;
-  *) echo "reopen leading redirect misparsed target: $(cat "$STUB_GH_VIEW_ARGS_FILE")" >&2; exit 1 ;;
-esac
-judge_note reopen-dash-branch "gh pr reopen -- -dash-branch"
-case "$(cat "$STUB_GH_VIEW_ARGS_FILE")" in
-  *' -- -dash-branch'*) ;;
-  *) echo "reopen -- target failed: $(cat "$STUB_GH_VIEW_ARGS_FILE")" >&2; exit 1 ;;
-esac
-PASS=$((PASS + 5))
-
-# 4. コメントなし & 別 open PR なし / close 後コメントのみのケース
-export STUB_GH_VIEW_BODY="$(jq -nc --arg h "$h" '{number:15,state:"CLOSED",closedAt:"2026-11-28T10:00:00Z",title:"clean",body:("Closes "+$h+"9"),headRefName:"feat/x",closingIssuesReferences:[],comments:[]}')"
-export STUB_GH_BODY='[]'
-judge_note reopen-clean "gh pr reopen 15"
-case "$JOUT" in
-  *'最後の close コメント: なし'*'別の open PR: なし'*) ;;
-  *) echo "reopen clean case mismatch: $JOUT" >&2; exit 1 ;;
-esac
-export STUB_GH_VIEW_BODY="$(jq -nc --arg h "$h" '{number:15,state:"CLOSED",closedAt:"2026-11-28T10:00:00Z",title:"after only",body:("Closes "+$h+"9"),headRefName:"feat/x",closingIssuesReferences:[],comments:[{author:{login:"bob"},createdAt:"2026-11-28T10:05:00Z",body:"後追いコメント",isMinimized:false}]}')"
-judge_note reopen-post-close-only "gh pr reopen 15"
-case "$JOUT" in
-  *'最後の close コメント: なし（close 後にコメントあり: @bob / 2026-11-28T10:05:00Z: 後追いコメント）'*) ;;
-  *) echo "reopen post-close-only mismatch: $JOUT" >&2; exit 1 ;;
-esac
-PASS=$((PASS + 2))
-
-# 5. 照会失敗・解析不能・打ち切りは「未確認」と出して黙って通さない
-export STUB_GH_VIEW_RC=1
-note_expected reopen-view-fail "gh pr reopen 10"
-case "$(printf '%s' "$OUT" | jq -r '.systemMessage')" in
-  *'未確認'*) ;;
-  *) echo "reopen view fail missing 未確認: $OUT" >&2; exit 1 ;;
-esac
-export STUB_GH_VIEW_RC=0
-export STUB_GH_VIEW_BODY="$(jq -nc --arg h "$h" '{number:10,state:"CLOSED",title:"no comments key",body:("Closes "+$h+"9"),headRefName:"feat/x",closingIssuesReferences:[]}')"
-export STUB_GH_RC=1
-judge_note reopen-list-fail-and-no-comments "gh pr reopen 10"
-case "$JOUT" in
-  *'最後の close コメント: 未確認'*'別の open PR: 未確認'*) ;;
-  *) echo "reopen list fail / missing comments did not emit 未確認: $JOUT" >&2; exit 1 ;;
-esac
-export STUB_GH_VIEW_BODY='{"number":10,"state":"CLOSED","title":"bad body","body":{},"headRefName":"feat/x","comments":[]}'
-export STUB_GH_RC=0
-export STUB_GH_BODY='[]'
-judge_note reopen-bad-body-type "gh pr reopen 10"
-case "$JOUT" in
-  *'別の open PR: 未確認'*) ;;
-  *) echo "reopen body:{} fell back instead of 未確認: $JOUT" >&2; exit 1 ;;
-esac
-export STUB_GH_VIEW_BODY="$(jq -nc --arg h "$h" '{number:10,state:"CLOSED",title:"ok",body:("Closes "+$h+"9"),headRefName:"feat/x",closingIssuesReferences:[],comments:[{author:{login:"bob"},body:"別 PR に統合"}]}')"
-export STUB_GH_BODY='[{}]'
-judge_note reopen-bad-list-elem "gh pr reopen 10"
-case "$JOUT" in
-  *'別の open PR: 未確認'*) ;;
-  *) echo "reopen [{}] list element fell back instead of 未確認: $JOUT" >&2; exit 1 ;;
-esac
-export STUB_GH_BODY="$(jq -nc '[range(100;200) | {number:.,title:"filler",body:"",headRefName:"chore/x",closingIssuesReferences:[]}]')"
-judge_note reopen-list-truncated "gh pr reopen 10"
-case "$JOUT" in
-  *'別 PR に統合'*'未確認'*) ;;
-  *) echo "reopen truncated list missing 未確認: $JOUT" >&2; exit 1 ;;
-esac
-judge_note reopen-unknown-cd 'cd "$1" && gh pr reopen 10'
-case "$JOUT" in
-  *'未確認'*) ;;
-  *) echo "reopen unknown cd missing 未確認: $JOUT" >&2; exit 1 ;;
-esac
-PASS=$((PASS + 6))
-
-# 6. reopen 変異検出: ff_ic_query_reopen を空にした写しでは reopen note が消えて検出できる
-mkdir -p "$tmp/mut-reopen/hooks" "$tmp/mut-reopen/tests/lib"
-cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/mut-reopen/hooks/"
-cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-collision-scan.sh" "$tmp/mut-reopen/tests/lib/"
-mkdir -p "$tmp/mut-reopen/scripts/lib"
-cp "$ROOT/scripts/lib/bounded-run.sh" "$tmp/mut-reopen/scripts/lib/"
-printf '\nff_ic_query_reopen() { return 0; }\n' >> "$tmp/mut-reopen/tests/lib/issue-collision-scan.sh"
-run "gh pr reopen 10" "$tmp/mut-reopen/hooks/guard-issue-collision.sh"
-[ -z "$OUT" ] || { echo "reopen-drop mutation unexpectedly emitted output: $OUT" >&2; exit 1; }
-unset STUB_GH_VIEW_RC STUB_GH_VIEW_BODY STUB_GH_VIEW_ARGS_FILE STUB_GH_LIST_ARGS_FILE
-PASS=$((PASS + 1))
-printf 'ok reopen checks and mutation detected\n'
 
 echo "issue-collision: all $PASS checks passed"
 REACHED_END=1
