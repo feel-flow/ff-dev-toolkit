@@ -4782,7 +4782,8 @@
 
 <!-- 比較リンクは公開リポジトリに存在するタグ同士のみ。plugin version のうち未タグの版は見出しのみ。 -->
 
-[Unreleased]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.7.0...HEAD
+[Unreleased]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.8.0...HEAD
+[4.8.0]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.7.0...v4.8.0
 [4.7.0]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.6.2...v4.7.0
 [4.6.2]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.6.1...v4.6.2
 [4.6.1]: https://github.com/feel-flow/ff-dev-toolkit/compare/v4.6.0...v4.6.1
