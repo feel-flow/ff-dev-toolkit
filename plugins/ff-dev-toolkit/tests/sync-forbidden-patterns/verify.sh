@@ -60,6 +60,7 @@
 #   scan_opts=(--no-fence)）が消えた検査側 (2) --no-fence を無視する走査器 (3) 書き換えで
 #   変異の注入点が消えた本体。(1)(2) は heredoc 内 fence の .sh 追加行が素通りして
 #   11-18 の本体ケースが赤、(3) は cmp で注入点の不在を検出して赤（2026-09-27 実測）。
+#   (4) binary の例外で通す画像が無いツリーは、7b が画像を名指しして赤（2026-12-31 実測）。
 #
 # 本ファイルは公開同期対象。禁止パターンのリテラルを隣接して書かないこと
 # （隔離 fixture へ実行時に組み立てて流す。再現性のために実パスを戻すと
@@ -575,6 +576,59 @@ expect_clear "空行のみ・末尾改行なし・空ファイルはクリアす
   run_check --scan-dir "$TMP/edge"
 
 
+# --- 7b. binary の例外は、決めた場所の決めた中身の 1 枚だけ -------------------
+# 許すのは一覧用アイコンだけ。場所だけ・中身だけの一致では通さないことと、免除が NUL の
+# 判定だけに掛かること（禁止パターンの走査には残る）を対で固定する。
+ICON_REL="plugins/ff-dev-toolkit/.claude-plugin/icon.png"
+if [[ ! -s "$REPO_ROOT/$ICON_REL" ]]; then
+  bad "一覧用アイコンが無い（${ICON_REL}）。binary の例外を検査できない"
+else
+  mkdir -p "$TMP/icon/${ICON_REL%/*}"
+  cp "$REPO_ROOT/$ICON_REL" "$TMP/icon/$ICON_REL"
+  expect_clear "決めた場所の一覧用アイコンは通す" run_check --scan-dir "$TMP/icon"
+
+  mkdir -p "$TMP/icon-other/${ICON_REL%/*}"
+  { cat "$REPO_ROOT/$ICON_REL"; printf 'x'; } > "$TMP/icon-other/$ICON_REL"
+  expect_hit_reason "同じ場所でも中身が違う画像は止める" "ALLOWED_BINARIES の値と違います" \
+    "$binary_reason" \
+    run_check --scan-dir "$TMP/icon-other"
+  # NUL の無い中身（画像でないファイル・空）への差し替えも、同じ照合で止める。
+  for other_text in 'version https://git-lfs.github.com/spec/v1' ''; do
+    printf '%s' "$other_text" > "$TMP/icon-other/$ICON_REL"
+    expect_hit_reason "同じ場所の画像でない中身も止める（${other_text:-空}）" "ALLOWED_BINARIES の値と違います" \
+      "$binary_reason" \
+      run_check --scan-dir "$TMP/icon-other"
+  done
+
+  for other_place in plugins/ff-dev-hooks/.claude-plugin/icon.png "nested/$ICON_REL"; do
+    rm -rf "$TMP/icon-place"
+    mkdir -p "$TMP/icon-place/${other_place%/*}"
+    cp "$REPO_ROOT/$ICON_REL" "$TMP/icon-place/$other_place"
+    expect_hit_reason "同じ中身でも別の場所なら止める（${other_place}）" "$other_place" \
+      "$binary_reason" \
+      run_check --scan-dir "$TMP/icon-place"
+  done
+
+  expect_hit_reason "ほかの公開プラグインの同期には例外を効かせない" "$ICON_REL" \
+    "$binary_reason" \
+    env FF_SYNC_PLUGIN=ff-privacy-check bash "$SYNC" --check-only --scan-dir "$TMP/icon"
+
+  # 例外の値を「NUL の内側に禁止パターンを持つ画像」へ書き換えた写しで、走査が続くことを見る。
+  mkdir -p "$TMP/icon-payload/${ICON_REL%/*}" "$TMP/icon-sync"
+  printf 'header\0\0\0 %s tail\n' "$retired_path" > "$TMP/icon-payload/$ICON_REL"
+  icon_blob="$(git hash-object --no-filters -- "$REPO_ROOT/$ICON_REL")"
+  payload_blob="$(git hash-object --no-filters -- "$TMP/icon-payload/$ICON_REL")"
+  sed "s/${icon_blob}/${payload_blob}/" "$SYNC" > "$TMP/icon-sync/sync-dev-toolkit-to-public.sh"
+  cp "$UNREACHABLE_SRC" "$TMP/icon-sync/scan-unreachable-repo-refs.sh"
+  if cmp -s "$SYNC" "$TMP/icon-sync/sync-dev-toolkit-to-public.sh"; then
+    bad "ALLOWED_BINARIES の値を書き換えられない（変異の注入点が消えた）"
+  else
+    expect_hit_reason "例外の画像も禁止パターンの走査には残る" "$ICON_REL:1" \
+      "禁止パターン検出（内容）" \
+      bash "$TMP/icon-sync/sync-dev-toolkit-to-public.sh" --check-only --scan-dir "$TMP/icon-payload"
+  fi
+fi
+
 # --- 8. 作業ツリー検査は node_modules 配下を見ない --------------------------
 # 除外は「禁止パターン走査」だけでなく「binary 判定」にも要る。片方だけ除外を
 # 落とすと、npm が置いた binary で実同期が止まる（偽陽性）。fixture は両方を
@@ -617,6 +671,31 @@ if [[ "$stage_clean_out" == *"禁止パターン検査: クリア"* ]]; then
 else
   bad "staging fixture が検査へ到達していない"
   printf '%s\n' "$stage_clean_out" | sed 's/^/    | /' >&2
+fi
+
+# 一覧用アイコンの例外は、公開を止める側の分岐（prune=0）でも場所と中身の両方で効く。
+if [[ -s "$REPO_ROOT/$ICON_REL" ]]; then
+  mkdir -p "$STG/${ICON_REL%/*}"
+  cp "$REPO_ROOT/$ICON_REL" "$STG/$ICON_REL"
+  git -C "$STG" add -A
+  git -C "$STG" commit -qm "staged icon"
+  set +e
+  stage_icon_out="$(bash "$STG/scripts/sync-dev-toolkit-to-public.sh" --target "$PUBTGT" --dry-run 2>&1)"
+  set -e
+  if [[ "$stage_icon_out" == *"禁止パターン検査: クリア"* ]]; then
+    ok "staging 走査（prune=0）も決めた場所の一覧用アイコンを通す"
+  else
+    bad "staging 走査（prune=0）が一覧用アイコンで止まる"
+    printf '%s\n' "$stage_icon_out" | sed 's/^/    | /' >&2
+  fi
+  printf 'x' >> "$STG/$ICON_REL"
+  git -C "$STG" add -A
+  git -C "$STG" commit -qm "staged other icon"
+  expect_hit_reason "staging 走査（prune=0）も中身が違う画像で止まる" "ALLOWED_BINARIES の値と違います" \
+    "$binary_reason" \
+    bash "$STG/scripts/sync-dev-toolkit-to-public.sh" --target "$PUBTGT" --dry-run
+  git -C "$STG" rm -q "$ICON_REL"
+  git -C "$STG" commit -qm "drop icon"
 fi
 
 # 本題: HEAD に NUL 入り binary をコミットすると staging 走査で止まる。

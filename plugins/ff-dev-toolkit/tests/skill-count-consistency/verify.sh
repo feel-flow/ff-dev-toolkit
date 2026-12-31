@@ -50,7 +50,7 @@
 #      見つからない、フェンスが閉じていない、第 1 列を読めない行がある、同じ名前の行が
 #      複数ある、のいずれも赤。他プラグインの README の表は対象外
 #
-# 空振り検出: 表見出しセルを改稿して表を 1 つも認識できない公開 README・ff-dev-toolkit 節の無い root README・コードフェンスが閉じていない公開 README・見出し「### Skills（N）」の無い公開 README を与えると、それぞれ検査 M・M・M・G が赤になる（selftest の G33 / G36 / G39 / G15 で実測）。
+# 空振り検出: 表見出しセルを改稿して表を 1 つも認識できない公開 README・ff-dev-toolkit 節の無い root README・コードフェンスが閉じていない公開 README・見出し「### Skills（N）」の無い公開 README を与えると、それぞれ検査 M・M・M・G が赤になる（selftest の G33 / G36 / G39 / G15 で実測）。一覧用アイコンが環境変数名の走査から外れない写しは、sed の illegal byte sequence で赤になる（2026-12-31 macOS 実測）。
 #
 # 数値の抽出は fail-closed: パターンが 0 件・2 件以上の一致なら赤にする。説明文の
 # 書式変更で抽出が空振りし、緑のまま検査が無効化するのを防ぐ。件数そのものは
@@ -575,6 +575,8 @@ else
         { for (i = 1; i <= nf; i++) if (f[i] != "" && index($0, f[i] "_") == 1) { print; next }
           if ($0 in one) print }'
     }
+    # 一覧用アイコン（公開対象で唯一の画像）は外す。`grep -a` が圧縮されたバイト列を拾い、sed が
+    # UTF-8 として読めずに走査ごと失敗する。
     nonff_scan() {
       local targets=() t
       for t in "$@"; do
@@ -582,7 +584,7 @@ else
       done
       [ "${#targets[@]}" -gt 0 ] || return 0
       { find "${targets[@]}" -type f \
-          ! -path '*/node_modules/*' ! -path '*/.git/*' \
+          ! -path '*/node_modules/*' ! -path '*/.git/*' ! -path '*/.claude-plugin/icon.png' \
           ! -path "$SURFACE_DOC" ! -path "$ROOT/oss/ff-dev-toolkit/CHANGELOG.md" -print0 2>/dev/null || true; } \
         | { xargs -0 grep -hoaE '(^|[^A-Za-z0-9_])[A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9]' 2>/dev/null || true; } \
         | sed -E 's/^[^A-Z]//' | { grep -v '^FF_' || true; } | nonff_filter | LC_ALL=C sort -u

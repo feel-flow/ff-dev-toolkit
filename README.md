@@ -22,6 +22,21 @@ claude plugin marketplace add feel-flow/ff-dev-toolkit
 claude plugin install ff-dev-toolkit@ff-dev-toolkit
 ```
 
+### 公式の一覧から入れる（掲載後）
+
+Claude の一覧と、ChatGPT / Codex の一覧への掲載を準備しています。掲載後は、marketplace を登録しなくても、一覧で「ff-dev-toolkit」を探して入れられます。掲載されるまでは、この節の上と下にある marketplace の手順を使ってください。
+
+| 入れ方 | スキル | フック | 文書検索の MCP（spec-docs） |
+| --- | --- | --- | --- |
+| marketplace（Claude Code） | あり | あり | あり |
+| marketplace（Codex CLI） | あり | `ff-dev-hooks` も入れるとあり | あり |
+| Claude の一覧 | あり | あり | あり |
+| ChatGPT / Codex の一覧 | あり | なし | なし |
+
+- **ChatGPT / Codex の一覧の版はスキルだけです。** 自動で動くものは無く、危ないコマンドを止めるガードも、マージ後の振り返りの催促も付きません。全部入りで使うときは、次の「Codex CLI での導入」の手順で入れてください
+- **すでに marketplace から入れている人は、一覧から入れ直す必要はありません。** 同じプラグインは片方だけにしてください。Claude の一覧から入れた分は、Claude Code には `ff-dev-toolkit@synced` という名前で届きます。ターミナルでは marketplace の分が読み込まれ、`@synced` の分は「読み込んでいない」と報告されます。`@synced` の分を止めるには `claude plugin disable ff-dev-toolkit@synced` を実行します
+- Codex では、一覧の版と marketplace の版を同時に入れたときの動きを確かめていません。切り替えるときは、先に入っている方を外してください
+
 ### Codex CLI での導入（`ff-dev-hooks` 分離構成）
 
 Codex CLI 0.179.0 はフック承認時にプラグイン同梱内容のハッシュを照合するため、本体（`ff-dev-toolkit`）のスキル・文書だけの更新で再承認が発生しないよう、Codex 向けフックと実行時依存一式は独立プラグイン `ff-dev-hooks` へ分離しています（本体側の `hooks/hooks.codex.json` は自動フォールバック防止の空定義です）。
