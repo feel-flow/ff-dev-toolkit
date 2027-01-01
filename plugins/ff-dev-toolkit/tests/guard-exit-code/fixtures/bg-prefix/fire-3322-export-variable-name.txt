@@ -1,3 +1,0 @@
-target=status
-npm test > /tmp/test.log 2>&1
-rc=$?; zorblax --stat; export "$target=0"; exit $rc

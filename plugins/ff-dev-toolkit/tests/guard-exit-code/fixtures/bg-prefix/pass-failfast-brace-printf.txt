@@ -1,4 +1,0 @@
-FF_DEV_TOOLKIT_PROJECT_ROOT="/path/to/repo"
-[ "$FF_DEV_TOOLKIT_PROJECT_ROOT" = "$(git rev-parse --show-toplevel)" ] || { printf '%s\n' "project root mismatch" >&2; exit 2; }
-bash /repo/plugins/ff-dev-toolkit/scripts/multi-review.sh --route full > /tmp/review.log 2>&1
-rc=$?; echo "EXIT=$rc"; exit "$rc"

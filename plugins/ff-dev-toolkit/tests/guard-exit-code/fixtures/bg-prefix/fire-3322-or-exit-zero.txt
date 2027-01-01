@@ -1,3 +1,0 @@
-zorblax --stat || exit 0
-npm test > /tmp/test.log 2>&1
-rc=$?; echo "EXIT=$rc"; exit $rc

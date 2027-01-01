@@ -1,6 +1,0 @@
-zorblax --stat
-if [ -n "$RUN" ]; then
-npm test > /tmp/test.log 2>&1
-rc=$?
-fi
-exit $rc

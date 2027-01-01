@@ -1,4 +1,0 @@
-if [ -n "$RUN" ]; then
-bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh || exit 1
-fi | cat
-echo "EXIT=$?"

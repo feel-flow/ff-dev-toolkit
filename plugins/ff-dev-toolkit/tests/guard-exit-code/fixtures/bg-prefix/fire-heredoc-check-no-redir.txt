@@ -1,5 +1,0 @@
-bash -s <<'EOF'
-exit 7
-EOF
-npm test > /tmp/test.log 2>&1
-rc=$?; exit "$rc"

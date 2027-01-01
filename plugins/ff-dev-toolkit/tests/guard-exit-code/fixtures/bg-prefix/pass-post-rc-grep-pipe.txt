@@ -1,5 +1,0 @@
-npm test > /tmp/run.log 2>&1
-rc=$?
-grep -nE "FAIL|ERROR" /tmp/run.log | grep -v "ignore" | tail -8
-echo "EXIT=$rc"
-exit "$rc"

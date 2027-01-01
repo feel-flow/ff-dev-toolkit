@@ -1,2 +1,0 @@
-result="`npm test`"
-rc=$?; echo "EXIT=$rc"

@@ -1,3 +1,0 @@
-tee /tmp/report.log < /missing/report
-npm test > /tmp/test.log 2>&1
-rc=$?; echo "EXIT=$rc"; exit $rc

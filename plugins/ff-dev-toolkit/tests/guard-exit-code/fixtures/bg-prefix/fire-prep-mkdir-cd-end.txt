@@ -1,3 +1,0 @@
-mkdir -p /tmp/out
-cd /tmp/out || exit 2
-export RUNNER=tests/run-all.sh

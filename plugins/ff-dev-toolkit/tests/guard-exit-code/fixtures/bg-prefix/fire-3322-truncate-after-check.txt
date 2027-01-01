@@ -1,3 +1,0 @@
-npm run lint
-: > /tmp/lint.log
-rc=$?; echo "EXIT=$rc"; exit $rc

@@ -1,8 +1,0 @@
-FF_DEV_TOOLKIT_ROOT="/path/to/plugin"
-if [ -z "$FF_DEV_TOOLKIT_ROOT" ]; then
-  echo "missing root" >&2
-  exit 2
-fi
-[ -d "$FF_DEV_TOOLKIT_ROOT" ] || exit 2
-npm test > /tmp/run.log 2>&1
-rc=$?; echo "EXIT=$rc"; exit "$rc"

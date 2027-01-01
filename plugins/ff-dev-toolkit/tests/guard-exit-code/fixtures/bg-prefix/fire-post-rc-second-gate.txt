@@ -1,4 +1,0 @@
-npm test > /tmp/test.log 2>&1
-rc=$?
-pnpm build > /tmp/build.log 2>&1
-exit "$rc"

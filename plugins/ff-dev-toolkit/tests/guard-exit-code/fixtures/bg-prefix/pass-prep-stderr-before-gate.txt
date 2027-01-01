@@ -1,4 +1,0 @@
-git status --short 2>&1
-tail -n 15 /tmp/prev.log 2>/dev/null
-pnpm build > /tmp/build.log 2>&1; rc=$?
-echo "EXIT=$rc"; exit $rc

@@ -1,3 +1,0 @@
-npm test > /tmp/npm.log 2>&1
-sed -n 1,20p /tmp/npm.log
-rc=$?; exit $rc

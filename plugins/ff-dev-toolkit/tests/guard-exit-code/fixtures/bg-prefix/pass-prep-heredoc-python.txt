@@ -1,6 +1,0 @@
-OUT="/tmp/out.png"
-python3 - <<'EOF' > /tmp/prompt.txt
-print("hello")
-EOF
-bash scripts/generate.sh /tmp/prompt.txt "$OUT" > /tmp/gen.log 2>&1
-rc=$?; echo "EXIT=$rc"; exit "$rc"

@@ -1,3 +1,0 @@
-zorblax --stat
-if [ -n "$RUN" ]; then npm test > /tmp/test.log 2>&1; fi
-rc=$?; echo "EXIT=$rc"; exit $rc

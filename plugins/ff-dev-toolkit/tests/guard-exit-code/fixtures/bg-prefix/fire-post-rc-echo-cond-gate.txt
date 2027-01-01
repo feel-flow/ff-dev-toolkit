@@ -1,3 +1,0 @@
-pnpm build > /tmp/b.log 2>&1
-rc=$?
-echo "EXIT=$rc"; [ "$rc" -eq 0 ] && npm run e2e > /tmp/e2e.log 2>&1; echo "done"

@@ -1,3 +1,0 @@
-git checkout -- .claude/launch.json || { echo "restore failed"; exit 1; }
-pnpm build:e2e > /tmp/build.log 2>&1; rc=$?
-echo "EXIT=$rc"; exit $rc

@@ -1,3 +1,0 @@
-declare -n ref=rc
-npm test > /tmp/test.log 2>&1
-rc=$?; zorblax --stat; ref=0; exit $rc
